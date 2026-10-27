@@ -362,6 +362,269 @@ def _gate_runner_imports_its_own_tree():
         % (at[0] if at else None, _ROOT))
 
 
+#: A stand-in FreeCAD for _test_runner_runs_the_named_script. It reproduces what
+#: real FreeCAD was MEASURED doing on 2026-10-18 (0.21.2 Linux + macOS, 1.1.4
+#: Linux + macOS, 1.1.3 Windows), taking the worst case of each, and records
+#: what the runner handed it:
+#:   * a file that is not there: "Exception while processing file" and EXIT 0
+#:     (every freecadcmd; only the Linux AppImage exits 1, and only when the
+#:     bad path is the first file);
+#:   * the script sees FreeCAD's whole command line in sys.argv, the Linux
+#:     AppImage's own --console included, under its basename as __name__;
+#:   * every argument after the script is then run as a file of its own,
+#:     unless the script raised SystemExit — whose message FreeCAD never prints.
+#: (Not runpy.run_path: that rewrites sys.argv[0] to the script, which FreeCAD
+#: does not, and run_gate.py finds itself in sys.argv.)
+_STANDIN_FREECAD = r'''
+import json, os, sys, types
+args = sys.argv[1:]
+with open(os.environ["STANDIN_LOG"], "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({"argv": args,
+                         "gate_args": os.environ.get("EMSTUDIO_GATE_ARGS")}) + "\n")
+sys.modules["FreeCAD"] = types.ModuleType("FreeCAD")   # no Console: plain stdout
+for f in [a for a in args if not a.startswith("--")]:
+    if not os.path.isfile(f):
+        sys.stderr.write("Exception while processing file: %s [Unknown file]\n" % f)
+        continue
+    try:
+        with open(f, encoding="utf-8") as fh:
+            code = compile(fh.read(), f, "exec")
+        exec(code, {"__name__": os.path.splitext(os.path.basename(f))[0],
+                    "__file__": f, "__builtins__": __builtins__})
+    except SystemExit as exc:
+        c = exc.code
+        sys.exit(c if isinstance(c, int) else (0 if c is None else 1))
+sys.exit(0)
+'''
+
+
+def _test_runner_runs_the_named_script():
+    """tests/run_pro_freecad.{sh,py} run the script they are given, or refuse
+    it OUT LOUD before FreeCAD starts; run_gate.py gets its gate and the gate's
+    arguments. Never a pass that ran nothing.
+
+    What this guards, measured 2026-10-18 (see _STANDIN_FREECAD for the builds):
+    * FreeCAD exits 0 on a script that is not there, and the .sh handed it
+      "$REPO/$SCRIPT" — so an ABSOLUTE path became "<tree>//abs/…" and the
+      run reported success having run nothing;
+    * FreeCAD runs every argument after the script as a file of its own, and
+      the Linux AppImage puts --console in sys.argv[1], which run_gate.py took
+      for the gate's name: `run_pro_freecad.sh tests/run_gate.py <gate>`
+      exited 1 with no output (FreeCAD prints no SystemExit message).
+    Both runners are driven against the stand-in FreeCAD above, in a
+    throwaway tree holding a probe script, a probe gate and a copy of the
+    real run_gate.py, so no FreeCAD is needed and CI runs it. The .sh runs on
+    Linux and macOS — macOS through its Linux leg with a stand-in `uname`,
+    because its own leg needs /Applications/FreeCAD-<ver>.app, and the
+    resolution under test sits above the platform switch. The .py's Windows
+    leg (_run_windows, with the stand-in as its FreeCAD) runs on every OS.
+    Each case asserts the exit code, the message, what the stand-in was
+    handed and what actually ran, so a refusal cannot pass for a run.
+    """
+    import json as _json
+    import shutil as _shutil
+    import subprocess as _subprocess
+    import tempfile as _tempfile
+
+    # A plain python for the stand-in. Under a FreeCAD host sys.executable is
+    # FreeCAD itself, and under the 1.1.4 AppImage PATH leads with its own
+    # mount, whose python needs the environment scrubbed below.
+    exe = sys.executable or ""
+    py = exe if os.path.basename(exe).lower().startswith("python") else None
+    if py is None and os.name == "nt":
+        cand = os.path.join(os.path.dirname(exe), "python.exe")
+        py = cand if os.path.isfile(cand) else None
+    if py is None:
+        appdir = os.environ.get("APPDIR")
+        path = os.pathsep.join(
+            p for p in os.environ.get("PATH", "").split(os.pathsep)
+            if not (appdir and p.startswith(appdir)))
+        py = _shutil.which("python3", path=path) or _shutil.which("python", path=path)
+    assert py, "no plain python found to run the stand-in FreeCAD"
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("PYTHONHOME", "PYTHONPATH", "LD_LIBRARY_PATH",
+                        "EMSTUDIO_GATE_ARGS", "EMSTUDIO_TREE", "FREECAD_VER",
+                        "GUI_SMOKE_LOG")}
+    env["PYTHONIOENCODING"] = "utf-8"
+    tests = os.path.join(_ROOT, "tests")
+    covered = []
+
+    def norm(p):
+        return os.path.normcase(os.path.realpath(p))
+
+    with _tempfile.TemporaryDirectory() as tmp:
+        tree = os.path.join(tmp, "tree")
+        os.makedirs(os.path.join(tree, "tests", "validation"))
+        _shutil.copy(os.path.join(tests, "run_gate.py"),
+                     os.path.join(tree, "tests", "run_gate.py"))
+        probe = ("import os\n"
+                 "with open(os.environ['PROBE_OUT'], 'a') as fh:\n"
+                 "    fh.write('SCRIPT-RAN\\n')\n")
+        for where in (os.path.join(tree, "tests"), tmp):    # tmp: OUTSIDE the tree
+            with open(os.path.join(where, "probe_script.py"), "w",
+                      encoding="utf-8") as fh:
+                fh.write(probe)
+        with open(os.path.join(tree, "tests", "validation", "probe_gate.py"),
+                  "w", encoding="utf-8") as fh:
+            fh.write("import json, os, sys\n"
+                     "with open(os.environ['PROBE_OUT'], 'a') as fh:\n"
+                     "    fh.write('GATE-RAN %s %s\\n' % (json.dumps(sys.argv[1:]),\n"
+                     "             json.dumps(os.environ.get('EMSTUDIO_GATE_ARGS'))))\n"
+                     "print('PROBE GATE RAN')\n"
+                     "sys.exit(int(sys.argv[1]) if len(sys.argv) > 1 else 0)\n")
+        standin_py = os.path.join(tmp, "standin_freecad.py")
+        with open(standin_py, "w", encoding="utf-8") as fh:
+            fh.write(_STANDIN_FREECAD)
+
+        abs_script = os.path.join(tree, "tests", "probe_script.py")
+        cases = [   # label, argv, rc (None = any non-zero), message, script ran,
+                    # gate run (its argv), argv the stand-in gets, gate args env
+            ("a relative script", ["tests/probe_script.py"],
+             0, None, True, None, [abs_script], None),
+            ("an ABSOLUTE script inside the tree", [abs_script],
+             0, None, True, None, [abs_script], None),
+            ("a missing relative script", ["tests/no_such_script.py"],
+             None, "no such script", False, None, None, None),
+            ("a missing ABSOLUTE script",
+             [os.path.join(tree, "tests", "no_such_script.py")],
+             None, "no such script", False, None, None, None),
+            ("a script OUTSIDE the tree", [os.path.join(tmp, "probe_script.py")],
+             None, "outside the tree under test", False, None, None, None),
+            ("arguments for a script that is not run_gate.py",
+             ["tests/probe_script.py", "tests/probe_script.py"],
+             None, "takes no arguments", False, None, None, None),
+            ("a gate and its argument through run_gate.py",
+             ["tests/run_gate.py", "tests/validation/probe_gate.py", "3"],
+             3, "PROBE GATE RAN", False, ["3"],
+             [os.path.join(tree, "tests", "run_gate.py")],
+             "tests/validation/probe_gate.py\n3"),
+            ("a missing gate through run_gate.py",
+             ["tests/run_gate.py", "tests/validation/no_such_gate.py"],
+             None, "run_gate: no such gate", False, None,
+             [os.path.join(tree, "tests", "run_gate.py")],
+             "tests/validation/no_such_gate.py"),
+            ("run_gate.py with no gate", ["tests/run_gate.py"],
+             None, "usage: run_gate.py", False, None,
+             [os.path.join(tree, "tests", "run_gate.py")], None),
+            ("a gate argument holding a newline",
+             ["tests/run_gate.py", "tests/validation/probe_gate.py\n3"],
+             None, "holds a newline", False, None, None, None),
+        ]
+
+        legs = []
+        if os.name != "nt" and _shutil.which("bash"):
+            home = os.path.join(tmp, "home")
+            os.makedirs(os.path.join(home, "Downloads"))
+            appimage = os.path.join(home, "Downloads",
+                                    "FreeCAD_0.0.0-standin.AppImage")
+            with open(appimage, "w", encoding="utf-8") as fh:
+                fh.write("#!%s\n%s" % (py, _STANDIN_FREECAD))
+            os.chmod(appimage, 0o755)
+            sh_env = dict(env, HOME=home, FREECAD_VER="0.0.0", EMSTUDIO_TREE=tree)
+            if sys.platform == "darwin":
+                fake_bin = os.path.join(tmp, "bin")
+                os.makedirs(fake_bin)
+                with open(os.path.join(fake_bin, "uname"), "w") as fh:
+                    fh.write("#!/bin/sh\necho Linux\n")
+                os.chmod(os.path.join(fake_bin, "uname"), 0o755)
+                sh_env["PATH"] = fake_bin + os.pathsep + sh_env.get("PATH", "")
+            legs.append((".sh", ["bash", os.path.join(tests, "run_pro_freecad.sh")],
+                         sh_env))
+        else:
+            _log("       (run_pro_freecad.sh not driven here: %s — the Windows "
+                 "runner's own leg is)" % ("Windows" if os.name == "nt"
+                                          else "no bash"))
+        if os.name == "nt":
+            standin = os.path.join(tmp, "standin_freecad.bat")
+            with open(standin, "w", encoding="utf-8") as fh:
+                fh.write('@"%s" "%s" %%*\n@exit /b %%ERRORLEVEL%%\n'
+                         % (py, standin_py))
+        else:
+            standin = os.path.join(tmp, "standin_freecad")
+            with open(standin, "w", encoding="utf-8") as fh:
+                fh.write("#!%s\n%s" % (py, _STANDIN_FREECAD))
+            os.chmod(standin, 0o755)
+        driver = ("import os, sys\n"
+                  "sys.path.insert(0, os.environ['RUNNER_DIR'])\n"
+                  "import run_pro_freecad as r\n"
+                  "sys.exit(r._run_windows(sys.argv[1:], find_freecad="
+                  "lambda ver, gui: os.environ['STANDIN']))\n")
+        legs.append((".py Windows leg", [py, "-c", driver],
+                     dict(env, RUNNER_DIR=tests, STANDIN=standin,
+                          EMSTUDIO_TREE=tree)))
+
+        for leg, cmd, leg_env in legs:
+            for (label, argv, want_rc, msg, script_ran, gate_argv,
+                 handed, gate_args) in cases:
+                what = "%s, %s" % (leg, label)
+                log = os.path.join(tmp, "standin.log")
+                out_file = os.path.join(tmp, "probe.out")
+                for f in (log, out_file):
+                    if os.path.exists(f):
+                        os.remove(f)
+                proc = _subprocess.run(
+                    cmd + argv, cwd=tmp, capture_output=True, text=True,
+                    encoding="utf-8", errors="replace", timeout=120,
+                    stdin=_subprocess.DEVNULL,
+                    env=dict(leg_env, STANDIN_LOG=log, PROBE_OUT=out_file))
+                out = (proc.stdout or "") + (proc.stderr or "")
+                tail = out.strip().splitlines()[-3:]
+                ran = (open(out_file, encoding="utf-8").read().splitlines()
+                       if os.path.exists(out_file) else [])
+                calls = ([_json.loads(l) for l in open(log, encoding="utf-8")]
+                         if os.path.exists(log) else [])
+                # Most specific first, so a regression names itself: whether
+                # FreeCAD started, what ran, what FreeCAD was handed, then the
+                # exit code and the words.
+                if handed is None:
+                    assert not calls, (
+                        "%s: FreeCAD was started (handed %r) — the refusal "
+                        "must come first" % (what, [c["argv"] for c in calls]))
+                else:
+                    assert len(calls) == 1, (
+                        "%s: FreeCAD started %d times, wanted once (tail %r)"
+                        % (what, len(calls), tail))
+                assert ran.count("SCRIPT-RAN") == (1 if script_ran else 0), (
+                    "%s: the probe script ran %d times, wanted %d (stand-in "
+                    "handed %r)" % (what, ran.count("SCRIPT-RAN"),
+                                    1 if script_ran else 0,
+                                    [c["argv"] for c in calls]))
+                if handed is not None:
+                    files = [a for a in calls[0]["argv"] if not a.startswith("--")]
+                    assert [norm(f) for f in files] == [norm(h) for h in handed], (
+                        "%s: FreeCAD was handed %r, wanted only %r — anything "
+                        "after the script, FreeCAD runs as a file of its own"
+                        % (what, calls[0]["argv"], handed))
+                    assert calls[0]["gate_args"] == gate_args, (
+                        "%s: EMSTUDIO_GATE_ARGS was %r, wanted %r"
+                        % (what, calls[0]["gate_args"], gate_args))
+                if want_rc is None:
+                    assert proc.returncode != 0, (
+                        "%s: exit 0 — a run that should have been REFUSED "
+                        "passed (tail %r)" % (what, tail))
+                else:
+                    assert proc.returncode == want_rc, (
+                        "%s: exit %d, wanted %d (tail %r)"
+                        % (what, proc.returncode, want_rc, tail))
+                if msg:
+                    assert out.count(msg) == 1, (
+                        "%s: %r appeared %d times, wanted once — a run must "
+                        "say what it did or why it refused (tail %r)"
+                        % (what, msg, out.count(msg), tail))
+                gates = [l for l in ran if l.startswith("GATE-RAN ")]
+                if gate_argv is None:
+                    assert not gates, "%s: a gate ran: %r" % (what, gates)
+                else:
+                    assert gates == ["GATE-RAN %s null" % _json.dumps(gate_argv)], (
+                        "%s: the probe gate ran as %r, wanted once with argv %r "
+                        "and EMSTUDIO_GATE_ARGS gone from its environment"
+                        % (what, gates, gate_argv))
+                covered.append(what)
+    _log("       (%d runner cases: %s × %d — %s)"
+         % (len(covered), " + ".join(l[0] for l in legs), len(cases),
+            "; ".join(c[0] for c in cases)))
+
+
 def _every_check_line_is_countable():
     """Every gate's ok AND FAIL line is one `run_battery` can count.
 
@@ -2702,6 +2965,9 @@ def main():
           "gate must say why)", _gate_runner_one_transcript)
     check("gate runner imports its OWN tree's emstudio, not FreeCAD's "
           "start-up copy", _gate_runner_imports_its_own_tree)
+    check("test runner runs the script it is given, or refuses out loud "
+          "(absolute paths, extra arguments, run_gate)",
+          _test_runner_runs_the_named_script)
     check("every gate's ok AND FAIL line is countable by the battery",
           _every_check_line_is_countable)
     check("gate battery forces UTF-8 (the console must not decide a "

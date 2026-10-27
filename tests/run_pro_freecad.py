@@ -3,6 +3,7 @@
 
     python tests/run_pro_freecad.py tests/smoke.py
     python tests/run_pro_freecad.py tests/gui_smoke.py      # GUI: offscreen (Windows; Linux 0.21.2), live display (Linux 1.1.4 AppImage forces xcb), desktop session (macOS)
+    python tests/run_pro_freecad.py tests/run_gate.py tests/validation/dipole_nec2.py   # one gate
     FREECAD_VER=1.0 python tests/run_pro_freecad.py tests/gui_smoke.py
 
 WHY THIS EXISTS
@@ -44,6 +45,17 @@ corporate-locked box. Junctions need neither, and FreeCAD follows them
 identically.
 
 Exit code is FreeCAD's own, so this drops straight into a gate chain.
+
+THE SCRIPT, AND ITS ARGUMENTS (2026-10-18)
+------------------------------------------
+The same rule as the shell script's SCRIPT AND ARGUMENTS, for the same
+measured reasons: FreeCAD 1.1.3's freecadcmd on Windows EXITS 0 on a script
+that does not exist (it prints "Exception while processing file: …
+[Unknown file]"), and runs every argument after the script as a file of its
+own. So the script must be a file inside the tree under test (relative paths
+are taken from the tree), arguments go only to ``run_gate.py`` — through
+``EMSTUDIO_GATE_ARGS``, never FreeCAD's command line — and anything else is
+refused before FreeCAD starts (``_resolve_script``).
 """
 import glob
 import os
@@ -54,6 +66,10 @@ import tempfile
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_HERE)
+
+#: run_gate.py reads its gate and the gate's arguments from here, one per line
+#: (tests/run_gate.py GATE_ARGS_ENV; the shell script uses the same name).
+GATE_ARGS_ENV = "EMSTUDIO_GATE_ARGS"
 
 
 def _exec_posix_script(argv):
@@ -111,12 +127,60 @@ def _unlink_tree(link):
         os.unlink(link)
 
 
+def _resolve_script(repo, script, rest):
+    """``(path to hand FreeCAD, EMSTUDIO_GATE_ARGS value or None)``, or
+    SystemExit saying why not. ``repo`` is the tree under test, absolute.
+
+    A missing script exits 0 under freecadcmd, so it is refused here; an
+    absolute path must lie inside the tree (compared after resolving links and
+    case, so the tree reached through its Mod-dir junction is still the tree)
+    — a script from another tree would test this tree's workbench against that
+    tree's expectations. Arguments are run_gate.py's only, since FreeCAD would
+    run each one as a file of its own.
+    """
+    path = script if os.path.isabs(script) else os.path.join(repo, script)
+    if not os.path.isfile(path):
+        raise SystemExit(
+            "run_pro_freecad: no such script: {0} (looked for {1}; a relative "
+            "path is taken from the tree under test, not the current "
+            "directory)".format(script, path))
+    root = os.path.normcase(os.path.realpath(repo))
+    real = os.path.normcase(os.path.realpath(path))
+    try:
+        inside = os.path.commonpath([root, real]) == root
+    except ValueError:                  # another drive: certainly not inside
+        inside = False
+    if not inside:
+        raise SystemExit(
+            "run_pro_freecad: {0} is outside the tree under test ({1}) -- give "
+            "it relative to the tree, or set EMSTUDIO_TREE to the tree it "
+            "belongs to".format(script, repo))
+    if not rest:
+        return os.path.abspath(path), None
+    if os.path.basename(path) != "run_gate.py":
+        raise SystemExit(
+            "run_pro_freecad: {0} takes no arguments through this runner "
+            "(FreeCAD would run each one as a file of its own); to run a gate "
+            "with arguments: python tests/run_pro_freecad.py tests/run_gate.py "
+            "<gate> [args]".format(script))
+    if any("\n" in a for a in rest):
+        raise SystemExit("run_pro_freecad: an argument holds a newline, which "
+                         "{0} cannot carry".format(GATE_ARGS_ENV))
+    return os.path.abspath(path), "\n".join(rest)
+
+
 def main(argv):
     if not argv:
-        raise SystemExit("usage: run_pro_freecad.py <test-script> [more args]")
+        raise SystemExit("usage: run_pro_freecad.py <test-script> "
+                         "[gate and gate args, for run_gate.py only]")
     if os.name != "nt":
         return _exec_posix_script(argv)
+    return _run_windows(argv)
 
+
+def _run_windows(argv, find_freecad=_find_freecad_windows):
+    """The Windows leg. ``find_freecad`` is injectable so smoke can drive this
+    exact code with a stand-in FreeCAD on any OS."""
     script, rest = argv[0], argv[1:]
 
     # EMSTUDIO_TREE drives a BUILT FREE TREE under FreeCAD -- the only way to
@@ -131,6 +195,7 @@ def main(argv):
     if not os.path.isdir(repo):
         raise SystemExit("run_pro_freecad: EMSTUDIO_TREE is not a directory: " + repo)
     repo = os.path.abspath(repo)
+    script_path, gate_args = _resolve_script(repo, script, rest)
 
     # gui_smoke needs a real QApplication, so it runs the GUI binary with the
     # offscreen platform -- NOT freecadcmd, which has no QApplication and aborts
@@ -139,9 +204,12 @@ def main(argv):
     # headless and takes no --console flag.)
     gui = "gui_smoke" in os.path.basename(script)
     fcver = os.environ.get("FREECAD_VER", "1.1")
-    fcbin = _find_freecad_windows(fcver, gui)
+    fcbin = find_freecad(fcver, gui)
 
     env = dict(os.environ)
+    env.pop(GATE_ARGS_ENV, None)        # one way in: from this command line only
+    if gate_args is not None:
+        env[GATE_ARGS_ENV] = gate_args
     # In GUI mode FreeCAD routes Console.PrintMessage to the Report View, which
     # does not reach stdout reliably -- a failing gui_smoke can emit nothing but
     # Qt noise and an exit code. gui_smoke persists its log when GUI_SMOKE_LOG is
@@ -166,10 +234,15 @@ def main(argv):
         print("run_pro_freecad: freecad -> " + fcbin)
         print("run_pro_freecad: tree    -> " + repo)
         print("run_pro_freecad: isolated FREECAD_USER_HOME=" + user_home)
+        print("run_pro_freecad: script  -> " + script_path)
+        if gate_args is not None:
+            print("run_pro_freecad: gate args ({0}, {1} of them) -> {2}".format(
+                GATE_ARGS_ENV, len(rest), " ".join(rest)))
         print("run_pro_freecad: mode " + ("gui/offscreen" if gui else "console"))
         sys.stdout.flush()
 
-        rc = subprocess.call([fcbin, os.path.join(repo, script)] + rest, env=env)
+        # No arguments after the script, ever -- see THE SCRIPT, AND ITS ARGUMENTS.
+        rc = subprocess.call([fcbin, script_path], env=env)
 
         if log_owned and os.path.getsize(env["GUI_SMOKE_LOG"]):
             # gui_smoke writes UTF-8; decode it as such rather than the console

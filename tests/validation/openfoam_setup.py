@@ -280,6 +280,15 @@ def main():
                         _elmer_zip) is not None,
           "sha256=%r zip=%s" % (_elmer_plan.get("sha256", "")[:12], _elmer_zip))
 
+    # --- Solver Setup's bashrc field (v1.15.0) ------------------------------
+    # A bashrc picked in Solver Setup is saved as the 'openfoam' preference,
+    # which REPLACES discovery's search (find_openfoam looks no further once
+    # it is set) — so a pick is judged by discovery's own rules
+    # (inspect_bashrc) and saved only if USABLE. The runtime probe is a
+    # stand-in here (a transcript, as above); no OpenFOAM is run.
+    print(" Solver Setup bashrc field:")
+    _bashrc_field_checks(of, solvers)
+
     # --- live discovery self-consistency ------------------------------------
     # Environment-independent assertions: they hold on a box with no
     # OpenFOAM, a healthy ESI install, OR the defective distro build (this
@@ -315,6 +324,166 @@ def main():
         return 1
     print("OPENFOAM-SETUP GATE PASSED")
     return 0
+
+
+def _bashrc_field_checks(of, solvers):
+    healthy = ("OFPROBE:VERSION:v2512\nOFPROBE:BLOCKMESH:0\nOFPROBE:FUNCOBJ:0\n"
+               "OFPROBE:SHA1:no\n")
+    sha1 = ("OFPROBE:VERSION:v1912\nOFPROBE:BLOCKMESH:0\nOFPROBE:FUNCOBJ:1\n"
+            "OFPROBE:SHA1:yes\n")
+    lacking = healthy + "OFPROBE:MISSING:snappyHexMesh\n"
+    transcript = {"text": healthy}
+    real_probe, real_cache = of._run_probe, of._cache
+    tmp = tempfile.mkdtemp(prefix="emstudio-ofpick-")
+
+    def bashrc(rel, body):
+        path = os.path.join(tmp, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(body)
+        return path
+
+    def judged(path, text):
+        transcript["text"] = text
+        if os.name == "nt":
+            # No field on Windows (path_field_note): judge the inspection
+            # the field would have used, so the rules are still pinned here.
+            info = of.inspect_bashrc(path)
+            return info.usable, of.note_for(info) or info.describe()
+        c = solvers.check_path("openfoam", path)
+        return c.ok, c.reason
+
+    try:
+        of._run_probe = lambda bashrc, wsl_distro="", bash_exe="": \
+            of._parse_probe_output(transcript["text"])
+        esi = bashrc("esi/openfoam2512/etc/bashrc",
+                     "export WM_PROJECT_VERSION=v2512\n")
+        sentinel = object()
+        of._cache = sentinel
+        ok, why = judged(esi, healthy)
+        check("a healthy ESI bashrc is accepted", ok, why)
+        check("...and checking it leaves discovery's cache alone (a pick "
+              "being checked is not the install in use)",
+              of._cache is sentinel)
+        of._cache = real_cache
+        ok, why = judged(esi, sha1)
+        check("REFUSED: the defective sha1 build, in status_note's words",
+              not ok and "sha1" in why, why)
+        ok, why = judged(esi, lacking)
+        check("REFUSED: a tree lacking a required tool",
+              not ok and "snappyHexMesh" in why, why)
+        fdn = bashrc("fdn/etc/bashrc", "export WM_PROJECT_VERSION=12\n")
+        ok, why = judged(fdn, healthy)
+        check("REFUSED: the Foundation fork", not ok
+              and "the Foundation fork" in why, why)
+        odd = bashrc("odd/etc/bashrc", "export WM_PROJECT_VERSION=dev\n")
+        ok, why = judged(odd, healthy)
+        # This sentence read "is the an unidentified fork" until v1.15.0.
+        check("an unidentified fork is named in plain English",
+              not ok and "is an unidentified fork" in why
+              and "the an " not in why, why)
+        # The macOS app's bashrc is a shim with NO WM_PROJECT_VERSION; its
+        # version is in the app's name. Named by the preference it used to
+        # come out fork "unknown" and could never be usable.
+        app = bashrc("Apps/OpenFOAM-v2512.app/Contents/Resources/etc/bashrc",
+                     "# mount the volume, then source the real bashrc\n")
+        ok, why = judged(app, healthy)
+        check("a macOS OpenFOAM-vXXXX.app bashrc takes its version from the "
+              "app's name (as discovery's own app search does)", ok, why)
+        if os.name != "nt":
+            ok, why = judged(bashrc("none/etc/bashrc", "echo hi\n"), healthy)
+            check("REFUSED: a file that is not an OpenFOAM bashrc",
+                  not ok and "WM_PROJECT_VERSION" in why, why)
+            # ...and the PREFERENCE route itself honours the app (not only
+            # the field's check): find_openfoam with it as the saved value.
+            real_pref = of._pref_string
+            of._pref_string = lambda key: app if key == "openfoam" else ""
+            try:
+                rich = of.find_openfoam(refresh=True)
+            finally:
+                of._pref_string = real_pref
+            check("find_openfoam honours an app bashrc saved as the "
+                  "preference", rich.usable and rich.source == "pref"
+                  and rich.version == "v2512",
+                  "usable=%r source=%r version=%r" % (
+                      rich.usable, rich.source, rich.version))
+            # The saved bashrc OUTRANKS EMSTUDIO_OPENFOAM, as every other
+            # backend's saved path outranks its variable. Until the review
+            # round (2026-10-25) both were candidates and the NEWER won, so
+            # a pick that passed its check and was saved lost to a variable
+            # naming a newer install while the row blamed the saved one.
+            # The saved one is the OLDER here (v2412 vs v2512), so the old
+            # newest-wins rule fails this check.
+            old = bashrc("pref2412/etc/bashrc",
+                         "export WM_PROJECT_VERSION=v2412\n")
+            new = bashrc("env2512/etc/bashrc",
+                         "export WM_PROJECT_VERSION=v2512\n")
+            real_env = os.environ.get("EMSTUDIO_OPENFOAM")
+            of._pref_string = lambda key: old if key == "openfoam" else ""
+            os.environ["EMSTUDIO_OPENFOAM"] = new
+            transcript["text"] = healthy
+            try:
+                rich = of.find_openfoam(refresh=True)
+            finally:
+                of._pref_string = real_pref
+                if real_env is None:
+                    os.environ.pop("EMSTUDIO_OPENFOAM", None)
+                else:
+                    os.environ["EMSTUDIO_OPENFOAM"] = real_env
+            check("a saved bashrc OUTRANKS the EMSTUDIO_OPENFOAM variable "
+                  "(even one naming a newer install)",
+                  rich.source == "pref" and rich.bashrc == old,
+                  "source=%r bashrc=%r" % (rich.source, rich.bashrc))
+            # ...and with nothing saved, the variable is still honoured.
+            of._pref_string = lambda key: ""
+            os.environ["EMSTUDIO_OPENFOAM"] = new
+            try:
+                rich = of.find_openfoam(refresh=True)
+            finally:
+                of._pref_string = real_pref
+                if real_env is None:
+                    os.environ.pop("EMSTUDIO_OPENFOAM", None)
+                else:
+                    os.environ["EMSTUDIO_OPENFOAM"] = real_env
+            check("...and with nothing saved, EMSTUDIO_OPENFOAM is still used",
+                  rich.source == "env" and rich.bashrc == new,
+                  "source=%r bashrc=%r" % (rich.source, rich.bashrc))
+        else:
+            c = solvers.check_path("openfoam", esi)
+            check("REFUSED on Windows: no bashrc field there, said in words",
+                  not c.ok and c.reason == solvers.path_field_note("openfoam"),
+                  c.reason)
+        # A probe-failed install's note, per platform: Linux/macOS may point
+        # the preference at a working bashrc (the row's Browse…); Windows
+        # reads no bashrc preference, so advising one there sent the user to
+        # a setting that does nothing (review, 2026-10-25). Windows is
+        # SIMULATED off Windows (note_for reads os.name at call time).
+        import types as _types
+        failed = of.OpenFoamInfo(bashrc="/x/etc/bashrc", prefix="/x",
+                                 version="v2512", fork="esi",
+                                 source="wsl:EMStudio-OpenFOAM")
+        failed.function_objects = "failed"
+        notes = {}
+        real_os = of.os
+        for name in ("nt", "posix"):
+            fake = _types.ModuleType("os")
+            fake.__dict__.update(real_os.__dict__)
+            fake.name = name
+            of.os = fake
+            try:
+                notes[name] = of.note_for(failed)
+            finally:
+                of.os = real_os
+        check("a probe-failed install's advice fits the platform: Windows "
+              "is told to reinstall (no preference), Linux/macOS may point "
+              "the preference at a bashrc",
+              "Install" in notes["nt"] and "preference" not in notes["nt"]
+              and "'openfoam' preference" in notes["posix"], repr(notes))
+    finally:
+        of._run_probe = real_probe
+        of.clear_cache()
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 _UNDER_PYTEST = "pytest" in sys.modules

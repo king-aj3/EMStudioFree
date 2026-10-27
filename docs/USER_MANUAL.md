@@ -61,6 +61,34 @@ are real results from those tests, not illustrations.
    and then aborts on any function object, and Solver Setup will tell you
    exactly that rather than showing a bare MISSING.
 
+   **Installed somewhere EMStudio does not look?** (v1.15.0) Each row says
+   where its solver was found — *found via* your saved path, an
+   `EMSTUDIO_<KEY>` environment variable, `PATH`, or a standard folder (for
+   openEMS: `~/opt/openEMS/bin`, then `/opt/openEMS/bin` on Linux and macOS) —
+   and every row except OpenFOAM on Windows has **Browse…** and **Clear**.
+   Browse… to the program itself (for example
+   `/usr/local/openEMS-custom/bin/openEMS`, not the folder): EMStudio runs it the
+   way Detect does and saves it only if it is that solver; anything else is
+   refused with the reason, and nothing is saved. Its file name must be one
+   Detect looks for (`openEMS`, `nec2c`, `ElmerSolver`, …) — a renamed copy can
+   still be set with the `EMSTUDIO_<KEY>` variable — and a copy inside FreeCAD's
+   AppImage is refused (that folder changes every launch). A saved path is used
+   before the variable and PATH, for every solver including OpenFOAM.
+   **Clear** forgets it and searches again; a saved path that has moved or been
+   deleted is named on its row. openEMS also needs the **Python that has its
+   modules**: it has its own row under openEMS, is found in a `venv` beside the
+   program (`update_openEMS.sh <prefix> --python` makes `<prefix>/venv` when no
+   other venv is active during the build; with one active, the modules go into
+   that venv instead), and can be set with its own Browse… — checked by
+   importing numpy, CSXCAD and openEMS the way a run does. On Windows a python
+   kept anywhere but a venv inside the openEMS folder also needs
+   `EMSTUDIO_OPENEMS_DLL_DIR` set to the folder holding `CSXCAD.dll`.
+   A saved python beats `EMSTUDIO_OPENEMS_PYTHON`, as on every row. For OpenFOAM, Browse…
+   takes the install's `etc/bashrc` on Linux and macOS and saves it only if
+   OpenFOAM's own check passes (ESI fork, the required tools, a working function
+   object), because a saved bashrc replaces the search; on Windows OpenFOAM has
+   no path field — it is found where its installer put it.
+
 You can start with only NEC2 installed — the dipole tutorial needs nothing else.
 
 ---
@@ -192,7 +220,9 @@ nearest part and how far away it is. A port openEMS cannot place at all fails
 the run, naming the port. A waveguide port carries its mode only above the
 mode's cut-off; openEMS returns no number below it, so sweep samples below
 cut-off are left out of the result, with a NOTE (a sweep wholly below cut-off
-is refused).
+is refused). A **lumped load** on openEMS is drawn the same way as a lumped
+port — a line across a gap or from a conductor to a plate, both ends ON
+metal — see §6k².
 
 ## 5. Tutorial: analyzing an STL file
 
@@ -426,7 +456,9 @@ the dialog starts being optimistic. There is also a document-object route
 trefoil on the document — it does **not** read your geometry; the dialog
 says so. Long solves run on a worker thread and the **Cancel solve** button
 genuinely stops the OpenFOAM chain (closing the dialog mid-solve cancels
-too).
+too). On Linux and macOS a solve also stops by itself if FreeCAD closes or
+crashes mid-solve; before the release after v1.14.0 it ran on to its end
+with nothing left to read the answer.
 
 **What it gives you.** A dimensionless **bundle factor** on Churchill-Chu —
 1.0 means the bare correlation, below 1 means the correlation over-predicts
@@ -507,7 +539,9 @@ PCB, a housing. Enter the dissipated power; the solid is tessellated as-is
 a far-wall box at ambient sized generously around it — when your document
 contains no enclosure, open air is the assumption. You get the surface
 temperature rise, the mean film coefficient h, and a *Show field in 3-D
-view* button for the solved temperature field. Scope, stated in the dialog
+view* button for the solved temperature field (its conversion runs behind a
+progress dialog with a Cancel; loading a large field into the 3-D view
+afterwards still pauses FreeCAD, untimed). Scope, stated in the dialog
 too: **convection only — no radiation** (a high-emissivity surface sheds a
 comparable power radiatively, so the solved rise is an over-estimate),
 constant-property air at a film temperature (the dialog warns when the
@@ -661,7 +695,12 @@ frequency — five patterns, five positions — because the plots, the pattern
 tabs and the balloon must always name one frequency; for finer steps, solve
 with a smaller step in Pattern Frequencies…. Everything else follows the
 cursor: the pattern tabs, the Currents tab, the 3-D balloon and the viewport
-scrubber. If the plot toolbar's **Pan** or **Zoom** button is on, a drag pans
+scrubber. The **Loads** tab (a run with lumped loads) is the exception: it
+can show every SWEPT frequency, not only the solved patterns, so it has its
+own slider and its own red cursor — a pattern change moves it to the
+nearest sweep point (it says so), while moving it, or clicking its plot,
+does not move the patterns. Its cursor and the S-parameter plots' can
+therefore name different frequencies; each says which. If the plot toolbar's **Pan** or **Zoom** button is on, a drag pans
 or zooms instead; click the button again to turn it off. With only one solved
 pattern there is nothing to scrub, so the cursor stays hidden and a click
 does nothing. ⚠ A click on a plot now also re-points a balloon you have shown
@@ -691,7 +730,17 @@ nothing, an STL defect. A repeated line is shown once; past four of either
 kind the rest are counted, and hovering over that line shows them all. They
 are also in the Report view (a part label with non-ASCII characters shows `?`
 in the dialog; the Report view has the original). A run with nothing to say
-shows nothing here, so NEC2, Elmer and Palace results look exactly as before.
+shows nothing here, so NEC2, Elmer and Palace results look exactly as before —
+except that a NEC2 run with a **lumped load** notes where each load landed
+(wire, segment, impedance at mid-band; see §6k²) and, in one more line, what
+each load carries — and gets an amber **warning** when the load read-out's
+run-time check refuses a frequency, or the read-out cannot be built at all
+(see *What each load carries*, §6k²) — and one where a wire END
+is drawn onto the middle of another wire notes that NEC-2 has left the two
+**unconnected** (see *Wires that touch in the drawing but not in NEC-2*,
+below) — that note comes first — and one whose wire end was drawn a hair off
+a ground plane notes that it was written ON it (*A base drawn a hair off the
+ground plane*, below).
 ⚠ The PDF report does not list them.
 
 ### When the VSWR plot looks empty
@@ -712,6 +761,359 @@ more. It returns a number either way and never mentions the limit. If a deck
 falls under it, EMStudio says so beneath the result plots. Fixes, in order of
 preference: a thinner conductor, a coarser wire path (fewer, longer chords), or
 a solver that meshes the volume (Elmer 3-D, Palace).
+
+### Wires that touch in the drawing but not in NEC-2
+
+*Tutorial 39 (`docs/TUTORIALS.md`) walks through this on the shipped dipole.*
+
+NEC-2 joins two wires only where segment **ends** meet, on the wires' centre
+lines. EMStudio divides every edge into segments for you, and an edge's own
+ends are always segment ends — but a point part-way along an edge usually is
+not. So a wire whose end is drawn onto the middle of another edge is, to
+NEC-2, a loose end lying against that wire: **not connected**. NEC-2 gives no
+warning (only a 0 in its segmentation table shows it). The run still solves,
+and a loose wire beside a driven one still picks up current by coupling, so
+the result can look plausible for a structure you did not draw.
+
+When you press **Run Solver** on a NEC2 analysis (and on the Element and
+Matching Designers' verify runs), EMStudio checks every wire end for this and
+adds a note to the results — first, above any other note — and to the Report
+view, naming both edges, the point in mm, and the fix. The **Antenna
+Isolation Matrix** runs the same check on its own decks: the note is the
+first of the NOTE lines that end its summary (and, run from the co-site
+calculator's **From NEC2 matrix…** button, at the head of that dialog's
+Report tab). The Pro **Array Designer** lists it among its verify warnings,
+after any element-direction warning; its own Verify builds clean
+side-by-side dipoles, so there it appears only for elements drawn
+overlapping, or when `drive_array` is run from a script on your own
+document. In both, every port's edge counts as fed, Excited or not, so an
+end on a port's feed segment gets the feed advice below. Their decks can be
+segmented differently from Run Solver's (every port's edge an odd segment
+count, no thin-wire cap), so the segment numbers in their note can differ
+from Run Solver's for the same drawing — and occasionally one notes an end
+the other's deck happens to join. Each note describes the deck it is
+printed beside:
+
+* **Make the junction a vertex.** Draw the wire that is landed on as two edges
+  meeting at that point (a Draft Wire with a point there, or two lines), and
+  keep **both** edges in its material — a material that names the old single
+  edge does not reach the new ones. Both edges then END there, and NEC-2 joins
+  all three.
+* **A feed or a lumped load** sits in the middle of a segment (the centre of
+  its edge, or the base segment of a monopole fed on a ground plane — of a
+  curve standing on it, the base segment of its foot chord), where no
+  wire can join it. Give the feed (or the load) its own short edge and join the
+  other wire at one END of that edge. This is the coax-shield trap in §6k².
+* **On the centre line, not the surface.** An end drawn on the surface of a
+  thick conductor — a top-hat wire from the rim of a 200 mm mast — is beside
+  the wire NEC-2 models, not on it, and the note says how far off it is. Draw
+  the end on the centre line, at a vertex.
+
+What counts: an end whose distance from the other wire's centre line is less
+than the two wires' radii added (the conductors drawn **overlap**), anywhere
+along that wire including its ends. Conductors that only **touch**, like the
+turns of a close-wound coil, are not noted — insulated wires do touch (but
+nec2++ refuses turns that touch: see *Wires nec2++ refuses*, below).
+
+Two wires that run ALONG each other — one drawn on top of another, or
+overlapping along a line by more than the wire's radius — are not noted:
+NEC-2 solves that, without an error, into a meaningless answer, so Run
+Solver stops instead (see *A wire drawn twice, or two wires in the same
+place*, below). An end drawn up to one radius INTO another wire,
+overlapping its end along its line, is still this note's case.
+
+Cases the note does not cover:
+
+* Two wires that **cross** (neither ending at the crossing) are not joined
+  either, and EMStudio says nothing, because an insulated crossing is a real
+  thing — in nec2c. nec2++ 2.3.4 (EMStudio's Windows engine) refuses a
+  crossing outright, and Run Solver then stops before the run; see *Wires
+  nec2++ refuses*, below.
+* An end drawn a hair **past** another wire's end, along or beyond its line
+  — closer than the radius but further than NEC-2's tolerance (a thousandth
+  of a segment) — is also a free end and is not noted. Snap the vertices
+  together. (If it is within ONE of the two ends' tolerances but not the
+  other's, NEC-2 cannot solve it at all, and Run Solver stops with a message
+  instead — see *Connections NEC-2 cannot solve*, below.)
+* An end that lands on a segment boundary by chance is joined at that segment
+  count (by nec2c; nec2++ on Windows refuses it, and Run Solver stops it
+  before the run — see *Wires nec2++ refuses*, below). The note then stays
+  silent, and appears if another sweep or
+  `SegmentsPerWavelength` moves the boundary. A vertex is joined at every
+  segment count.
+
+(Measured on nec2c 1.3.1, and on nec2++ 2.3.4, the Windows one-click engine,
+which joins wires the same way. ⚠ nec2++ goes further: it refuses outright
+a model in which any wire ENDS part-way along another or crosses it, even
+where nec2c joins the end at a segment boundary — and for EMStudio's
+Windows build EMStudio stops such a model before the run; see *Wires
+nec2++ refuses*, below. Making the point a vertex of the other wire, as
+above, satisfies both engines.)
+
+### Connections NEC-2 cannot solve — stopped before the run
+
+Each segment end joins the FIRST other segment end NEC-2 finds within a
+thousandth of the end's OWN segment length, and a junction works only if the
+ends point at each other all the way round. Two ends that nearly meet, one on
+a long segment and one on a short one, can be close enough for one and not
+for the other: NEC-2 then joins them from one side only, and it cannot solve
+that — nec2c stops with "SEGMENT CONNECTION ERROR" (in its output file only;
+EMStudio used to show "nec2c exited with code 255" and nothing else) or never
+finishes. The same goes for a wire that goes below the ground plane and one
+lying in it.
+
+EMStudio works this out from the deck before it starts nec2c, and **Run
+Solver** stops with a message naming both edges, the points in mm, how far
+apart they are and each side's tolerance — and the fix:
+
+* **Snap the two ends together** — draw both edges to one shared vertex.
+* If one of the points is part-way along an edge (a point where EMStudio
+  divides it into segments, not a vertex you drew), **make it a vertex** of
+  that edge — two edges meeting there, both kept in its material — and draw
+  the other end to it.
+* If they are not meant to touch, move them further apart than the larger
+  tolerance (the message gives it).
+* Keep every point at **z >= 0** over a ground plane, and lift a wire lying
+  along it — NEC-2 cannot model a wire lying in the ground.
+
+The Antenna Isolation Matrix and the Pro Array Designer stop the same way.
+(The rule is read from nec2c's own source and checked against nec2c run by
+run; nec2++, the Windows engine, was measured to connect wires the same way,
+and fails on every model this check stops.)
+
+### Wires nec2++ refuses: an end on another wire, a crossing
+
+nec2++ 2.3.4, the NEC-2 engine EMStudio installs on Windows, checks the
+wires for INTERSECTION before it solves anything, and refuses the model
+where nec2c would run it:
+
+* a wire that **ends part-way along another** — even exactly on a segment
+  boundary, which nec2c joins as a junction;
+* two wires that **cross** — the turns of a coil drawn touching or closer
+  (pitch at or under the two radii added) among them;
+* a wire that **runs inside another** (overlapping, or so short beside a
+  thick wire's end that the middle of its end segment is inside it).
+
+When the engine Run Solver would start is that build — EMStudio tells it by
+the executable's SHA-256, not its name — EMStudio checks this first and
+stops with a message naming both edges by Label, the point in mm and the
+fix; the Antenna Isolation Matrix and the Pro Array Designer the same way.
+The check is nec2++ 2.3.4's own, read from its source and held to nec2++'s
+verdicts on 1,196 models: it refused all 372 nec2++ refused and none of the
+824 it did not — a match on every one tried, not a proof.
+
+* **An end on another wire** — make that point a vertex of the other wire
+  (draw it as two edges meeting there, both kept in its material), so the
+  wires meet END to END, which both engines join. An end that is not on the
+  centre line must be drawn onto it.
+* **…on a wire that carries the feed (or a lumped load)** — anywhere along
+  it: a port feeds the middle of the edge it names, so splitting that edge
+  in two would move the feed. Draw it as THREE edges instead: a middle one
+  carrying the port, centred where the feed is now and ending at the
+  junction, and one each side. Inside the feed's own segment, give the feed
+  its own short edge and join at one END of it (the forum shield-wire
+  case). A whip fed at its base can be split as usual — keep the port on
+  the piece that stands on the ground (a curved whip standing on the
+  ground is fed at its foot, so the same holds for it).
+* **A crossing** — if they should join there, make the point a vertex of
+  BOTH; if not, re-route one so the centre lines pass more than the two
+  radii apart. A coil whose turns touch: more pitch, or a thinner radius.
+* **Wires inside each other** — draw them so they meet only end to end and
+  part at an angle.
+* **An edge too short for the deck** — shorter than six significant figures
+  can write where it is (1 µm at 1 m out, 1 mm at a few hundred metres): it
+  is zero long in the deck, and nec2++ then refuses wires far from it. The
+  message names it; lengthen it or remove it.
+
+How close counts is nec2++'s rule, not a single distance. With 1 mm
+wires, measured: an end stopping short of another wire's centre line along
+its own direction is refused within 1 mm (the other wire's radius) and
+runs at 1.1 mm; an end beside the centre line is refused within 2 mm (the
+two radii added) and runs at 2.1 mm; an end oblique to it can be refused
+from further (up to 2.24 mm by the rule; 2.17 mm measured); a wire ending
+on the centre line within 1 mm of the other wire's END is two ends
+meeting, and runs. The message gives a clearance that is always enough:
+twice the two radii added. An end that nec2++ accepts but that lies inside
+the other conductor still gets the junction note above.
+
+Another nec2++ — one built from source (EMStudio's macOS hint suggests
+building it; necpp's current master tests intersections differently, by its
+source, though it still calls itself 2.3.4), a distro package — is not
+checked first: if it refuses the model, its own message arrives as the
+run's error, with the junction notes after it.
+
+If a Run Solver or Isolation Matrix run fails — the engine stops with an
+error, or reaches the time limit — and the model has junction notes, the
+error now ends with them, after the engine's own words.
+
+### A wire drawn twice, or two wires in the same place
+
+A wire that is in the model twice — one edge listed by two materials (or
+by one material twice: the whole object and its Edge1), a copy left on top
+of the original, a line drawn twice in a sketch — is written as two wires
+in the same place, and NEC-2 solves that WITHOUT any error into a
+meaningless answer: a 1 m dipole that reads 66.7 - j24.8 ohm alone reads
+about 0 - j0.0002 ohm drawn twice (140 MHz), on nec2c and nec2++ alike. It
+is not always near zero: a 2-element Yagi whose reflector is drawn twice
+reads a plausible 17.0 - j37.8 ohm instead of 20.0 - j6.0. Two wires
+overlapping along a line do the same — their answer depends on where
+EMStudio's segments happen to fall, not on what you drew.
+
+So **Run Solver** stops before the run (as do the Antenna Isolation Matrix
+and the Pro Array Designer — the Isolation Matrix writes an edge listed
+twice once, and refuses only copies and overlaps — and Pro RF Direction
+Finding's Verify, for two ring elements in one place), naming both edges,
+where and how long, and the fix:
+
+* **An edge listed twice** — remove it from one of the materials (a wire
+  belongs to ONE material), or remove one of the two references to it.
+* **A copy, or a line drawn twice** — delete one of them, or remove it from
+  its material. A copied arc is one line, however it was cut.
+* **Two wires overlapping** — if they are meant to join, trim one so they
+  meet END to END at a shared vertex (NEC-2 joins wires only where their
+  ends meet); if one is a stray copy, delete it.
+* **A wire lying inside another** — delete it, or move it so the two centre
+  lines are at least the two radii added apart (the conductors then touch;
+  better, several radii).
+* **A curved edge running along itself** — a coil whose turns are closer
+  together, centre to centre, than the wire's radius (measured square to
+  the wire, so a pitch of exactly the radius is too close): give it more
+  pitch, or a thinner radius.
+* **Two wires apart in the drawing but in one place in the deck** — far
+  from the origin the deck's six significant figures step in whole
+  millimetres (10 mm at 1,234 m): move the model nearer the origin.
+
+What counts: one wire's centre line runs INSIDE the other's conductor —
+nearer than the larger of the two radii to its centre line — along a
+stretch that ends at a wire end on BOTH sides (a vertex you drew, not a
+point where the two part), longer than that radius; or the two are copies
+of each other, however short. A curve is followed from chord to chord
+(the points where EMStudio cuts it are not wire ends); a polyline's links
+are judged one by one. Judged on the deck's six figures, like every check
+here.
+
+Not refused: wires that touch (centre lines two radii apart — a
+close-wound coil's turns); wires that meet at a point and part before
+either ends — a V, a fan, a T, a crossing, two arcs from one vertex; an end
+drawn up to one radius into another wire's end (the junction note above
+says it is not connected). ⚠ A coil whose turns are closer together than
+the wire's radius IS refused, although NEC-2 returns a steady answer for
+it: its turns are inside each other, and NEC-2 solves them as nearly
+shorted turns. ⚠ Wires that meet or cross at a very small angle (under
+about 2 degrees), a curve that leaves along another wire and bends away,
+and a copy nudged so that it never meets the original (one end inside its
+conductor, the other drifting out) are not refused, but their answer
+depends on the segmentation — a near-copy reads a near-short, like a copy.
+Only the junction note flags the near-copy: if it is a stray, delete it.
+Keep wires that should be separate at least a few degrees, or the two
+radii added, apart. Two polylines leaving one vertex at a small angle are
+judged link by link and can be refused where the same arcs are not.
+
+(Measured on nec2c 1.3.1 and nec2++ 2.3.4: 863 models, most at five
+segment counts.)
+
+**RF Direction Finding (Pro) — Verify.** The live manifold is built from
+vertical dipoles of a fixed 0.5 mm wire radius, one NEC-2 run per element,
+and its decks get these checks. On a small ring at a high frequency — 16
+elements at R = 0.05 lambda from about 11.7 GHz, 5 elements from about
+35 GHz — two elements end up closer together than that radius. NEC-2 used
+to solve that without an error, and the manifold was built from the result
+with nothing to warn (element 1 a near-short, 1.2e-05 + j0.23 ohm at
+15 GHz). Now Verify stops before any run, after its prompt to approve the
+solves, and names the closest two (E1 is the element at bearing 0). Use a
+larger ring radius or fewer elements. From a script, `manifold_from_nec2`
+also refuses elements NEC-2 would join into one conductor (closer than
+1/1000 of a segment: 2.27 mm at 3 MHz with 21 segments) and elements the
+deck's six figures put on top of each other far from the origin. Below one
+radius apart is refused; between one and two radii the conductors still
+overlap and nothing refuses it. Above about 1.7 GHz the 0.5 mm wire is
+also thick for its segments (shorter than 8 radii), so read a
+high-frequency manifold as a rough guide.
+
+### A base drawn a hair off the ground plane
+
+With a ground plane, EMStudio feeds a monopole whose base is within **1 mm**
+of z = 0 at its base, as standing on the ground — and, since v1.15.0, a
+**curve** standing on the ground (a bent whip, a helical whip drawn from
+z = 0) at its **foot**: the base segment of the chord at the vertex it
+stands on. Until then a curve was fed on the chord nearest its middle, a
+gap in mid-air (a quarter-arc whip read 48.6 − j7.0 Ω at 150 MHz instead
+of 23.7 − j3.2 Ω). Where a wire leaves a curve's foot level, the ground
+snap below HOLDS it (its note says so) and the curve is fed as a straight
+wire standing there is: at its foot within 1 mm of the plane, at its
+middle over 1 mm. A closed loop (a circle) never counts as standing on
+the ground, wherever its seam: it is fed at its middle, as in v1.14.0. A
+curve standing on the ground at BOTH ends (an arch) with the EXCITED port
+on it is refused: redraw the arch with the foot you mean to feed as a
+short straight edge of its own, in place of that end of the curve — or
+with a short straight edge in place of its top — and put the port on
+that. NEC-2 grounds an end only
+within a thousandth of its own segment length — 0.091 mm on a 1 m whip of 11
+segments — so a base drawn 0.15 mm up used to FLOAT in NEC-2, fed beside the
+ground: measured on that quarter-wave whip, Zin 56.9 - j3614 ohm instead of
+40.5 + j23.7, with no warning. Drawn 0.15 mm under, nec2c refused it.
+
+Now such a base is **written ON the plane** (z = 0) — fed or not, so a
+parasitic element's base too — every wire end at that point moves with it,
+so a sloper drawn from the whip's base stays joined, and the results say
+so, with the point as drawn and NEC-2's tolerance. Only a base moves: a
+vertex you drew, with a wire rising from it and none coming down to it —
+never a point where a curve (a helix starting on the ground) is cut into
+straight pieces. If a wire leaves the base LEVEL (a radial drawn along the
+ground), the base is not moved — that wire would then lie in the plane,
+which NEC-2 refuses — and the note says it was NOT written on the plane:
+draw the base at z = 0 with every wire rising from it, or lift the whole
+junction clear of the ground. The
+reverse happens on very long segments: a 40 m vertical of 5.7 m segments
+drawn 2 mm up is grounded by NEC-2 anyway (it allows 5.7 mm), so it is
+written at z = 0 and fed at its **base**, not at its centre. Nothing to fix;
+draw the base at z = 0 and the note goes away. A wire lying along the ground
+is not moved (if NEC-2 cannot model it, Run Solver says so). The Antenna
+Isolation Matrix and the Pro Array Designer write bases on the ground the
+same way (the Isolation Matrix lists the notes in its summary — and the
+co-site calculator's **From NEC2 matrix…** button at the head of its Report
+tab — the Array Designer among its verify warnings).
+
+### A conductor drawn as a SOLID, or as a wire of several edges, standing on the ground
+
+NEC-2 cannot solve a solid. When an analysis points at one, Run Solver
+offers **Build the wire model and run**: it traces the conductor's centre
+line as a chain of short straight edges, takes the radius from the
+cross-section, and points your material and port at the result (Antenna
+from Selection does the same for a new analysis, and uses a wire or curve
+you drew as it is). Where the port EMStudio places goes:
+
+* **in free space**, on the MIDDLE edge — a centre feed;
+* **over a ground plane, with one end of the wire standing on the ground**,
+  on the END edge standing there, fed at its base: a whip is fed at its
+  **foot**, as the same whip drawn as one curve is, and a rod or an
+  inverted L at its base. The message says so: "port 'EMPort' moved to
+  Edge1 — the edge standing on the ground, so the wire is fed at its
+  foot, as a curve standing on the ground is". Until v1.15.0 it went on
+  the middle edge here too — a helical whip
+  fed 240 mm up read 43.0 + j189.9 Ω at 100 MHz instead of 32.7 + j128.8 Ω;
+* **both ends on the ground** (an arch), **lifted**, a foot floating above
+  the plane, a **closed** wire, or edges that do not run end to end: the
+  middle edge, as before.
+
+"Standing on the ground" is judged exactly as for a curve's foot (above):
+draw the solid's end cap, or the wire's end, on z = 0. Antenna from
+Selection makes a free-space analysis, so it feeds the middle edge; give
+its solver a ground plane and Run Solver (and the System Matching
+Designer's antenna sweep, and the Antenna Isolation Matrix) moves the port
+to the foot before the run (and back in free space), saying so in the
+Report view, with why: the port EMStudio placed follows this run's ground
+plane — for a wire model built from a solid and for a wire of several
+edges you drew yourself (an inverted L drawn as two edges is then fed at
+its upright's base, not at the centre of its top). It moves only the port
+EMStudio placed, while it is still where EMStudio put it — move it
+yourself and it stays (once a run has seen it moved; moved away and back
+to that same edge between two runs, it is still taken for EMStudio's) —
+and never edits the wire you drew. A port with a load or a transmission
+line you attached on its edge is left where it is, and the Report view
+says why: moving it would leave them behind — move them with the port
+yourself to feed the wire at its foot.
+### Show pattern in 3-D view from the designers
 
 The **Element Designer** and the **Array Designer** (Pro) carry the same button,
 labelled **Show pattern in 3-D view**. It stays greyed out until a **Verify** has
@@ -1295,6 +1697,455 @@ NEC2 gives the modelled impedance including ground loss.
 counterpoise as slightly-elevated wires. See A.D. Watt, *VLF Radio Engineering*
 (1967) for the antenna types and ground systems this regime uses.
 
+## 6k². Lumped loads: coils, traps, resistors and chokes (NEC2 and openEMS)
+
+A **lumped load** puts an impedance at one point of the model. On NEC2 it sits
+in series with one wire; on openEMS it sits across a gap in a conductor, or
+from a conductor to a plate (see *Loads on openEMS* below). Use it for a
+loading coil, a trap, a resistor, a series capacitor — or a ferrite
+common-mode choke on a coax shield. *Tutorial 38 (`docs/TUTORIALS.md`)
+base-loads the shipped 100 kHz mast and reads what the coil carries in the
+Loads tab.*
+
+**Placing it (NEC2).** Select ONE wire **edge** in the 3-D view (not a vertex,
+not the whole object) and press **Analysis ▸ Lumped Load**. The load goes into
+the analysis whose material covers that wire (select the analysis too, with the
+edge, to choose one yourself). It sits at the **centre of the edge**, the same
+rule the feed port follows: EMStudio gives that edge an odd number of
+segments, so on a straight edge the centre segment stays on the midpoint
+whatever the sweep or `SegmentsPerWavelength`. A curved edge is modelled as
+straight chords, and the load rides the chord nearest the midpoint — up to
+half a chord (at most λ/20) off it; the run note says how far. Three special
+cases:
+
+* **On the feed edge** the load goes on the feed segment, in series with the
+  source. That is base loading; on a grounded monopole it is the base segment,
+  and on a curve standing on the ground the base segment of its foot chord.
+  (Not where a transmission line also ends on that edge: a line end on a
+  fed edge connects on the feed segment — see the third case.)
+* **Part-way along a long wire:** draw the wire with a vertex there — a Draft
+  Wire with a point at that spot, or separate line segments that meet there
+  (a sketch point lying on a line does NOT split it). A real coil or choke has
+  a length, and that short edge can be it.
+* **On a transmission-line end.** Every element of a generated LPDA (the
+  Element Designer's LPDA family, or the shipped `lpda_54_216MHz` example)
+  is one: the crossed feeder's lines connect at the element centres. A load
+  there is allowed, and NEC-2 puts it **in series with the element's WIRE**:
+  the line connects across the segment's gap and sees the wire's impedance
+  plus the load. (Where two lines meet, at a middle element, they are in
+  parallel across that gap, and the load is in series with neither of
+  them.) Two things follow.
+  * **A part ACROSS the line is not a load.** An LPDA's rear termination
+    resistor, say, is the line's own shunt admittance at that end:
+    `Y1Real` / `Y1Imag` at the line's first reference, `Y2Real` / `Y2Imag`
+    at its second, in siemens (100 Ω is 0.01 S). That is one value at every
+    frequency of the sweep: exact for a resistor, right at only one
+    frequency for a coil or a capacitor. A 50 Ω load on the rear element of
+    a 130–170 MHz LPDA gives an input impedance 16 to 73 Ω away from the
+    same resistor across the line (140–160 MHz, measured with nec2c and
+    nec2++). **Analysis ▸ Lumped Load** warns when you put a load on a line
+    end, naming the line and the property, and the run notes say it again.
+  * **On the fed element** — source, line and load on one segment — the load
+    is **NOT in series with the source**: the source drives the line and the
+    loaded wire in parallel. A 10 pF series capacitor there moves the LPDA's
+    input impedance by 2.6 Ω at 140 MHz, where in series with the source it
+    would add −j114 Ω. For a matching part in series with the feed, **delete
+    the load first**; then either add the part's impedance to the input
+    impedance of a run without it (exact while that is the only excited
+    port; the pattern and efficiency then leave out the part's loss), or
+    design the match on that run with the System Matching Designer
+    (EMStudio Pro). With more than one port excited, either route is an
+    approximation: a part in series with one source changes the other
+    ports' currents through the coupling, and the run note says so.
+
+  There is no command that creates a transmission line yet: the lines are a
+  generated LPDA's, or made from the Python console. **Where a line end
+  connects:** on an edge carrying an EXCITED port, on that port's feed
+  segment (a base-fed monopole's base, a curve standing on the ground at
+  its foot); on any other edge that STANDS ON THE GROUND — no port, or a
+  port not excited — on its BASE segment, so the passive vertical of a
+  phased pair is fed at its base (until v1.15.0 every line end connected at
+  the edge's centre: mid-height on a vertical); on any other edge, at its
+  centre. So ticking Excited moves no line end on an edge standing on the
+  ground, unless the base is one the ground snap held (its note says so;
+  a curve's foot held there behaves as the straight wire's base does). A
+  closed loop never counts as standing on the ground, whatever its seam.
+  "Stands on the ground" is NEC-2's own test: an end within 1/1000 of its
+  own segment length of the plane, the wire rising from it — so a base
+  drawn a hair up that NEC-2 grounds counts. The rule is per EDGE: on a
+  vertical drawn as two edges, end the line on the edge that stands on the
+  ground (on the upper edge it connects at that edge's centre, and the run
+  notes say so). A curve standing on the ground connects at its foot; one
+  standing on the ground at both ends is refused (redraw the arch with the
+  foot the line belongs on as a short straight edge of its own, in place of
+  that end of the curve, and end the line on it). A load on a line-end edge goes
+  where the line end does: on a fed edge NOT in series with the source; at
+  a passive vertical's base, between the line and the vertical, like a
+  base-loading coil. The same over a perfect, a Sommerfeld or a radial
+  ground.
+
+**Setting it.** In the property editor pick `LoadType` and type the values
+**with their unit** ("50 Ohm", "1.5 kOhm", "2.5 uH", "10 pF"):
+
+| `LoadType` | NEC-2 card | Impedance |
+|---|---|---|
+| **Series R-L-C** | `LD 0` | R + jωL + 1/(jωC) |
+| **Parallel R-L-C** | `LD 1` | 1 / (1/R + 1/(jωL) + jωC) |
+| **Fixed R + jX** | `LD 4` | R + jX at **every** frequency of the sweep |
+
+⚠ **Type every value with its unit ("50 Ohm", "0.9073 mH", "100 pF"). Never
+use the Ω symbol, never a Greek μ before F (type "uF" or the micro sign µ),
+and never type a bare number.** What FreeCAD makes of anything else depends
+on where you type it:
+
+* In the **property editor** a bare number takes the unit the field is
+  *showing*, and that depends on FreeCAD's unit system (Edit ▸ Preferences ▸
+  General ▸ Units):
+  * With the default, **Standard** (MKS is the same for an empty field;
+    measured on FreeCAD 0.21.2 on Linux and 1.1.3 on Windows), a Resistance
+    under 1 kΩ shows Ohm, empty or filled, so a bare 2.85 is 2.85 Ω. An
+    empty Inductance shows **nH**, though: 0.9073 meant as millihenries
+    becomes 0.9073 nH, and 39 meant as microhenries becomes 39 nH. An empty
+    Capacitance shows **pF**, so 0.1 meant as microfarads becomes 0.1 pF. A
+    field that already holds a value shows a unit to suit it (907.3 µH, say),
+    and a bare number takes that.
+  * With any other unit system (US customary, Imperial, Building, CNC,
+    FEM…) the fields show FreeCAD's internal unit — a Resistance shows
+    mm^2*kg/(s^3*A^2) — and a bare number is the same as in a script, below
+    (measured on FreeCAD 0.21.2 under US customary). For an inductance that
+    unit is a microhenry: a coil typed bare in µH is right, one typed bare in
+    mH is 1000 times too small.
+  * The Ω symbol is **refused**: "2.85 Ω" leaves the field as it was, which
+    is 0 (no resistor at all) if it was empty. So is "47 μF" with the Greek
+    mu.
+* In a **script** or the Python console, a number with no unit FreeCAD
+  reads is taken in its *internal* unit. `obj.Resistance = 2.85`, or
+  "2.85 Ω", is 2.85e-06 Ω. The internal unit is a millionth of an ohm, and a
+  millionth of a henry for L; for C it is a million farads — and FreeCAD
+  drops a Greek μ before F, so "47 μF" is 47 million farads ("47 µF" with
+  the micro sign, and "47 uF", are read right).
+
+The run notes name each value small enough to be such a slip, one note per
+field, naming the load. A value is noted if its own impedance at mid-band
+(|R|, |X|, ωL or 1/(ωC)) is under:
+
+* **1 mΩ** for an R, a C or an X of either sign in series (a Series or
+  Fixed load, or a Parallel load with one branch);
+* **0.1 Ω** for an L in series — a VLF loading coil of 15.75 mH is 2.4 kΩ at
+  24 kHz, and slipped to nH it is 2.4 mΩ;
+* **1 Ω** for a branch of a Parallel R-L-C that sits beside another branch:
+  a slipped kilohm choke resistance lands at milliohms, and that branch
+  shunts the choke.
+
+Each note gives the number you most likely gave, how FreeCAD got there, and
+the unit to type. The notes cannot see:
+
+* a millionfold slip of a value meant above 1 kΩ (R, C or X of either sign
+  in series), 100 kΩ (L in series) or 1 MΩ (a parallel branch) — for
+  example a 10 pF series capacitor assigned in a script as `10e-12`, which
+  is 10 µF, or a coil modelled as a Fixed X of +2400 Ω assigned as 2400;
+* a capacitance typed in µF or nF while the field shows pF: it comes out too
+  SMALL, its impedance too large;
+* a value wrong by a factor of 1000 — 39 typed for 39 µH while the field
+  shows nH, or 0.9073 for 0.9073 mH while it shows µH or, under a unit
+  system other than Standard or MKS, mm^2*kg/(s^2*A^2) — unless that lands
+  under a limit above (a series coil meant under 100 Ω, a parallel branch
+  meant under 1 kΩ);
+* a refused Ω or Greek-μ entry.
+
+For all of them, check the load's impedance in its placement note, which
+every run prints. The notes can also be a false alarm, wrong about the units
+and right about the element: a deliberate series R, C or X under 1 mΩ beside
+another element (a 10 µF DC block beside a resistor above about 16 MHz, a
+1 µF one above about 160 MHz), a series coil under 0.1 Ω, a trap resonant
+far below the band, or a big capacitor with a resistor across it (a DC block
+with its bleeder: 100 kΩ across 47 nF is a 0.48 Ω branch at 7.1 MHz).
+
+⚠ **0 means "element absent"**, NEC-2's own convention. In a series load a C of
+0 is a **short** (no capacitor), not an open. In a parallel load a 0 removes
+that branch. A load with every value 0 is refused, and so is a negative R, L
+or C: that would be an active element, which NEC-2 accepts without a word.
+
+**Example: a centre-loaded mobile whip.** A 2.4 m whip (3 mm radius) over
+perfect ground at 7.1 MHz, drawn as three edges with a 90 mm "coil" edge at
+1.2 m. A coil of about **39 µH** (with 5 Ω of loss) on the middle edge
+resonates it; the same whip needs only about **20.5 µH** at the base, and the
+39 µH coil moved to the base resonates near 5.25 MHz instead. (These are the
+numbers the `lumped_load_nec2` validation gate measures.)
+
+**Example: a choke on the coax.** A J-pole or dipole on a mast, fed by coax.
+The outside of the coax shield carries the common-mode current, so model it
+as its own wire — and **join it to the antenna where NEC-2 can see the
+join**:
+
+1. Give the feed its **own short edge** across the feed gap (on a J-pole,
+   between the two legs at the tap point) and put the Lumped Port on that
+   edge.
+2. Start the shield wire **exactly at the end vertex of that feed edge** on the
+   side the braid is soldered to, and run it where the coax runs.
+3. Give the shield its own material with the coax's outer radius, not the
+   element's.
+4. Draw a short edge in the shield where the choke sits and put the Lumped
+   Load on it. A ferrite choke is usually described as **Parallel R-L-C** (its
+   impedance peaks resistively at its own resonance); use **Fixed R + jX** only
+   for a single measured value at a single frequency.
+
+⚠ **Do not start the shield at the feed point itself.** NEC-2 joins wires only
+where their ENDS meet, and the feed sits in the middle of a segment, so a
+shield started there is a free end: measured with nec2c at 146 MHz, it carries
+3e-11 A and the choke changes nothing. Running down a mast it still picks up
+current by coupling, so that model looks plausible while the conducted
+common-mode current — the thing the choke is there to stop — is missing.
+EMStudio notes it in the results when it happens (see *Wires that touch
+in the drawing but not in NEC-2*, §6d).
+
+Then compare runs with and without the load: the input impedance, the
+pattern, and **Results ▸ Currents**, where the current on the shield wire below
+a working choke drops. **Results ▸ Loads** gives the choke's own current and
+the power it absorbs — for a choke, the common-mode current it leaves.
+
+**Where it landed.** The results pane notes each load — its edge in your
+names, its position in mm, the deck wire and segment (to match the `.nec`
+file), and its impedance at mid-band — and the same line goes to the Report
+view.
+
+**What each load carries.** Every NEC-2 run with a load reads the current
+through each load, the voltage across it and the power it burns at every
+swept frequency, from NEC-2's own output (no extra solve). Three places:
+
+* **The results pane** (and the Report view): one line, at the frequency the
+  pattern is taken at — the best match, or the band centre when S11 is flat,
+  and the line says which — with each load's share of the delivered power,
+  its current and its voltage, and the highest share over the sweep. It
+  comes after the placement notes, so with four or more notes before it, it
+  is the one counted in "… and N more" (hover there, or open the Loads tab).
+* **Results ▸ Loads**: a plot of each load's share against frequency with
+  the red cursor (click or drag on it, or use the tab's slider; with several
+  patterns it also follows the pattern picker, to the nearest sweep point),
+  a table at the chosen sweep point, and a budget line: delivered = loads +
+  wire loss + line (network) loss + the rest. The rest is NEC-2's own
+  RADIATED POWER — "radiated" in free space and over perfect ground, and
+  "radiated + absorbed by the ground" over a finite ground, where NEC-2
+  computes it as a remainder and cannot split it. The wire term appears only
+  for wires with a finite conductivity.
+* **`loads.csv`** in the run folder, and **Export CSV…** in the tab at the
+  power in its box: one row per load per frequency, RMS and peak both, and —
+  on a single-port run — |S11| (forward power from a source matched to the
+  port's z0 is delivered / (1 − |S11|²); with several excited ports the
+  column is empty, because "delivered" is then their total).
+
+An openEMS run with a load fills the same **Loads** tab from its own probes
+(see *Current and power in each load* under *Loads on openEMS*): no wire or
+line term, its budget's remainder the delivered power less the loads, and
+openEMS's own caveat in place of the NEC-2 segmentation advice below.
+
+The conventions, which every label states:
+
+* Numbers are **per 1 W DELIVERED to the feed** — NEC-2's input power, every
+  excited port together; mismatch loss excluded. Type your power in the
+  tab's **Delivered power** box (remembered as a preference, not saved in the
+  document): powers scale with it, currents and voltages with its square
+  root.
+* **Current in A rms** (a part's current rating), **voltage in V peak**
+  (breakdown). NEC-2's own phasors are peak.
+* **Stress inside the load**: a series R-L-C shares one current, so the tab
+  gives the voltage across R, L and C; a parallel R-L-C shares one voltage,
+  so it gives the current in each branch. An element that is absent (0, by
+  NEC-2's rule) shows "—".
+
+Worked example — one run: the validation gate's 2.4 m whip over perfect
+ground, with a 2 Ω + 20 µH base load, a 5 Ω + 39 µH coil at mid-height and a
+20 kΩ ∥ 30 µH ∥ 15 pF trap near the top, at its best match, 7.3 MHz, with
+100 W delivered:
+
+| Load | Current | Across it | Power | Inside it |
+|---|---|---|---|---|
+| base 2 Ω + 20 µH | 0.736 A rms | 954 V pk | 1.08 W | V_L 954 V pk |
+| coil 5 Ω + 39 µH | 0.384 A rms | 972 V pk | 0.74 W | V_L 972 V pk |
+| trap 20 kΩ ∥ 30 µH ∥ 15 pF | 0.088 A rms | 1976 V pk | 97.6 W | I_L 1.02, I_C 0.96 A rms |
+
+The trap's coil carries 11.5 times the line current and its capacitor 10.9
+times — a part chosen from the line current alone would be under-rated
+tenfold. (This deliberately lossy trap burns most of the power; 0.54 W is
+radiated.)
+
+⚠ **What the numbers are worth.** The read-out reproduces NEC-2 to about
+10⁻⁴ — but NEC-2's own answer depends on the **segments around each load**.
+EMStudio segments each edge at the highest swept frequency with a
+one-segment floor, so a short coil between long wires can sit between two
+segments many times its own length. On this whip with a 25 Ω + 300 µH coil,
+at 1.8 MHz, the default put the 90 mm coil between two 1155 mm segments:
+the coil came out at 68 % of the delivered power, its current 17 % low,
+against 98.8 % with 89 / 90 / 96 mm segments — and doubling
+`SegmentsPerWavelength` from 40 to 80 changed nothing, because every edge was
+already one segment. At 7.1 MHz, with the segments already matched, a 39 µH
++ 3 Ω coil's share still moved from 52.1 % to 53.5 % from 26 to 255
+segments (its current at 100 W 4.17 → 4.22 A rms) and to 53.9 % at 509.
+**Before choosing parts, raise `SegmentsPerWavelength` until the GW cards in
+`case.nec` give the wires either side of each load segments about as long
+as the load's own, and check the numbers settle.** A load is NEC-2's ideal
+element at one point: no self-resonance, no parasitics, no heating — type a
+real coil's loss as its R.
+
+**The run-time check.** At every frequency the loads' total ½|I|² Re Z must
+match NEC-2's own STRUCTURE LOSS (within 5 × 10⁻⁴; with Conductor wires it may
+only be lower, by the wire loss), and NEC-2's own budget must be physical: a
+frequency where it loses more than it is given (RADIATED POWER or NETWORK
+LOSS below zero) is refused too — that is NEC-2's segmentation failing, and
+the cure is the one above. A refused frequency shows no load numbers at all
+— an amber line in the tab and a warning in the results say which frequency
+and why. It checks the SUM, not each load, and a lossless load (R = 0) not
+at all; where the read-out looks for each load is pinned by EMStudio's
+validation gates on their test models, and the check itself cannot see a
+lossless load, or a small one read in the wrong place. If the read-out
+cannot be built at all, the run still completes: a warning says so and there
+is no Loads tab.
+
+On nec2++ the loads are evaluated at that engine's own reactance constant
+(14.55 ppm high — the ratio of necpp's constants; measured 14.6–14.8 ppm on
+the Windows build), for any nec2++ — EMStudio's one-click Windows build, a
+macOS build from necpp master or a distribution's package — so a correct
+high-Q trap is not refused there.
+
+**Limits.** Palace **refuses** an analysis that holds a load (before its
+pattern and cost dialogs), and so does the co-site **Antenna Isolation
+Matrix**; neither can model it yet, and a result without the load would look
+like one with it. (The Pro Array Designer builds its own analysis, so your
+loads never reach it.) openEMS models loads differently — see *Loads on
+openEMS* below. Measured on both NEC engines EMStudio uses — nec2c (Linux,
+and macOS when it is the engine found) and nec2++ (the Windows one-click
+install): they handle loads the same way. nec2++ solves the whole model as
+nec2c does about 15 ppm higher in frequency, so on nec2++ every resonance —
+the antenna's and a trap's alike — sits about 15 ppm lower (about 100 Hz at
+7 MHz), far inside any real component's tolerance.
+⚠ A file with a load, opened in EMStudio 1.14.0 or older, solves **without**
+it — the older version does not know the object.
+
+### Loads on openEMS
+
+openEMS has no bare-wire metal, so its load sits where a feed port sits:
+**across a gap in a conductor, or from a conductor to a plate**. The
+object, the command and the values are the same as on NEC2.
+
+**Placing it (openEMS).** Use a line or a box.
+
+A **line**:
+
+1. Draw a straight line along X, Y or Z from one conductor's face to the
+   other's: across a gap cut where the part sits (at least one grid cell
+   long; a choke can have its real length), or from a conductor down to a
+   ground plane or up to a patch or plate (a shunt part, a PIFA's tuning
+   capacitor).
+2. Snap its ends to the metal, exactly as for a lumped port.
+3. Select it: its edge, or the line object.
+4. Press **Analysis ▸ Lumped Load**. The element runs along the line.
+
+A **box**:
+
+1. Draw a box (or a flat rectangle) over the conductor's **whole
+   cross-section**, across the gap or over an uncut conductor (openEMS's
+   element replaces the metal inside the box).
+2. Select it WHOLE, in the tree view (a face clicked in the 3-D view is
+   taken as the whole box).
+3. Press **Analysis ▸ Lumped Load**.
+4. Set the load's **Axis** to the direction along the conductor.
+
+**Line or box?** A line is a point element, and the rest of its gap stays an
+air capacitor beside it. Measured apart in reflection coefficient:
+0.006-0.012 for 50 Ω on a 10 mm strip (by cell size), and on a strip two
+cells wide up to 0.033 for a parallel LC. Use a box on a conductor two or
+more grid cells wide (the run notes advise it there). Use a line where the
+time-step guard (below) slows the run too much or refuses the box: one grid
+edge has more stability headroom than several side by side.
+
+A box narrower than the conductor it sits on, or one that touches no conductor,
+is refused — the metal beside it would carry the current around the part. A line
+across a conductor cut only part-way, with metal left within half a grid cell
+beside it, is refused for the same reason. On a microstrip whose strips the MSL
+ports make, put the load between two port boxes (or between a port's box and a
+drawn conductor): a load inside a port's box is refused, the port makes its own
+strip there. The load goes into the analysis whose conductors the line's ends
+touch (for a box, the conductor it covers); with several analyses and no such
+contact, select the analysis together with the line or box. ⚠ An analysis
+holding both a NEC2 and an openEMS solver cannot use one load for both — split
+it, one analysis per solver, each with its own load.
+
+**What openEMS is given.** A single element — R, L or C alone — is always
+written as a **parallel** element, the form openEMS never destabilises (an
+inductor alone also gets its grid edge's own capacitance as its C, so
+openEMS keeps the cell as it is). Two or more elements are written as typed.
+An element of 0 is left out, never handed to openEMS as 0. The run notes say
+which form was written and why.
+
+**The capacitance across it.** A gap always holds a capacitance, and openEMS
+keeps it across the load; the notes give it — for a line across a cut
+conductor, the whole gap's ("283 fF across the load in all: 85.2 fF on its
+own grid edge(s) and 198 fF on the rest of the gap"), for a load to a plate
+its own grid edge's. A parallel C **replaces** the gap's capacitance for a
+box and **adds** to the rest of the gap for a line; a parallel C smaller than
+its own grid edge(s)' capacitance is refused (openEMS would quietly keep the
+edge's instead). It is not only a high-impedance matter: it shifts an
+inductive load's self-resonance down (20 nH across a 283 fF gap resonates
+near 2.1 GHz, so at 1.4 GHz it acts like about 36 nH) and dominates a load
+of a few hundred ohms or more near the top of the band — include it when
+you compare with another solver.
+
+**High-impedance series loads and the time step.** openEMS reduces a cell's
+own capacitance under a high-impedance series element, and below a limit
+the run goes unstable (NaN). EMStudio computes that limit on the final grid
+and, when a load needs it, runs with a smaller time step — `NrTS` raised so
+the simulated time is kept — and the notes say by how much and what it costs
+(a factor of 0.4 is about 2.5 × the run time; the "how long?" estimate
+before the run cannot know this and says so). A load that would need less
+than a quarter of openEMS's own step is refused. What helps: a **longer gap**
+(its length counts, not the number of grid cells it spans — and one cell
+keeps the part lumped), a **line** instead of a box (one grid edge has N ×
+the headroom of N side by side, at the cost of the box's accuracy on a wide
+conductor), or a lower impedance. With a substrate under the smallest cells
+openEMS's real step is larger than EMStudio's first estimate; the run then
+stops before its first timestep and is set up once more with openEMS's own
+step (a line in the log says so).
+
+**Current and power in each load.** Each load's voltage, current, the power
+it dissipates and its share of the power the feed delivered — scaled to
+**1 W delivered** (multiply volts and amps by √P and watts by P for P watts)
+— with the stress per element (the peak voltage across each series element,
+the rms current in each parallel branch) are in the run's
+`result.load_power` (Python console, below), in the **Results ▸ Loads**
+tab, in one note line under the results summary and in `loads.csv` in the
+run folder — the NEC-2 runner's line and file, from the same code (on a
+one-port analysis `s11_abs` carries the port's |S11|; with more ports it is
+empty); the run notes carry its warnings, and a line or file that cannot
+be written, or a probe file the run left empty, is a warning, never a
+failed run. The power is the
+element's own, from the voltage across it, so a lossless part reads 0. Each
+frequency is checked first — the load's measured V/I against the element as
+written, and the power against what the feed delivered — and a frequency
+that fails shows no number, with a warning. Measured against exact network
+theory: within 0.005 of the delivered power's share with `EndCriteriaDB`
+at −80 dB; at the default −40 dB within about 0.02 on the
+machine it was measured on, and no number at the band's bottom edge.
+(openEMS tests its end criterion only every ~4 s of wall-clock time, so
+a fast machine overshoots −40 dB and a slower one stops nearer it, with
+more truncation.) For read-out work, set `EndCriteriaDB` to −60 or
+−80 dB; that also clears a sharp resonance of a high-Q load. ⚠ A
+high-impedance part spread over several grid cells along its gap is no
+longer lumped (its interior grid nodes couple to whatever is near, e.g. a
+microstrip's ground plane): the read-out then shows no number, and the notes
+say a gap one cell long keeps the part lumped.
+
+From FreeCAD's Python console, in the session that ran it, for an analysis
+whose Name is `Analysis` (put in your analysis's Name):
+`from emstudio.ui import run_gui; run_gui.last_result(App.ActiveDocument.getObject("Analysis")).load_power`.
+
+**Not available on openEMS:** **Fixed R + jX** — a reactance that stays the
+same at every frequency has no time-domain form; the refusal gives the Series
+R-L-C that equals it at band centre (L = X/(2π f0), or C = −1/(2π f0 X)).
+A load on a NEC2 wire edge is refused (there is no wire metal to load). Every
+load needs **openEMS v0.37.0-rc1 or later** — the run says which version it
+found (an openEMS whose Python package reports no version is refused too,
+and the message says how to check it). Measured on Linux only.
+
 ## 6l. Tool: Co-site Interference Calculator
 
 When several radios share one site their transmitters and receivers interfere. Open
@@ -1304,8 +2155,16 @@ When several radios share one site their transmitters and receivers interfere. O
    both: label, TX frequency/power, and RX frequency/bandwidth/sensitivity/blocking.
    Use **+ radio / − radio** to size the list. (Labels are your own — the tool ships
    no site data.)
-2. Set the **Isolation** (antenna-to-antenna, dB — the same figure the future
-   isolation-matrix feature will compute per pair), the **Junction IP3** (the
+2. Set the **Isolation** (antenna-to-antenna, dB, applied to every pair — or
+   press **From NEC2 matrix…** to compute it PER PAIR from the active
+   document's first EM Analysis, which needs two or more ports and a NEC2
+   solver (the first NEC2 solver is used), e.g. **Template: Co-site Antenna
+   Pair**; antenna order is the radio-table row order. While that matrix is
+   in use the line under the field says so, and the Report tab opens with any
+   notes on the NEC-2 model it solved — a wire end NEC-2 left unconnected, a
+   base written onto the ground; pressing the button again replaces them, and
+   typing an isolation figure goes back to one value for all pairs and takes
+   them off the Report tab), the **Junction IP3** (the
    third-order intercept of the assumed mixing point — a passive "rusty-bolt"
    junction is far worse than a linear amplifier), and the **Max IMD order**.
 3. **Analyze.** The **Report** tab lists:
@@ -1342,11 +2201,21 @@ be extracted from the antennas themselves with NEC2.
    (dB)** between every pair plus the self/mutual impedances. For the default pair
    the isolation is ≈ 13.8 dB (mutual impedance Z ≈ −15 − j28 Ω, matching the
    Balanis parallel-dipole result). Isolation rises as you move the antennas apart.
-3. Feed that isolation figure into the **Co-site Interference Calculator** above.
+3. Feed that isolation figure into the **Co-site Interference Calculator** above
+   (its **From NEC2 matrix…** button runs this step for you, per pair). If a
+   wire end is drawn onto another wire that NEC-2 leaves unconnected, or a base
+   was written onto the ground plane, the summary ends with a NOTE line for
+   each — see *Wires that touch in the drawing but not in NEC-2*.
 
 Works for any set of wire antennas with a feed port each (add more dipoles/monopoles
-to the analysis). Planar/3-D port-to-port isolation via openEMS/Palace is a later
-slice.
+to the analysis). ⚠ Its drive decks are wires and feeds only, so an analysis
+holding a **transmission line** or a **lumped load** is refused, naming it,
+before anything runs (until v1.15.0 a line was silently left out: the matrix
+came out the same, to the last digit, as with the line deleted). An antenna
+fed through a line — an LPDA's feeder, a phased pair's phasing line — cannot
+be one of its antennas yet; for antennas meant without the line, run the
+matrix on a copy of the analysis with the line deleted. Planar/3-D
+port-to-port isolation via openEMS/Palace is a later slice.
 
 ## 6n. Tool: Point-to-Point Link Budget
 
@@ -1521,6 +2390,74 @@ It can never block a solve — every error path in the estimator proceeds, since
 a broken estimate stopping real work would be the worse bug. Tick *Don't ask
 again* to silence it (preference `MuteSolveEstimate`).
 
+**What Cancel does.** Cancel in the progress dialog stops the solver that is
+running — the process EMStudio started AND every process below it, such as
+Palace's MPI ranks under `palace -np N` — and the run's next step never
+starts (NEC-2's pattern pass after its sweep, the next frequency of an Elmer
+or FastHenry sweep). A time limit stops a run the same way. On Linux and
+macOS each process is asked to stop first and is ended outright if it is
+still running 5 seconds later; on Windows they are ended at once. A Cancel
+that lands in NEC-2's pattern pass before its solver has finished ends the
+run there (a time limit there does not end the run: the finished sweep is
+kept, without its pattern). In the Element and Array Designers the verify's
+scratch document stays open until the stopped run has ended, and then
+closes: about half a second for a NEC-2 verify (measured on a 15-element
+Yagi), up to the 5 seconds if the solver ignores the request to stop. Until
+then *Show in 3-D* and *Accept & Generate* never use it. In 1.14.0 and
+older it was closed at the click, while the run could still be reading it.
+⚠ Until
+the release after v1.14.0 Cancel did not stop the solver at all (the dialog
+closed and it ran on in the background), and a stop reached only the
+process EMStudio started, so Palace's ranks ran on. What a stop still cannot
+reach: a process whose parent exits before the stop has found it (rare: a
+launcher starting a new child in the same few hundredths of a second as the
+stop), and a program that detaches itself to run in the background. On
+macOS a process id is trusted for the few seconds of a stop (it cannot be
+checked against the process's start time as on Linux; macOS hands ids out
+in sequence, so one is not reused that fast). The meshing steps (gmsh,
+ElmerGrid) are stopped the same way, and so is the conversion behind *Show
+Convection Field in 3-D View* and the convection dialogs' *Show field*
+buttons (foamToVTK, behind its own progress dialog; on Windows' WSL route
+the converter runs inside the distro, out of reach of a process-tree stop,
+so it is also stopped there by name — not yet measured), and so is a step of
+Solver Setup's Build… when you press Abort build or close the wizard and
+answer Yes — the wizard then waits (up to 7 seconds) until the build has
+stopped. On Linux
+and macOS, Ctrl-C in a terminal FreeCAD was started from reaches the solver
+directly, as it always has (the solver runs in FreeCAD's own process group);
+on Windows solvers run without a console, so it does not. OpenFOAM's CFD
+steps are the exception: each runs apart from FreeCAD's process group (that
+is what lets a stop reach its MPI ranks), so Ctrl-C does not reach it
+directly — instead, on Linux and macOS, a CFD step stops whenever FreeCAD
+stops, however that happens (Ctrl-C, closing the terminal, a crash).
+
+**A conversion stopped part-way is not shown.** On Windows' WSL route the
+stop by name reaches every foamToVTK in the distro. So, within one FreeCAD,
+a conversion started while an earlier one's stop is still on its way waits
+until that stop has returned (the Report view says so; the progress dialog
+keeps its bar). It waits at most 30 seconds, then refuses with a message;
+after a stop whose call into WSL timed out, it waits up to 15 seconds more.
+A conversion that one of this FreeCAD's stops may have cut short, such as
+*Show Convection Field* clicked again within a fifth of a second of a
+Cancel, is reported as failed rather than shown: run it again. Not covered:
+a stop from a second FreeCAD using the same distro, or your own `pkill`,
+can still cut a conversion short unnoticed. On Linux and macOS, a
+conversion ended from outside by a stop signal (the out-of-memory killer, a
+Ctrl-C, a `pkill`) is reported as failed too. On Windows' native route a
+converter killed from outside cannot be told by its exit code from one that
+failed after writing its output, so what it wrote is still loaded; on the
+WSL route that depends on the exit code `wsl.exe` passes on, which is not
+measured.
+
+**Time limits.** Every solver run also has a wall-clock limit, after which it
+is stopped and the error says so: 4 hours for each NEC-2 run (sweep, pattern
+pass, a designer's run) and for openEMS, 1 hour for an Elmer or Palace solve
+and for FastHenry, 10–15 minutes for meshing. NEC-2 prints nothing while it
+works, and until the release after v1.14.0 its limit could never fire. When a
+NEC-2 run fails, the error ends with the last lines of its output file (for
+Run Solver's sweep, `case.out`), because nec2c writes the reason there and
+nowhere else.
+
 ### `FullSMatrix` — one solve per port
 
 Both full-wave backends (openEMS and Palace) excite exactly **one port per
@@ -1593,7 +2530,8 @@ platform-aware and shows Windows-specific guidance when run on native Windows.
 | Symptom | Cause / fix |
 |---|---|
 | EMStudio missing from workbench list | Symlink in the wrong Mod dir — FreeCAD ≥1.1 uses `~/.local/share/FreeCAD/v1-1/Mod/` |
-| "solver not found" | Run **Detect Solvers** and follow its install hint |
+| "solver not found", or a solver you installed shows MISSING | Run **Detect / Install Solvers** and follow its install hint. If the solver is installed where EMStudio does not search, use that row's **Browse…** and pick the program itself (v1.15.0); a refusal says why. If a row says "Your saved path … is not being used", the saved file moved or was deleted — **Clear** it or Browse… again |
+| "could not start …: [Errno 2] No such file or directory" for a solver Solver Setup shows as found | The solver was found through a relative path: an `EMSTUDIO_…` variable, an EMStudio path preference (FreeCAD's **Tools ▸ Edit parameters**, `BaseApp/Preferences/Mod/EMStudio`), or a `PATH` entry that does not start at the top of the disk. Fixed in v1.15.0 (every solver path except OpenFOAM's is now made absolute); update EMStudio, or on an older one give the full path |
 | openEMS runs but no plots | Check Report view; the working dir path is printed there |
 | openEMS fails at once under the Linux FreeCAD AppImage with "No module named encodings" | Fixed in v1.14.0 — openEMS's Python inherited the AppImage's `PYTHONHOME`; update EMStudio. (Measured with the 1.1.4 AppImage's `--console`; the GUI AppImage starts through the same launcher) |
 | NEC2: "not straight" error | NEC2 needs line segments; curved wires come in a later phase |
@@ -1609,7 +2547,14 @@ platform-aware and shows Windows-specific guidance when run on native Windows.
 | "WARNING - … the STL openEMS reads for 'X' has N edge(s) shared by more than two triangles …" | Two faces of the part touch along a line or at a point (a clamp closed on itself). openEMS drops those triangles and can fill a few cells wrongly near there. Open a small gap, or make the parts overlap |
 | "… is NOT in the model at all" | The STL is not closed (an imported mesh with a hole, or a tilted sheet drawn as a face). openEMS counts no point inside an open surface. Close the mesh or export it from a solid; draw flat sheets axis-aligned |
 | "openEMS could not place port N on the FDTD grid and left it out of the simulation" | openEMS dropped that port: its ends collapsed onto one grid line, or it lies outside the simulation domain. Draw the port edge across the feed gap from one conductor to the other, with both ends ON metal, along the port's `Direction` |
-| "openEMS finished, but the result for port N is not a number" | The run produced NaN — almost always a port that was not in the simulation. See the row above |
+| "openEMS finished, but the result for port N is not a number" | The run produced NaN — almost always a port that was not in the simulation. See the row above. With a lumped load in the model the message names the loads first: a load that made the run unstable gives exactly this (see the NaN row below) |
+| "openEMS's field energy is not a number (NaN) … its first progress report" | The simulation became numerically unstable; EMStudio stopped it at once (it used to run to `MaxTimesteps`). With a lumped load: a high-impedance load in a small cell — give it a longer gap (its length, not its cell count), draw it as a line instead of a box, or lower its impedance. Without one: look for a material with an extreme value in a tiny cell |
+| "REFUSED - load '…' is too high an impedance for the grid cell it sits in" | It would need less than a quarter of openEMS's time step to stay stable. Lengthen its gap (the length counts, not the number of cells — keep it one cell if you can), draw it as a line, or lower its impedance |
+| "REFUSED - … lumped load(s), which need openEMS v0.37.0-rc1 or later" | Update openEMS (Setup ▸ Solver Setup), or solve the loads with NEC2. If it says the package reports NO usable version, reinstall openEMS so `import openEMS; print(openEMS.__version__)` in its Python prints the real one. Not checked on Windows: what version the one-click openEMS package reports — if it is refused there, solve the loads with NEC2 |
+| "re-running with openEMS's own time step for this model" | Not an error: a substrate under the smallest cells made openEMS's step larger than EMStudio's estimate, and the load guard needed the real one |
+| "the per-load read-out failed its own check at N of M frequencies" | Those frequencies show no number. At a band edge, or at a sharp resonance of a high-Q load, the run usually stopped too early: set `EndCriteriaDB` to −60 or −80 dB (at the default −40 dB the test dipole had no number at its band's bottom edge, 300–380 MHz). Across the band, usually a high-impedance part spread over several cells (the notes say so). The S-parameters do not depend on it |
+| "NEC-2 could not solve the model at X MHz … the input impedance (or the current) of wire (tag) T, NEC segment S (numbered over the whole model, not along the wire), is NaN (not a number)" | NEC-2 found no solution at that frequency (it prints NaN and exits normally), so EMStudio takes nothing from the run. Check the model's loads and wire geometry — a load with no impedance at all is one known cause. S is NEC's segment number counted over every wire, so on a model of several wires it can exceed the named wire's own count. EMStudio 1.14.0 and older showed this as a sweep with ONE point, a dead short (Zin = 0 + j0) at the top frequency, with no error; the Antenna Isolation Matrix said "wire tag 1 has 0 segments" |
+| "The analysis sweep cannot be run by NEC-2: FrequencyStart is 0 MHz …" (or FrequencyStop, or a negative value) | NEC-2 has no solution at 0 Hz (DC) or below: it prints NaN there, and a negative frequency can keep nec2c running until the time limit. Set the analysis's `FrequencyStart` and `FrequencyStop` above 0 Hz. Nothing was run. EMStudio 1.14.0 ran a sweep from 0 Hz and left the 0 Hz point out without a word; from a negative start NEC-2 ran on with nothing to stop it |
 | "WARNING - port N touches no metal at one end / either end: … the nearest metal, 'Part', is D mm away" | The port is drawn in air. A lumped port is simulated exactly where it is drawn, so its S11 and impedance mean nothing. Draw the port edge from one conductor to the other with both ends ON metal (snap to the vertices or faces) |
 | "NOTE - waveguide port N (TE10, …) only carries its mode above its cut-off of X GHz, so the K frequency sample(s) from A to B are left out" | The sweep starts below the port mode's cut-off, where openEMS's waveguide port gives no number. The result starts at the first sample above cut-off. Start the band above the cut-off (TE10: c / 2a; WR-28 21.08 GHz) to keep every sample. A band wholly below the cut-off is refused before anything is written: check the port face (a and b come from its size) and its `WaveguideMode` |
 | "openEMS finished, but the result for port N has no number below X GHz … the TE10 cut-off of waveguide port M" | The deck kept samples below the waveguide cut-off (an edited or old deck). Re-run it from EMStudio, or start the band above X GHz |

@@ -21,7 +21,7 @@ import os
 from emstudio.objects import query
 from emstudio.objects.analysis import Analysis
 
-from . import geometry, preflight
+from . import geometry, lumped, preflight
 
 C0 = 299792458.0
 EPS0 = 8.8541878128e-12
@@ -1809,6 +1809,858 @@ def _port_contact_warnings(ports, mats, mesh_res_mm, kept=()):
     return out
 
 
+# --------------------------------------------------------------------------- lumped loads
+#: How far a load LINE may lean off X, Y or Z and still count as along it,
+#: in mm, on top of 1e-9 of its length: the plane tolerance the deck's _snap
+#: and the box/sheet tests use. A line drawn on an axis is exact to ~1e-12;
+#: one that leans a micrometre was drawn slanted, and openEMS would build the
+#: element from its bounding box — along whichever axis the writer guessed.
+_LOAD_AXIS_TOL_MM = 1e-6
+
+#: A load line's interior is tested for metal from this fraction of its
+#: length in from each end (the conductor faces it joins sit AT the ends, so
+#: the test must start a hair inside). 1e-3 of a 1 mm gap is 1 um: far under
+#: any drawing error that matters, far over float noise.
+_LOAD_END_INSET = 1e-3
+
+#: A metal shape this close (mm) to a load's interior counts as touching it:
+#: OCC's own distance noise on a coincident face, nothing more.
+_LOAD_METAL_TOUCH_MM = 1e-6
+
+#: How far (mm) a conductor's cross-section may reach past a load BOX's
+#: sides before the box is refused as not covering it. A box drawn on the
+#: conductor's own vertices agrees with it to ~1e-9 mm, and OCC widens a
+#: section's bounding box by its own tolerance (1e-7 mm by default): 0.1 um
+#: is far above both and far below any grid cell. ⚠ NOT the ports'
+#: end-contact tolerance (a tenth of the local cell): with it, a box 1 mm
+#: wide on a 2 mm strip in 10 mm cells passed, and the metal on either side
+#: would carry the current around the element (lumped_load_openems,
+#: 2026-10-20: "no error raised").
+_LOAD_BOX_COVER_TOL_MM = 1e-4
+
+
+def _tl_refusal(analysis):
+    """Why openEMS must refuse a TransmissionLine object, or None.
+
+    ⚠ Until v1.15.0 the writer walked past them in silence (nothing here
+    reads that type), so an LPDA solved with openEMS lost its whole feeder
+    and the run reported the elements as if they were fed — measured on the
+    tree before this fix: the deck was written, and nothing in it named the
+    line."""
+    tls = query.get_transmission_lines(analysis)
+    if not tls:
+        return None
+    return (
+        "this analysis holds transmission line(s) {0}: an ideal line between "
+        "two wire edges, which is NEC-2's TL card. openEMS has no such "
+        "object, so it would solve the structure WITHOUT the line and report "
+        "it as complete (an LPDA would lose its whole feeder). Solve this "
+        "analysis with NEC-2, or draw the line for openEMS as real conductors "
+        "(a coax, a twin line, a microstrip) and remove the TransmissionLine "
+        "object.".format(", ".join("'{0}'".format(getattr(t, "Label", "?"))
+                                   for t in tls)))
+
+
+def _load_values(load, f1, f2):
+    """(LoadType, R, L, C, written form) of one load, validated for openEMS;
+    an OpenEMSModelError that says which value is wrong and how to fix it."""
+    from emstudio.objects import load as load_mod
+
+    lt, r, l, c, x = load_mod.load_values(load)
+    lab = load.Label
+    if not all(math.isfinite(v) for v in (r, l, c, x)):
+        raise OpenEMSModelError(
+            "load '{0}' has a value that is not a number (R {1!r}, L {2!r}, "
+            "C {3!r}, X {4!r})".format(lab, r, l, c, x))
+    if lt == "Fixed R + jX":
+        raise OpenEMSModelError(lumped.fixed_refusal(
+            lab, r, x, 0.5 * (f1 + f2)))
+    if lt not in ("Series R-L-C", "Parallel R-L-C"):
+        raise OpenEMSModelError("load '{0}' has an unknown LoadType {1!r}"
+                                .format(lab, lt))
+    if r < 0.0 or l < 0.0 or c < 0.0:
+        raise OpenEMSModelError(
+            "load '{0}' has a NEGATIVE resistance, inductance or capacitance "
+            "(R {1:g} ohm, L {2:g} H, C {3:g} F). That is an ACTIVE element — "
+            "it supplies power — and openEMS clamps it to 0 with only a "
+            "warning. A capacitive reactance is a positive C.".format(
+                lab, r, l, c))
+    if x != 0.0:
+        raise OpenEMSModelError(
+            "load '{0}' is {1}, which does not use Reactance — but Reactance "
+            "is set ({2:g} ohm) and would be IGNORED. Set it to 0.".format(
+                lab, lt, x))
+    try:
+        form = lumped.written_form(lt, r, l, c)
+    except ValueError:
+        raise OpenEMSModelError(
+            "load '{0}' has R, L and C all 0, which changes nothing: 0 means "
+            "'element absent' (NEC-2's convention, which openEMS loads keep) "
+            "— a {1} load with every element absent is {2}. Set its values, "
+            "typing the unit ('50 Ohm', '20 nH', '1 pF').".format(
+                lab, "series" if lt.startswith("Series") else "parallel",
+                "a short" if lt.startswith("Series") else "an open gap"))
+    return lt, r, l, c, form
+
+
+def _material_holding(analysis, link):
+    """The material of ``analysis`` whose references reach ``link`` (the
+    object itself, picked whole or as a sub-element), or None. Raw
+    references, so a WIRE (which the openEMS classification drops as having
+    no geometry) is found too — that is the NEC-2 load this must recognise."""
+    name = getattr(link, "Name", None)
+    for mat in query.get_materials(analysis):
+        for obj, _shape, _sub in query.resolved_references(mat):
+            if obj is link or (name and getattr(obj, "Name", None) == name):
+                return mat
+    return None
+
+
+def _load_reference(analysis, load):
+    """Where a load sits: ``{"kind": "line"|"box", "axis": 0..2, "lo": [3],
+    "hi": [3], "link": obj, "sub": str, "edge": "Label:EdgeN"}`` — or an
+    OpenEMSModelError that names what to draw instead.
+
+    A LINE is one straight edge along X, Y or Z drawn ACROSS a gap, from one
+    conductor's face to the other's — the feed port's own idiom; its axis
+    comes from the edge. A BOX is an axis-aligned box or rectangle covering
+    the conductor's whole cross-section, and needs the load's Axis set.
+    """
+    lab = load.Label
+    refs = list(query.resolved_references(load, subobjects=True))
+    if not refs:
+        raise OpenEMSModelError(
+            "load '{0}' references nothing. For openEMS select ONE straight "
+            "line drawn across a gap in a conductor (along X, Y or Z), or a "
+            "box over the conductor, then create the load.".format(lab))
+    if len(refs) > 1:
+        raise OpenEMSModelError(
+            "load '{0}' references {1} sub-elements; one load is one line or "
+            "one box. Make one load per part.".format(lab, len(refs)))
+    link, shape, sub = refs[0]
+    name = getattr(link, "Label", "?")
+    edge_txt = "{0}:{1}".format(name, sub) if sub else name
+    if shape is None:
+        raise OpenEMSModelError(
+            "load '{0}' references {1}, which has no usable geometry."
+            .format(lab, edge_txt))
+    held = _material_holding(analysis, link)
+    if held is not None:
+        if not list(getattr(shape, "Faces", []) or []) and not list(
+                getattr(getattr(link, "Shape", None), "Faces", []) or []):
+            raise OpenEMSModelError(
+                "load '{0}' is on {1}, a WIRE of material '{2}' — a NEC-2 "
+                "load. openEMS has no bare-wire metal, so there is no wire "
+                "there for it to load. For openEMS, draw the conductors as "
+                "sheets or solids with a GAP where the part sits, draw a "
+                "straight line across the gap, and put the load on that line "
+                "(the way a feed port is drawn). If this analysis holds both "
+                "a NEC-2 and an openEMS solver, split it into one analysis "
+                "per solver, each with its own load.".format(
+                    lab, edge_txt, held.Label))
+        raise OpenEMSModelError(
+            "load '{0}' is on {1}, part of the conductor itself (material "
+            "'{2}'). openEMS would put the element ON the metal, and the "
+            "metal beside it carries the current around it — measured: it "
+            "reads as a shorted gap, with no warning from openEMS. Cut a gap "
+            "in the conductor and draw a separate line across it, or draw a "
+            "separate BOX over the conductor's whole cross-section and set "
+            "the load's Axis.".format(lab, edge_txt, held.Label))
+    if sub.startswith("Vertex"):
+        raise OpenEMSModelError(
+            "load '{0}' is on a VERTEX ({1}). An openEMS load spans a gap: "
+            "pick a straight LINE drawn across the gap from one conductor to "
+            "the other (or a box), not a point.".format(lab, edge_txt))
+    axis_prop = str(getattr(load, "Axis", "Auto") or "Auto")
+    edges = list(getattr(shape, "Edges", []) or [])
+    faces = list(getattr(shape, "Faces", []) or [])
+    if sub.startswith("Edge") or (not sub and not faces and len(edges) == 1):
+        edge = shape if sub.startswith("Edge") else edges[0]
+        if type(edge.Curve).__name__ not in ("Line", "LineSegment"):
+            raise OpenEMSModelError(
+                "load '{0}' is on {1}, which is CURVED. An openEMS load is a "
+                "straight line across a gap, along X, Y or Z.".format(
+                    lab, edge_txt))
+        p0, p1 = edge.Vertexes[0].Point, edge.Vertexes[-1].Point
+        d = [p1.x - p0.x, p1.y - p0.y, p1.z - p0.z]
+        length = math.sqrt(sum(v * v for v in d))
+        ax = max(range(3), key=lambda i: abs(d[i]))
+        tol = _LOAD_AXIS_TOL_MM + 1e-9 * length
+        if length <= tol or any(abs(d[i]) > tol for i in range(3) if i != ax):
+            raise OpenEMSModelError(
+                "load '{0}' is on {1}, which does not run along X, Y or Z "
+                "(it runs {2:.4g}, {3:.4g}, {4:.4g} mm). openEMS builds a "
+                "lumped element along one grid axis only: redraw the line "
+                "straight along the axis the part lies on.".format(
+                    lab, edge_txt, d[0], d[1], d[2]))
+        if axis_prop not in ("Auto", AXES[ax].upper()):
+            raise OpenEMSModelError(
+                "load '{0}' has Axis {1}, but its line {2} runs along {3}. A "
+                "line's direction IS its axis: set Axis to Auto (or {3}).".format(
+                    lab, axis_prop, edge_txt, AXES[ax].upper()))
+        lo = [min(getattr(p0, a), getattr(p1, a)) for a in AXES]
+        hi = [max(getattr(p0, a), getattr(p1, a)) for a in AXES]
+        # Exactly on the axis: the transverse coordinates of both ends agree
+        # to the tolerance, and the element is a zero-width line there.
+        for i in range(3):
+            if i != ax:
+                lo[i] = hi[i] = 0.5 * (lo[i] + hi[i])
+        # The shared result.load_power contract names a load's place as
+        # "<Label>:EdgeN": a line picked WHOLE (a Part::Line, one edge) is
+        # its Edge1, so the read-out says the same whichever way it was
+        # picked (review, 2026-10-21: it used to say just "<Label>").
+        return {"kind": "line", "axis": ax, "lo": lo, "hi": hi, "link": link,
+                "sub": sub, "edge": edge_txt if sub else name + ":Edge1"}
+    if sub.startswith("Face") and list(getattr(
+            getattr(link, "Shape", None), "Solids", None) or []):
+        # ⚠ A click on a load BOX in the 3-D view selects one of its FACES,
+        # and a face is a flat load of its own: MEASURED (review,
+        # 2026-10-21), the side face of a box over an uncut strip put the
+        # element in AIR 0.5 mm beside the strip — written without a word,
+        # bypassed by the strip (the load's share of the power 0.000 against
+        # 0.348, |dS11| 0.249). A face of a SOLID is never the load meant:
+        # the box is. The Lumped Load command now references the box whole;
+        # a reference made any other way is refused here, never guessed.
+        raise OpenEMSModelError(
+            "load '{0}' is on {1}: ONE FACE of the solid '{2}'. An openEMS "
+            "load BOX is the whole box — a face of it would be a flat load "
+            "of its own, beside the conductor rather than over it. Select "
+            "the box WHOLE (click it in the tree view, then Analysis > Lumped "
+            "Load), or set the load's References to the object with no "
+            "sub-element. (For a flat load, draw a separate rectangle over "
+            "the conductor.)".format(lab, edge_txt, name))
+    if sub.startswith("Face") or (not getattr(shape, "Solids", None)
+                                  and len(faces) == 1):
+        if not geometry._is_axis_aligned_sheet(shape):
+            raise OpenEMSModelError(
+                "load '{0}' is on {1}, which is not a flat rectangle aligned "
+                "with X, Y and Z. An openEMS load box is an axis-aligned box "
+                "or rectangle.".format(lab, edge_txt))
+    elif getattr(shape, "Solids", None):
+        if not geometry._is_axis_aligned_box(shape):
+            raise OpenEMSModelError(
+                "load '{0}' is on {1}, which is not an axis-aligned box. An "
+                "openEMS load box must fill its bounding box exactly.".format(
+                    lab, edge_txt))
+    else:
+        raise OpenEMSModelError(
+            "load '{0}' references {1}. For openEMS pick ONE straight line "
+            "across a gap, or ONE box over the conductor.".format(
+                lab, edge_txt))
+    if axis_prop not in ("X", "Y", "Z"):
+        raise OpenEMSModelError(
+            "load '{0}' is a BOX ({1}), and a box does not say which way the "
+            "current flows through it: set the load's Axis to X, Y or Z — "
+            "the direction along the conductor.".format(lab, edge_txt))
+    ax = AXES.index(axis_prop.lower())
+    (lo, hi) = geometry._bbox_tuple(shape)
+    lo, hi = list(lo), list(hi)
+    if hi[ax] - lo[ax] <= _LOAD_AXIS_TOL_MM:
+        raise OpenEMSModelError(
+            "load '{0}' is a box ({1}) with no length along its Axis {2}: "
+            "the element needs a length along the current.".format(
+                lab, edge_txt, axis_prop))
+    return {"kind": "box", "axis": ax, "lo": lo, "hi": hi, "link": link,
+            "sub": sub, "edge": edge_txt}
+
+
+def _boxes_overlap(lo1, hi1, lo2, hi2, tol=1e-9):
+    """True when two (possibly degenerate) boxes share interior along the
+    axes on which either has extent and coincide on the rest."""
+    for i in range(3):
+        if hi1[i] < lo2[i] - tol or hi2[i] < lo1[i] - tol:
+            return False
+        if (hi1[i] - lo1[i] > tol and hi2[i] - lo2[i] > tol
+                and (min(hi1[i], hi2[i]) - max(lo1[i], lo2[i])) <= tol):
+            return False             # they only touch on this axis
+    return True
+
+
+def msl_strip_rects(analysis):
+    """``[(lo, hi, label)]`` of the strips the analysis' MSL ports MAKE (see
+    _msl_strips; no material holds them). For the Lumped Load command's
+    "which analysis" rule, which reads the document, not a deck: a load
+    between two port-made strips touches no material, and without these it
+    could not tell which analysis the strips belong to (review, 2026-10-21).
+    Best effort - a port that cannot be read is skipped."""
+    out = []
+    for port in query.get_ports(analysis):
+        if str(getattr(port, "PortType", "Lumped")) != "MSL":
+            continue
+        try:
+            start, stop = _port_span(port)
+            direction = str(port.Direction)
+            ei = AXES.index(direction[-1].lower())
+        except Exception:                                      # noqa: BLE001
+            continue
+        lo = [min(start[i], stop[i]) for i in range(3)]
+        hi = [max(start[i], stop[i]) for i in range(3)]
+        # _collect_ports' rule: a field pointing to -axis puts the strip at
+        # the box's HIGH side (start high, stop low), +axis at its low side.
+        v = hi[ei] if excite_dir_negative(direction) else lo[ei]
+        lo[ei] = hi[ei] = v
+        out.append((lo, hi, "port {0}'s strip".format(
+            int(getattr(port, "PortNumber", 0) or 0))))
+    return out
+
+
+def loads_preflight(analysis):
+    """The openEMS load refusals Run Solver shows BEFORE its pattern and cost
+    dialogs: every check that needs no grid and no geometry export (values,
+    reference, a NEC-2 wire, a TransmissionLine object). None when the loads
+    can be written — the deck write then makes the geometric checks."""
+    try:
+        why = _tl_refusal(analysis)
+        if why:
+            return why
+        f1, f2, _n = Analysis.freq_range_hz(analysis)
+        for ld in query.get_loads(analysis):
+            _load_values(ld, f1, f2)
+            _load_reference(analysis, ld)
+    except OpenEMSModelError as exc:
+        return str(exc)
+    return None
+
+
+def _load_specs(analysis, ports, f1, f2):
+    """Every load, validated and placed (no grid yet): the deck specs, in the
+    analysis' own order. Overlaps (two loads, or a load and a port, in one
+    place) are refused here: openEMS would stack two elements on one edge."""
+    specs = []
+    for k, ld in enumerate(query.get_loads(analysis), start=1):
+        lt, r, l, c, form = _load_values(ld, f1, f2)
+        ref = _load_reference(analysis, ld)
+        for other in specs:
+            if _boxes_overlap(ref["lo"], ref["hi"], other["start"],
+                              other["stop"]):
+                raise OpenEMSModelError(
+                    "loads '{0}' and '{1}' overlap, so openEMS would put two "
+                    "elements on the same grid edges. Combine them into one "
+                    "load, or draw them apart.".format(other["label"],
+                                                       ld.Label))
+        for p in ports:
+            if p["type"] == "RectWaveguide":
+                continue
+            plo = [min(p["start"][i], p["stop"][i]) for i in range(3)]
+            phi = [max(p["start"][i], p["stop"][i]) for i in range(3)]
+            if p["type"] == "MSL" and _boxes_overlap(ref["lo"], ref["hi"],
+                                                     plo, phi):
+                # ⚠ An MSL port BUILDS its strip (port_pec, from its box —
+                # openEMS ports.py MSLPort) and probes the line inside its
+                # box. A load drawn there sits on that strip — MEASURED
+                # (review, 2026-10-21): a 1 kohm line on port 1's strip ran
+                # with |S21| 0.997-0.9995 (about 0.086 if it had worked),
+                # shorted by the strip, and the read-out reported a checked
+                # "takes 0 %". Until then this loop skipped MSL ports.
+                raise OpenEMSModelError(
+                    "load '{0}' lies inside MSL port {1}'s box. openEMS's "
+                    "microstrip port MAKES its own strip there (and measures "
+                    "the line inside the box), so the strip would short the "
+                    "load and the port would measure across it. Put the "
+                    "load in a gap between two port boxes (or between a "
+                    "port's box and a drawn conductor), outside every port's "
+                    "box.".format(ld.Label, p["nr"]))
+            if p["type"] == "MSL":
+                continue
+            if _boxes_overlap(ref["lo"], ref["hi"], plo, phi):
+                raise OpenEMSModelError(
+                    "load '{0}' overlaps port {1}: a load and a port on the "
+                    "same grid edges would short or load the feed itself. "
+                    "Draw the load in its own gap.".format(ld.Label, p["nr"]))
+        specs.append({
+            "name": lumped.ELEMENT_NAME.format(k), "k": k,
+            "obj": ld.Name, "label": ld.Label, "edge": ref["edge"],
+            "load_type": lt, "typed": {"R": r, "L": l, "C": c},
+            "kind": ref["kind"], "axis": ref["axis"],
+            "start": list(ref["lo"]), "stop": list(ref["hi"]),
+            "form": form["form"], "R": form["R"], "L": form["L"],
+            "C": form["C"], "pass_cnat": form["pass_cnat"],
+            "why": form["why"], "gap_lo": None, "gap_hi": None,
+            "_link": ref["link"]})
+    return specs
+
+
+def _metal_candidates(mats):
+    """(lo, hi, shape or None, label) per metal part — the port-contact
+    rule's list: an STL per SOURCE part, so a message names the part."""
+    cands = []
+    for m in mats:
+        if m["kind"] not in ("metal", "conducting_sheet"):
+            continue
+        for p in m["prims"]:
+            srcs = [s for s in (p.get("sources") or ()) if s.get("solid")]
+            if p["kind"] == "stl" and srcs:
+                cands.extend((s["start"], s["stop"], s["solid"], s["label"])
+                             for s in srcs)
+            else:
+                cands.append((p["start"], p["stop"], p.get("shape"),
+                              p["label"]))
+    return cands
+
+
+def _occ_box(lo, hi):
+    """A point, segment, rectangle or box as OCC geometry, by how many axes
+    have extent — the end face of a load, its interior, its mid-plane."""
+    import FreeCAD
+    import Part
+
+    V = FreeCAD.Vector
+    span = [i for i in range(3) if hi[i] - lo[i] > 0]
+    if not span:
+        return Part.Vertex(V(*lo))
+    if len(span) == 1:
+        return Part.makeLine(V(*lo), V(*hi))
+    if len(span) == 2:
+        j, k = span
+        pts = []
+        for a, b in ((0, 0), (1, 0), (1, 1), (0, 1), (0, 0)):
+            q = list(lo)
+            q[j] = (lo[j], hi[j])[a]
+            q[k] = (lo[k], hi[k])[b]
+            pts.append(V(*q))
+        return Part.Face(Part.makePolygon(pts))
+    return Part.makeBox(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], V(*lo))
+
+
+def _dist(shape_a, shape_b):
+    """OCC distance, or None when OCC cannot measure it."""
+    try:
+        return float(shape_a.distToShape(shape_b)[0])
+    except Exception:                                          # noqa: BLE001
+        return None
+
+
+def _msl_strips(ports):
+    """``(lo, hi, shape, label)`` of the strip each MSL port MAKES.
+
+    openEMS's MSLPort adds its own metal (``port_pec``) over the port's box
+    with the excitation coordinate held at the box's START side (openEMS
+    ports.py: ``MSL_stop[exc] = MSL_start[exc]``), and _collect_ports orders
+    START = the strip side. No material holds that strip, so until the
+    review round (2026-10-21) every load check walked past it: MEASURED, a
+    load line drawn ON a port's strip was written with only a false "touches
+    no metal" WARNING and shorted by the strip (|S21| 0.997-0.9995 for a
+    1 kohm series load, about 0.086 if it had worked), and a correct load
+    between two port strips got the same false warning."""
+    out = []
+    for p in ports or ():
+        if p.get("type") != "MSL":
+            continue
+        ei = AXES.index(p["axis"])
+        lo = [min(p["start"][i], p["stop"][i]) for i in range(3)]
+        hi = [max(p["start"][i], p["stop"][i]) for i in range(3)]
+        lo[ei] = hi[ei] = float(p["start"][ei])
+        try:
+            shape = _occ_box(lo, hi)
+        except Exception:                                      # noqa: BLE001
+            shape = None
+        out.append((lo, hi, shape, "port {0}'s strip (made by the MSL "
+                    "port)".format(p["nr"])))
+    return out
+
+
+def _edge_groups(edges, tol=1e-6):
+    """The edges of a planar section grouped into CONNECTED pieces (shared
+    end points within ``tol`` mm): a sheet cut by a plane gives one edge per
+    piece, a solid a closed loop per piece — and a loop drawn as ONE object
+    gives two pieces where the plane crosses it twice, which must not be
+    read as one conductor spanning both."""
+    n = len(edges)
+    parent = list(range(n))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    pts = []
+    for e in edges:
+        try:
+            pts.append([v.Point for v in e.Vertexes])
+        except Exception:                                      # noqa: BLE001
+            pts.append([])
+    for i in range(n):
+        for j in range(i + 1, n):
+            if any((a - b).Length <= tol for a in pts[i] for b in pts[j]):
+                parent[find(i)] = find(j)
+    groups = {}
+    for i in range(n):
+        groups.setdefault(find(i), []).append(edges[i])
+    return list(groups.values())
+
+
+def _plane_pieces(shape, ax, pos):
+    """``[(lo, hi)]`` of each connected piece of ``shape`` cut by the plane
+    ``axis = pos`` (the bounding box of that piece of the cut), or None when
+    OCC cannot cut it."""
+    big_lo, big_hi = [-1e6] * 3, [1e6] * 3
+    big_lo[ax] = big_hi[ax] = pos
+    try:
+        sec = shape.section(_occ_box(big_lo, big_hi))
+        edges = [] if sec.isNull() else list(getattr(sec, "Edges", None) or [])
+    except Exception:                                          # noqa: BLE001
+        return None
+    out = []
+    for grp in _edge_groups(edges):
+        bbs = [e.BoundBox for e in grp]
+        out.append(([min(b.XMin for b in bbs), min(b.YMin for b in bbs),
+                     min(b.ZMin for b in bbs)],
+                    [max(b.XMax for b in bbs), max(b.YMax for b in bbs),
+                     max(b.ZMax for b in bbs)]))
+    return out
+
+
+#: How far inside a conductor (mm, along the load's axis) its cross-section
+#: is cut to find the face a load line's end sits on: 1 um — far below any
+#: drawn conductor's length, far above OCC's float noise. A conductor with
+#: less than this behind the end plane LIES IN that plane (a ground plane, a
+#: patch, a PIFA plate under a shunt load) and has no cross-section there.
+_LOAD_SECTION_INSET_MM = 1e-3
+
+#: A conductor's end face counts as one side of a lumped GAP only when it
+#: is electrically small (at most this fraction of the shortest wavelength)
+#: or the conductor runs away from it along the axis at least as far as the
+#: face is wide (a strip or bar cut across). A large face of a thin plate —
+#: a solid patch, a thick ground plane — is the structure itself: the
+#: capacitance between two of them is the antenna's own (26.3 pF on the
+#: shipped patch template, measured in the review), not a gap's.
+_LOAD_GAP_MAX_LAMBDA = 1.0 / 20.0
+
+
+def _end_section(cand, ax, v, side, pt, tol, lam_min_mm):
+    """``(lo, hi)``: the cross-section of the conductor ``cand`` at a load
+    line's end (the piece of it the line's point lies on), or None when the
+    conductor ends there in no cross-section — a plate lying in the end
+    plane, or a large face of the structure (see _LOAD_GAP_MAX_LAMBDA).
+
+    ``side`` -1: the end at the line's LOW coordinate, the conductor behind
+    it below; +1 the high end. The cut is _LOAD_SECTION_INSET_MM inside the
+    conductor's own face (an end drawn a hair short of the metal still
+    finds it)."""
+    c_lo, c_hi, shape, _label = cand
+    if shape is None:
+        return None
+    d = _LOAD_SECTION_INSET_MM
+    if side < 0:
+        pos = min(v, c_hi[ax]) - d
+        far = pos - c_lo[ax]
+    else:
+        pos = max(v, c_lo[ax]) + d
+        far = c_hi[ax] - pos
+    if far < d:
+        return None
+    for p_lo, p_hi in _plane_pieces(shape, ax, pos) or ():
+        if all(p_lo[i] - tol <= pt[i] <= p_hi[i] + tol
+               for i in range(3) if i != ax):
+            size = max(p_hi[i] - p_lo[i] for i in range(3) if i != ax)
+            if far >= size or size <= _LOAD_GAP_MAX_LAMBDA * lam_min_mm:
+                return p_lo, p_hi
+            return None
+    return None
+
+
+def _load_geometry(specs, mats, mesh_res_mm, kept=(), ports=(), fmax_hz=None):
+    """The geometric checks a load needs the exported metal for: (notes).
+
+    The metal is every material's conductor parts AND the strips the MSL
+    ports make (_msl_strips: no material holds them).
+
+    * each END must touch metal — a WARNING otherwise, exactly as for a
+      lumped port (an end in air loads nothing there);
+    * a LINE's interior must touch NO metal (refused): a line drawn on an
+      uncut conductor, or reaching into one, is bypassed by the metal beside
+      it — MEASURED, a line on a wider strip reads as a shorted gap within
+      |dGamma| 0.0017 against 0.53 from the intended load, and openEMS says
+      nothing; and no metal may cross the line's gap within half a local
+      grid cell BESIDE it (a conductor cut only part-way across: the metal
+      left beside the line would land on the grid edges next to the
+      element's and short it);
+    * a BOX must touch a conductor (refused otherwise: a box beside the
+      metal puts the element in air — MEASURED, the side face of a box over
+      an uncut strip, 0.5 mm off it, took 0.000 of the power against 0.348)
+      and cover the WHOLE cross-section of any conductor through its middle
+      (refused otherwise): openEMS's element replaces the metal on its own
+      edges (CalcPEC runs before the lumped elements — measured, a
+      strip-wide box on an uncut strip equals the gap-drawn load within
+      0.66 %), so metal reaching beyond the box would carry the current
+      around it.
+    Also sets each LINE's ``gap_lo`` / ``gap_hi``: where the CROSS-SECTIONS
+    of the two conductors its ends sit on mirror each other (_end_section),
+    which the deck counts as the whole gap. ⚠ Until the review round
+    (2026-10-21) the gap was the bounding-box overlap of the WHOLE objects
+    the ends touched, and the bypass test swept metal across all of it:
+    a correct load from a PIFA's plate to ground was refused (its shorting
+    plate lay in that overlap), so was a capacitor across the gap of a
+    loop drawn as one object, and a shunt resistor on the patch template
+    was reported as having the whole patch's 26.3 pF "across the load"
+    with advice to draw a box — measured in the review.
+    """
+    cands = _metal_candidates(mats) + _msl_strips(ports)
+    lam_min = (C0 / float(fmax_hz) * 1000.0 if fmax_hz and fmax_hz > 0
+               else float("inf"))
+    notes = []
+    for sp in specs:
+        ax = sp["axis"]
+        lo, hi = list(sp["start"]), list(sp["stop"])
+        local = float(mesh_res_mm)
+        for e in kept:
+            s = e["src"]
+            if _box_gap(lo, hi, s["start"], s["stop"]) <= mesh_res_mm:
+                local = min(local, float(e["step"]))
+        tol = max(_PORT_CONTACT_FRACTION * local, 1e-6)
+        touching, afloat = [], []
+        for v in (lo[ax], hi[ax]):
+            e_lo, e_hi = list(lo), list(hi)
+            e_lo[ax] = e_hi[ax] = v
+            end = _occ_box(e_lo, e_hi)
+            best, hit = None, []
+            for c in sorted(cands,
+                            key=lambda c: _box_gap(e_lo, e_hi, c[0], c[1])):
+                c_lo, c_hi, shape, label = c
+                gap = _box_gap(e_lo, e_hi, c_lo, c_hi)
+                # Sorted by box gap, a LOWER bound on the distance: past the
+                # tolerance and past the nearest found, none can be closer.
+                if gap > tol and best is not None and gap >= best[0]:
+                    break
+                d = _dist(end, shape) if shape is not None else gap
+                d = gap if d is None else d
+                if best is None or d < best[0]:
+                    best = (d, label)
+                if d <= tol:
+                    hit.append(c)
+            # The conductor whose face holds the load's own point first: it
+            # is the one the gap is measured on.
+            hit.sort(key=lambda c: 0 if all(
+                c[0][i] - tol <= lo[i] <= c[1][i] + tol
+                for i in range(3) if i != ax) else 1)
+            touching.append(hit)
+            if not hit:
+                afloat.append((v, best))
+        if afloat:
+            notes.append(
+                "EMStudio: WARNING - load '{0}' touches no metal at {1}: {2} "
+                "(local cell {3:.3g} mm). openEMS places a lumped element "
+                "exactly where it is drawn, so an end in air loads nothing "
+                "there. Draw the load across the gap from one conductor to "
+                "the other, with both ends ON the metal.".format(
+                    sp["label"], "either end" if len(afloat) == 2
+                    else "one end",
+                    "; ".join("at {0} = {1:.6g} mm {2}".format(
+                        AXES[ax], v,
+                        ("the nearest metal, '{0}', is {1:.3g} mm away"
+                         .format(b[1], b[0]) if b else
+                         "there is no metal in the model"))
+                        for v, b in afloat), tol / _PORT_CONTACT_FRACTION))
+        length = hi[ax] - lo[ax]
+        inset = max(_LOAD_END_INSET * length, 1e-6)
+        if sp["kind"] == "line":
+            # The gap the line bridges: where the CROSS-SECTIONS of the two
+            # conductors at its ends mirror each other across the axis (the
+            # line's own point at least). A plate an end sits on (a ground
+            # plane, a patch) has none: the gap is then the line's own grid
+            # edge, and its notes say so.
+            secs = []
+            for side, v, hits in ((-1, lo[ax], touching[0]),
+                                  (+1, hi[ax], touching[1])):
+                found = None
+                for c in hits:
+                    found = _end_section(c, ax, v, side, lo, tol, lam_min)
+                    if found:
+                        break
+                secs.append(found)
+            g_lo, g_hi = list(lo), list(hi)
+            if secs[0] and secs[1]:
+                for i in range(3):
+                    if i == ax:
+                        continue
+                    o_lo = max(secs[0][0][i], secs[1][0][i])
+                    o_hi = min(secs[0][1][i], secs[1][1][i])
+                    if o_lo - tol <= lo[i] <= o_hi + tol:
+                        g_lo[i], g_hi[i] = min(o_lo, lo[i]), max(o_hi, lo[i])
+            sp["gap_lo"], sp["gap_hi"] = g_lo, g_hi
+            # (a) The line's own interior on or into metal.
+            s_lo, s_hi = list(lo), list(hi)
+            s_lo[ax], s_hi[ax] = lo[ax] + inset, hi[ax] - inset
+            seg = _occ_box(s_lo, s_hi)
+            for c_lo, c_hi, shape, label in cands:
+                if _box_gap(s_lo, s_hi, c_lo, c_hi) > _LOAD_METAL_TOUCH_MM:
+                    continue
+                d = _dist(seg, shape) if shape is not None else None
+                if d is None:
+                    notes.append(
+                        "EMStudio: WARNING - load '{0}': the metal part '{1}' "
+                        "could not be measured, so it was not checked whether "
+                        "it runs beside the load and shorts it.".format(
+                            sp["label"], label))
+                    continue
+                if d <= _LOAD_METAL_TOUCH_MM:
+                    raise OpenEMSModelError(
+                        "load '{0}' ({1}) runs ON or INTO metal: '{2}' lies "
+                        "along the line between its ends, and openEMS would "
+                        "let the current flow through that metal instead of "
+                        "the load (measured: it reads as a shorted gap, with "
+                        "no warning from openEMS). Cut a gap in the conductor "
+                        "and draw the line exactly from one conductor's face "
+                        "to the other's — or, to keep the conductor uncut, "
+                        "draw a BOX over its whole cross-section and set the "
+                        "load's Axis.".format(sp["label"], sp["edge"], label))
+            # (b) Metal crossing the gap's mid-plane BESIDE the line, within
+            # half a local cell: a conductor cut only part-way across. Only
+            # that neighbourhood — metal further off (the rest of a loop, a
+            # PIFA's shorting plate, a twin line's other wire) is the circuit
+            # the load sits in, not a bypass of it.
+            mid = 0.5 * (lo[ax] + hi[ax])
+            reach = 0.5 * local
+            for c_lo, c_hi, shape, label in cands:
+                if shape is None or not (c_lo[ax] - 1e-9 <= mid
+                                         <= c_hi[ax] + 1e-9):
+                    continue
+                if any(lo[i] < c_lo[i] - reach or lo[i] > c_hi[i] + reach
+                       for i in range(3) if i != ax):
+                    continue
+                for p_lo, p_hi in _plane_pieces(shape, ax, mid) or ():
+                    dd = math.sqrt(sum(max(0.0, p_lo[i] - lo[i],
+                                           lo[i] - p_hi[i]) ** 2
+                                       for i in range(3) if i != ax))
+                    if dd <= reach:
+                        raise OpenEMSModelError(
+                            "load '{0}' ({1}) is bypassed: '{2}' crosses its "
+                            "gap {3:.3g} mm beside it, within half the local "
+                            "{4:.3g} mm grid cell, so openEMS's grid would "
+                            "carry the current through that metal past the "
+                            "load. Cut the conductor fully across where the "
+                            "part sits (the gap across its whole width), or "
+                            "draw the load as a BOX over the conductor's "
+                            "whole cross-section and set its Axis.".format(
+                                sp["label"], sp["edge"], label, dd, local))
+        else:
+            # The box must TOUCH a conductor (within 0.1 um), not merely lie
+            # within the ends' contact tolerance of one: MEASURED (review,
+            # 2026-10-21), a face of a box 0.5 mm beside an uncut strip in a
+            # 10 mm cell (tolerance 1 mm) passed every check and openEMS put
+            # the element in air, bypassed — the load's share 0.000 against
+            # 0.348. A box in air is never a load.
+            box_sh = _occ_box(lo, hi)
+            touch = False
+            for c_lo, c_hi, shape, label in cands:
+                if _box_gap(lo, hi, c_lo, c_hi) > _LOAD_BOX_COVER_TOL_MM:
+                    continue
+                d = _dist(box_sh, shape) if shape is not None else None
+                if d is None or d <= _LOAD_BOX_COVER_TOL_MM:
+                    # (unmeasurable: its bounding box touches — given the
+                    # benefit, as the coverage test below does)
+                    touch = True
+                    break
+            if not touch:
+                raise OpenEMSModelError(
+                    "load '{0}' is a box ({1}) that touches no conductor: "
+                    "openEMS would put the element in the air beside the "
+                    "metal, where it loads nothing, and the conductor would "
+                    "carry the current past it. Draw the box OVER the "
+                    "conductor's whole cross-section (or across a gap, from "
+                    "one conductor's face to the other's).".format(
+                        sp["label"], sp["edge"]))
+            # The box's mid-plane: every conductor crossing it must lie
+            # inside the box's own rectangle there.
+            m_lo, m_hi = list(lo), list(hi)
+            m_lo[ax] = m_hi[ax] = 0.5 * (lo[ax] + hi[ax])
+            big_lo, big_hi = list(m_lo), list(m_hi)
+            for i in range(3):
+                if i != ax:
+                    big_lo[i] -= 1e6
+                    big_hi[i] += 1e6
+            plane = _occ_box(big_lo, big_hi)
+            for c_lo, c_hi, shape, label in cands:
+                if not (c_lo[ax] < m_lo[ax] < c_hi[ax]
+                        or (c_hi[ax] - c_lo[ax] <= 1e-9
+                            and abs(c_lo[ax] - m_lo[ax]) <= 1e-9)):
+                    continue
+                if shape is None:
+                    notes.append(
+                        "EMStudio: WARNING - load '{0}': the metal part '{1}' "
+                        "could not be measured, so it was not checked whether "
+                        "the box covers its whole cross-section.".format(
+                            sp["label"], label))
+                    continue
+                try:
+                    sec = shape.section(plane)
+                    pieces = ([] if sec.isNull() else
+                              list(getattr(sec, "Edges", None) or []))
+                except Exception:                              # noqa: BLE001
+                    pieces = []
+                # Piece by piece (each edge of the cut): a piece that does
+                # not reach the box's rectangle at all is metal crossing the
+                # same plane ELSEWHERE — a twin line's other wire, a
+                # neighbouring element, the far leg of a U — and says nothing
+                # about this box. Only metal the box sits on must lie inside
+                # it. (Tested whole, the far wire's section was "outside the
+                # box" and would refuse every box load on a twin line.)
+                s_lo = s_hi = None
+                for e in pieces:
+                    bb = e.BoundBox
+                    p_lo = (bb.XMin, bb.YMin, bb.ZMin)
+                    p_hi = (bb.XMax, bb.YMax, bb.ZMax)
+                    if any(i != ax and (
+                            p_hi[i] < lo[i] - _LOAD_BOX_COVER_TOL_MM
+                            or p_lo[i] > hi[i] + _LOAD_BOX_COVER_TOL_MM)
+                           for i in range(3)):
+                        continue
+                    s_lo = p_lo if s_lo is None else tuple(
+                        min(a, b) for a, b in zip(s_lo, p_lo))
+                    s_hi = p_hi if s_hi is None else tuple(
+                        max(a, b) for a, b in zip(s_hi, p_hi))
+                if s_lo is None:
+                    continue
+                out = [i for i in range(3) if i != ax and (
+                    s_lo[i] < lo[i] - _LOAD_BOX_COVER_TOL_MM
+                    or s_hi[i] > hi[i] + _LOAD_BOX_COVER_TOL_MM)]
+                if out:
+                    raise OpenEMSModelError(
+                        "load '{0}' is a box ({1}) that does not cover the "
+                        "whole cross-section of '{2}' where it crosses it: "
+                        "at {3} = {4:.6g} mm the metal spans {5} and the box "
+                        "only {6}. openEMS replaces the metal INSIDE the box "
+                        "with the element, so the metal beside it would "
+                        "carry the current around the load. Make the box "
+                        "cover the conductor's whole width (and thickness), "
+                        "or cut a gap and draw a line across it.".format(
+                            sp["label"], sp["edge"], label, AXES[ax],
+                            m_lo[ax], ", ".join(
+                                "{0} {1:.4g}..{2:.4g}".format(
+                                    AXES[i], s_lo[i], s_hi[i]) for i in out),
+                            ", ".join("{0} {1:.4g}..{2:.4g}".format(
+                                AXES[i], lo[i], hi[i]) for i in out)))
+    return notes
+
+
+def _load_static_notes(specs, f1, f2):
+    """The write-time note per load: what openEMS gets and why, and its
+    impedance at mid-band (the grid facts follow from the deck at run
+    time)."""
+    out = []
+    f0 = 0.5 * (f1 + f2)
+    for sp in specs:
+        t = sp["typed"]
+        z = lumped.circuit_z(sp["load_type"], t["R"], t["L"], t["C"], f0)
+        written = []
+        for key, unit, scale in (("R", "ohm", 1.0), ("L", "nH", 1e9),
+                                 ("C", "pF", 1e12)):
+            if sp[key] is not None:
+                written.append("{0} {1:.6g} {2}".format(key, sp[key] * scale,
+                                                        unit))
+        if sp["pass_cnat"]:
+            written.append("C = the gap's own capacitance")
+        out.append(
+            "EMStudio: NOTE - load '{0}' ({1}) on {2}: a {3} along {4}; "
+            "written to openEMS as a {5} element ({6}) — {7}; {8:.4g} {9} "
+            "j{10:.4g} ohm at {11:.6g} MHz as typed.".format(
+                sp["label"], sp["load_type"], sp["edge"],
+                sp["kind"].upper(), AXES[sp["axis"]], sp["form"].upper(),
+                ", ".join(written), sp["why"], z.real,
+                "-" if z.imag < 0 else "+", abs(z.imag), f0 / 1e6))
+    return out
+
+
 def waveguide_cutoffs(analysis):
     """``[(port_nr, mode, cut-off Hz)]`` of the analysis' waveguide ports.
 
@@ -2060,6 +2912,12 @@ def grid_estimate(analysis, solver=None):
 # --------------------------------------------------------------------------- writer
 def write_deck(analysis, solver, workdir, excite_port=None):
     """Write case_openems.py + geometry files. Returns (deck_path, z0)."""
+    # A TransmissionLine object has no openEMS meaning (it is NEC-2's TL
+    # card): refused, where until v1.15.0 it was walked past in silence and
+    # an LPDA lost its whole feeder. See _tl_refusal.
+    _why = _tl_refusal(analysis)
+    if _why:
+        raise OpenEMSModelError(_why)
     f1, f2, npts = Analysis.freq_range_hz(analysis)
     f0 = 0.5 * (f1 + f2)
     fc = 0.5 * (f2 - f1)
@@ -2080,6 +2938,16 @@ def write_deck(analysis, solver, workdir, excite_port=None):
     _cut = _waveguide_band(_early, f1, f2, npts) if _early else None
     if _cut and _cut["drop"] >= _cut["npts"]:
         raise OpenEMSModelError(_cutoff_refusal(_cut, f1, f2))
+
+    # LUMPED LOADS (EMStudio::LumpedLoad, since v1.15.0 also an openEMS
+    # element). Values and references are read and refused NOW — a Fixed
+    # R + jX, an all-zero load, a NEC-2 wire edge, a slanted line — before
+    # any tessellation; the geometric checks (ends on metal, no metal
+    # bypassing it) follow once the metal is exported, and everything that
+    # needs the final grid (openEMS's time step, each grid edge's
+    # capacitance) runs IN THE DECK (lumped.py's block). An analysis with no
+    # load writes a deck byte-identical to before.
+    load_specs = _load_specs(analysis, _early or [], f1, f2)
 
     # ⚠⚠ COUNT THE GRID BEFORE WRITING A SINGLE STL. Until v1.14.0 nothing did:
     # a forum user's MeshResolution 2700 built 9,429,380,072 cells, which
@@ -2193,6 +3061,12 @@ def write_deck(analysis, solver, workdir, excite_port=None):
         for i in range(3):
             criticals[i].add(p["start"][i])
             criticals[i].add(p["stop"][i])
+    # A load's planes are geometry too: its two ends are where the element
+    # starts and stops, and a line's transverse position is where it sits.
+    for sp in load_specs:
+        for i in range(3):
+            criticals[i].add(sp["start"][i])
+            criticals[i].add(sp["stop"][i])
 
     lam_c_mm = C0 / f0 * 1000.0
     if msl_mesh:
@@ -2333,6 +3207,18 @@ def write_deck(analysis, solver, workdir, excite_port=None):
         model_notes[:0] = _air
         if excite_port is None:
             _say(_air)
+    if load_specs:
+        # Ends on metal (a WARNING, like a port), no metal bypassing a line,
+        # a box over a conductor's whole cross-section (both REFUSED) — then
+        # what each load is written as. Warnings first: the results dialog
+        # shows only the first few notes.
+        _lw = _load_geometry(load_specs, mats, mesh_res_mm, kept, ports, f2)
+        _ln = _load_static_notes(load_specs, f1, f2)
+        _warn_l = [n for n in _lw if "WARNING" in n[:20]]
+        model_notes[:0] = _warn_l
+        model_notes.extend([n for n in _lw if n not in _warn_l] + _ln)
+        if excite_port is None:
+            _say(_lw + _ln)
     end_criteria = 10.0 ** (float(solver.EndCriteriaDB) / 10.0)
     nr_ts = max(1000, int(solver.MaxTimesteps))
 
@@ -2362,6 +3248,23 @@ def write_deck(analysis, solver, workdir, excite_port=None):
     w("from CSXCAD import ContinuousStructure")
     w("from openEMS import openEMS")
     w("")
+    if load_specs:
+        # ⚠ The version check is the FIRST thing a loaded deck does: an
+        # openEMS older than v0.37.0-rc1 has no series element (CSXCAD
+        # refuses LEtype) and IGNORES an inductor without a word, so a load
+        # must never reach one. The functions are pasted here, before any
+        # geometry, and called once the grid is final (_ld_build below).
+        w("# --- lumped loads: the code that places and guards them ---")
+        w("import openEMS as _ld_oems")
+        for _ln_ in lumped.deck_block():
+            w(_ln_)
+        w("")
+        w("_ld_why = _ld_version_refusal(os.environ.get('{0}') or "
+          "getattr(_ld_oems, '__version__', ''))".format(
+              lumped.VERSION_HOOK_ENV))
+        w("if _ld_why:")
+        w("    raise SystemExit(_ld_why)")
+        w("")
     w("sim_path = os.path.dirname(os.path.abspath(__file__))")
     w("preview_only = '--preview' in sys.argv")
     w("")
@@ -2566,8 +3469,8 @@ def write_deck(analysis, solver, workdir, excite_port=None):
     # GROW the simulation box. A port outside the box is not placed at all —
     # openEMS then reports its primitives unused, and the runner fails the
     # run on that (runner._DeckWatch).
-    lumped = [p for p in ports if p["type"] not in ("MSL", "RectWaveguide")]
-    if lumped:
+    lumped_p = [p for p in ports if p["type"] not in ("MSL", "RectWaveguide")]
+    if lumped_p or load_specs:
         w("# --- lumped ports: both ends ON the grid (excitation axis) ---")
         w("# openEMS snaps a lumped element's ends to the NEAREST lines; without")
         w("# these a port end can land in air beside the metal it was drawn on.")
@@ -2607,13 +3510,24 @@ def write_deck(analysis, solver, workdir, excite_port=None):
         w("        lines.append(v)")
         w("    mesh.SetLines(ax, sorted(set(lines)))")
         w("")
-        for p in lumped:
+        for p in lumped_p:
             ai = AXES.index(p["axis"])
             fixed = "[" + ", ".join("{0:.9g}".format(v)
                                     for v in sorted(criticals[ai])) + "]"
             for v in sorted({p["start"][ai], p["stop"][ai]}):
                 w("_port_end('{0}', {1:.9g}, {2}, mesh_res)  # port {3}".format(
                     p["axis"], v, fixed, p["nr"]))
+        # A lumped LOAD's two ends: the same rule as a port's, for the same
+        # reason — openEMS snaps an element's ends to the NEAREST lines, so
+        # without these a load could land in air beside its metal, or both
+        # ends on one line (then openEMS skips it).
+        for sp in load_specs:
+            ai = sp["axis"]
+            fixed = "[" + ", ".join("{0:.9g}".format(v)
+                                    for v in sorted(criticals[ai])) + "]"
+            for v in sorted({sp["start"][ai], sp["stop"][ai]}):
+                w("_port_end('{0}', {1:.9g}, {2}, mesh_res)  # load '{3}'"
+                  .format(AXES[ai], v, fixed, _ascii(sp["label"])))
         w("")
 
     if msl_mesh:
@@ -2688,6 +3602,26 @@ def write_deck(analysis, solver, workdir, excite_port=None):
                     axis=p["axis"], excite=p["excite"], e2g=p["edges2grid"],
                 )
             )
+    if load_specs:
+        # Where a load sits ACROSS its axis. A LINE's position goes into the
+        # grid exactly as a lumped port's does (AddLumpedPort's edges2grid:
+        # grid.AddLine) — so a line drawn where a port line was drawn gets
+        # the identical grid, which is what lets a port in the same gap
+        # measure the network the load sits in. A BOX's sides are NOT added:
+        # they lie on the conductor's own edges, which the metal thirds rule
+        # deliberately keeps OFF the grid, and a line there sits a hair from
+        # a thirds-rule line — MEASURED on a microstrip, a 0.0105 mm cell
+        # and a 0.047 ps time step (200,000 steps, 310 s, still ringing at
+        # -20 dB). The deck instead fits a box's sides onto the grid lines
+        # inside them (lumped._ld_build), the lines the conductor's metal
+        # covers. Only a side of zero extent (a sheet's plane) is added.
+        w("# lumped loads: a line's position, as a port's edges2grid")
+        for sp in load_specs:
+            for i in range(3):
+                if i == sp["axis"] or sp["stop"][i] - sp["start"][i] > 1e-9:
+                    continue
+                w("mesh.AddLine('{0}', {1:.9g})  # load '{2}'".format(
+                    AXES[i], sp["start"][i], _ascii(sp["label"])))
     w("")
     compute_ff = bool(getattr(solver, "ComputeFarField", False))
     # MSL ports need the mesh resolved across the narrow strip width (thirds rule)
@@ -2786,6 +3720,18 @@ def write_deck(analysis, solver, workdir, excite_port=None):
     for _ln in preflight.deck_lines():
         w(_ln)
     w("")
+    if load_specs:
+        # THE GRID IS FINAL: place each load on it, guard its stability with
+        # openEMS's own time step for this grid, add it and its probes, and
+        # set the time step (lumped._ld_build). Every value literal: the deck
+        # never imports EMStudio.
+        _clean = [{k: v for k, v in sp.items()
+                   if not k.startswith("_") and k != "why"}
+                  for sp in load_specs]
+        w("_LD_SPECS = {0!r}".format(_clean))
+        w("_ld_info = _ld_build(CSX, FDTD, mesh, _LD_SPECS, {0!r}, {1:d}, "
+          "sim_path)".format(float(f2), nr_ts))
+        w("")
     if compute_ff:
         wg_exc = next((p for p in ports
                        if p["excite"] and p["type"] == "RectWaveguide"), None)
@@ -2879,7 +3825,14 @@ def write_deck(analysis, solver, workdir, excite_port=None):
     # total arrives only when the buffer happens to drain — measured on the
     # 2026-08-24 native-Windows capture, where the banner and Timestep lines
     # preceded this print in the stream — and the bar sits indeterminate.
-    w("print('EMStudio: starting openEMS run (NrTS={0}, EndCriteria={1:.3g})...', flush=True)".format(nr_ts, end_criteria))
+    if load_specs:
+        # ⚠ The NrTS the load guard SET (scaled by 1/t when it reduced the
+        # time step): the runner's progress bar and its "ran all timesteps"
+        # note both read this line, so it must state the cap openEMS runs to.
+        w("print('EMStudio: starting openEMS run (NrTS=%d, EndCriteria={0:.3g})"
+          "...' % _ld_info['nrts'], flush=True)".format(end_criteria))
+    else:
+        w("print('EMStudio: starting openEMS run (NrTS={0}, EndCriteria={1:.3g})...', flush=True)".format(nr_ts, end_criteria))
     # SolverOpenEMS.NumThreads shipped as a property that NOTHING read until
     # v1.14.0: openEMS always took every core. ``numThreads`` is a documented
     # Run() keyword in both python APIs this project meets — v0.0.35/36 call
@@ -2949,6 +3902,8 @@ def write_deck(analysis, solver, workdir, excite_port=None):
     w("rows = np.column_stack([f, zin.real, zin.imag, s11.real, s11.imag, z0_col])")
     w("np.savetxt(os.path.join(sim_path, 'port_{0}.csv'.format({0})), rows, delimiter=',',".format(excited["nr"]))
     w("           header='freq_hz,re_zin,im_zin,re_s11,im_s11,z0', comments='')")
+    if load_specs:
+        w("_ld_post(sim_path, f, port, _ld_info)  # each load's own V and I")
     for p in ports:
         if p["nr"] == excited["nr"]:
             continue

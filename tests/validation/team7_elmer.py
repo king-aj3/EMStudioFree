@@ -20,7 +20,26 @@ Geometry/mesh reproduce the de-risked probe (coarse tier: coil 20 / plate
 10 / air 30 mm ≈ 123k tets, ~3 min single-thread). Runtime makes this a
 SLOW gate — run it per release or after touching the 3-D chain.
 
-Pass: exit 0 and 'TEAM7 GATE PASSED'. Auto-skips without ElmerSolver/gmsh.
+Pass: exit 0 and 'TEAM7 GATE PASSED'.
+
+WHAT MAY BE A SKIP, AND WHAT MAY NOT
+------------------------------------
+Only an ABSENT backend (ElmerSolver or gmsh, PROBED UP FRONT by
+``missing_backends``) may be reported as "not run", and a skip never prints
+the PASS token: it prints 'TEAM7 GATE SKIPPED' and exits 2. Everything else —
+a solve that fails, a gmsh ``Mesh3DError``, a Cancel or time limit, a renamed
+SaveLine column — is a FAILURE.
+
+⚠ Until 2026-10-20 this file said "Auto-skips without ElmerSolver/gmsh", and
+the auto-skip was a bare ``except Exception`` round the solve: EVERY failure
+was printed as "skip  live tier — 3-D Elmer run unavailable", the six live
+checks never ran, and the gate printed TEAM7 GATE PASSED with exit 0 on the
+four deck checks alone (measured with the solve made to raise, Elmer and gmsh
+installed: build-logs/test-gaps-2026-10-20/). The exception type cannot tell
+the two cases apart — ``SolverError`` is what ``_resolve_elmersolver`` raises
+for a MISSING ElmerSolver and what ``run_model3d`` raises for a failed solve —
+so the question is asked directly, as solenoid3d_elmer.py and
+whitney3d_elmer.py already do.
 """
 import math
 import os
@@ -153,14 +172,37 @@ def gate_emission():
           and "Narrow Interface" not in text)
 
 
+#: The backends the live tier drives. ``run_model3d`` meshes with gmsh, then
+#: converts and solves with the Elmer suite — the absence of either is the
+#: ONLY condition that may be reported as "not run" rather than as a failure.
+_LIVE_BACKENDS = ("elmer", "gmsh")
+
+
+def missing_backends():
+    """Backend keys the live tier needs and this box does not have.
+
+    PROBED UP FRONT, because an exception cannot answer it (see the module
+    docstring): the same ``SolverError`` means "ElmerSolver is not installed"
+    and "ElmerSolver failed"."""
+    from emstudio.setup import solvers as solver_setup
+    return [k for k in _LIVE_BACKENDS
+            if not solver_setup.find_backend(k).found]
+
+
 def gate_live():
+    """The live solve. Returns a skip REASON, or None if it ran."""
     from emstudio.solvers.elmer.runner3d import run_model3d
 
-    try:
-        res = run_model3d(team7_model())
-    except Exception as exc:  # noqa: BLE001
-        print("  skip  live tier — 3-D Elmer run unavailable: {0}".format(exc))
-        return
+    missing = missing_backends()
+    if missing:
+        reason = "backend(s) not installed: {0}".format(", ".join(missing))
+        print("  SKIP  live tier NOT RUN — {0}".format(reason))
+        return reason
+
+    # No try/except: with the backends present, a solve that raises IS the
+    # regression this gate exists to catch. It propagates to the auto-run
+    # guard, which prints the traceback and exits non-zero.
+    res = run_model3d(team7_model())
 
     line = res["saveline"]
     tcol = line.get("Timestep")  # SaveLine's step column (1..16)
@@ -170,7 +212,7 @@ def gate_live():
           "density 3' columns", bool(tcol and xcol and bzcol),
           "columns: {0}".format(sorted(line)) if line else "no data")
     if not (tcol and xcol and bzcol):
-        return
+        return None     # that check FAILED above; nothing below can be read
     t_last = max(tcol)
     check("last transient step is step 16 = t = 40 ms (ωt = 0, the cosine "
           "peak)", abs(t_last - 16.0) < 1e-9, "step {0:.6g}".format(t_last))
@@ -233,15 +275,26 @@ def gate_live():
                        " — CHECK THE MESHER BEFORE THE PHYSICS]".format(
                            got / pin - 1.0, ver, GMSH_PINNED_ON))
         check("self-pinned {0} norm regression".format(solver), ok, detail)
+    return None
 
 
 def main():
     print("EMStudio TEAM-7 (3-D WhitneyAV measured benchmark) validation gate")
     gate_emission()
-    gate_live()
+    skipped = gate_live()
     if FAILURES:
         print("TEAM7 GATE FAILED: {0}".format(FAILURES))
         return 1
+    if skipped:
+        # Exit 2, NOT 0, and not the PASS token. run_battery.py declares no
+        # SOLVER_REQS entry for this gate, so nothing upstream turns a silent
+        # zero into an honest "skip" line — the battery would print "ok" for
+        # a run in which no solver started. Same contract as whitney3d_elmer
+        # and solenoid3d_elmer.
+        print("TEAM7 GATE SKIPPED — live tier did not run ({0}); the deck "
+              "checks are green but NO solve ran and the MEASURED benchmark "
+              "was not compared".format(skipped))
+        return 2
     print("TEAM7 GATE PASSED")
     return 0
 
@@ -257,6 +310,11 @@ if (__name__ == "__main__") or (_UNDER_FREECAD and not _UNDER_PYTEST):
         import traceback
         traceback.print_exc()
         raise SystemExit("validation failed: {0}".format(exc))
+    if rc == 2:
+        # SystemExit(int) is what tests/run_gate.py raises and maps back out,
+        # so the 2 survives both the direct and the freecadcmd route. The
+        # SKIPPED line above carries the reason.
+        raise SystemExit(2)
     if rc != 0:
         raise SystemExit("team7 validation failed")
     sys.exit(0)

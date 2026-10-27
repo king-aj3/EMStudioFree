@@ -1,0 +1,11 @@
+CM dipole fed at centre, TL (with a shunt conductance at its far end) to a second dipole, series 20 ohm load on dipole 2 off-centre
+CE
+GW 1,21,0,0,-0.5,0,0,0.5,0.001
+GW 2,21,1.0,0,-0.5,1.0,0,0.5,0.001
+GE 0
+LD 0,2,15,15,20.,0.,0.
+TL 1,11,2,11,300.,0.8,0.,0.,0.002,0.
+EX 0,1,11,0,1.,0.
+FR 0,5,0,0,130.,10.
+XQ
+EN

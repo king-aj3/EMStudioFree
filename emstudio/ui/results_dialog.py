@@ -78,6 +78,119 @@ def _run_note_lines(value):
     return out
 
 
+#: Results > Loads table columns. Units in the HEADER, because NEC's phasors
+#: are peak and a part's current rating is RMS: a column that said only "A"
+#: would be read either way.
+_LOADS_COLUMNS = ("Load", "Z (Ω)", "Current (A rms)", "Voltage (V pk)",
+                  "Power (W)", "Share of delivered", "Highest share",
+                  "Element stress")
+
+#: Height the results dialog adds ABOVE the Loads tab's floors when it opens
+#: with a Loads tab, so the plot opens at ~300 px rather than at its 180 px
+#: floor. See ``_grow_for_loads`` for why the dialog must grow at all.
+_LOADS_HEADROOM_PX = 120
+
+#: Where the Loads tab's "Delivered power" box is remembered: a USER
+#: preference (AJ's option 2a, 2026-10-20) — never a document property, so
+#: no saved .FCStd changes because someone looked at 100 W.
+_LOADS_PREF_GROUP = "User parameter:BaseApp/Preferences/Mod/EMStudio"
+_LOADS_PREF_KEY = "LoadsDeliveredPowerW"
+
+
+def _loads_power_pref(value=None):
+    """Read (or, given ``value``, write) the remembered delivered power in
+    watts; 1 W when there is none or FreeCAD's parameters are out of reach.
+    A non-positive or non-finite stored value is ignored, not trusted."""
+    try:
+        import FreeCAD
+
+        grp = FreeCAD.ParamGet(_LOADS_PREF_GROUP)
+        if value is not None:
+            grp.SetFloat(_LOADS_PREF_KEY, float(value))
+            return float(value)
+        v = float(grp.GetFloat(_LOADS_PREF_KEY, 1.0))
+        return v if np.isfinite(v) and v > 0.0 else 1.0
+    except Exception:                                        # noqa: BLE001
+        return 1.0 if value is None else float(value)
+
+
+def _highest_share(lp, o):
+    """(share, frequency) of load ``o``'s highest share over every frequency
+    the run-time check passed, or None."""
+    ok = lp["check"]["ok_per_freq"]
+    best = None
+    for k, s in enumerate(o["share"]):
+        if ok[k] and np.isfinite(s) and (best is None or s > best[0]):
+            best = (float(s), float(lp["freq_hz"][k]))
+    return best
+
+
+def _stress_text(o, k, kiv):
+    """The element-stress cell: the voltage across each element of a series
+    (or fixed) load, V peak; the current in each branch of a parallel one,
+    A rms. An ABSENT element (NEC-2: 0 = absent) is "—", never 0 or a
+    division by zero."""
+    from emstudio.post import load_power as lpm
+
+    def val(vals):
+        return "—" if vals is None else lpm.fmt(vals[k] * kiv)
+
+    st = o.get("stress") or {}
+    if "parallel" in st:
+        d = st["parallel"]
+        return "I_R {0}, I_L {1}, I_C {2} A rms".format(
+            val(d.get("i_r")), val(d.get("i_l")), val(d.get("i_c")))
+    d = st.get("series") or {}
+    if o.get("load_type") == "fixed":
+        x = d.get("v_l") if d.get("v_l") is not None else d.get("v_c")
+        return "V_R {0}, V_X {1} V pk".format(val(d.get("v_r")), val(x))
+    return "V_R {0}, V_L {1}, V_C {2} V pk".format(
+        val(d.get("v_r")), val(d.get("v_l")), val(d.get("v_c")))
+
+
+def _budget_text(lp, k, power, kp):
+    """'delivered = loads + wire loss + network loss + remainder' at sweep
+    point k, per ``power`` W (``kp`` is kept for the callers; the scale is
+    worked out in ``budget_parts``). The terms come from
+    :func:`emstudio.post.load_power.budget_parts`, GUI-free so the FAST gate
+    holds them against NEC-2's own figures: the remainder is the SOLVER's
+    own figure where the read-out carries one (NEC-2's RADIATED POWER) — not
+    delivered minus the loads, which on a low-efficiency antenna was mostly
+    rounding noise (review 2026-10-25) — labelled as the solver can know it
+    ("radiated", or "radiated + absorbed by the ground" over a finite
+    ground, where NEC-2 cannot tell them apart). The wire term appears only
+    when some wire has a finite conductivity, and says "below resolution"
+    under the print noise; so does a remainder NEC-2 printed below zero by
+    less than the refusal margin."""
+    from emstudio.post import load_power as lpm
+
+    bp = lpm.budget_parts(lp, k, power)
+    parts = ["loads {0} W ({1})".format(lpm.fmt(bp["loads_w"]),
+                                        lpm.pct(bp["loads_w"] / power))]
+    if bp["wire_w"] is not None:
+        parts.append("wire loss below resolution" if bp["wire_below"] else
+                     "wire loss {0} W ({1})".format(
+                         lpm.fmt(bp["wire_w"]),
+                         lpm.pct(bp["wire_w"] / power)))
+    if bp["network_w"] is not None:
+        parts.append("network (line) loss {0} W ({1})".format(
+            lpm.fmt(bp["network_w"]), lpm.pct(bp["network_w"] / power)))
+    rem = bp["remainder_w"]
+    parts.append("{0} below resolution".format(bp["remainder_label"])
+                 if bp["remainder_below"] else
+                 "{0} {1} W ({2})".format(bp["remainder_label"], lpm.fmt(rem),
+                                          lpm.pct(rem / power)))
+    text = "At {0:.6g} MHz, of {1:g} W delivered: {2}.".format(
+        lp["freq_hz"][k] / 1e6, power, " + ".join(parts))
+    checked = lp["check"].get("checked_per_freq")
+    if checked is not None and not checked[k]:
+        # Every load lossless: the sum check is 0 = 0 on perfect wires and
+        # 0 <= STRUCTURE LOSS on Conductor ones — it compared nothing.
+        text += (" (The run-time check had nothing to compare here: every "
+                 "load is lossless.)")
+    return text
+
+
 #: Open non-modal results dialogs. WA_DeleteOnClose destroys the C++ side on
 #: close, and with a None parent nothing else would keep the PYTHON wrapper
 #: alive while shown — this list does. Entries remove themselves on destroy.
@@ -442,6 +555,13 @@ class SweepResultsDialog(QtWidgets.QDialog):
         currents = getattr(result, "currents", None)
         if currents is not None:
             tabs.addTab(self._currents_tab(currents), "Currents")
+        # Results > Loads (v1.15.0): ONLY when the run carries a per-load
+        # read-out — a NEC-2 run with lumped loads. Every other result's tab
+        # list is exactly what it was (gui_smoke freezes it).
+        self._loads_view = None
+        load_power = getattr(result, "load_power", None)
+        if load_power and load_power.get("loads"):
+            tabs.addTab(self._loads_tab(load_power), "Loads")
         nearfield = getattr(result, "nearfield", None)
         if nearfield is not None:
             tabs.addTab(self._plot_nearfield(nearfield), "Near Field")
@@ -518,6 +638,10 @@ class SweepResultsDialog(QtWidgets.QDialog):
         buttons.addStretch(1)
         buttons.addWidget(close_btn)
         layout.addLayout(buttons)
+        if self._loads_view is not None:
+            # LAST, once the run notes and the buttons are in the layout:
+            # the height the Loads tab needs depends on them too.
+            self._grow_for_loads(parent)
 
     def _add_run_notes(self, layout, result):
         """One label for the run's WARNINGs, one for its NOTEs; none if empty.
@@ -525,8 +649,10 @@ class SweepResultsDialog(QtWidgets.QDialog):
         Warnings take the thin-wire warning's look (⚠, the same amber), because
         they say the numbers above may be WRONG. Notes are plain: they say what
         a number is worth or what was left out, not that it is broken. A result
-        with neither — every NEC2, Elmer and Palace sweep today, and most
-        openEMS runs — gets no label and no blank line, so its dialog is
+        with neither — every NEC2 sweep without a lumped load (a load adds one
+        note saying where it landed) or a wire end drawn onto another wire (a
+        junction note), every Elmer and Palace sweep, and most openEMS runs —
+        gets no label and no blank line, so its dialog is
         exactly what it was. Plain-text format on purpose: a message quoting a
         part label or an openEMS line may contain '<', which rich text would
         swallow as a tag.
@@ -908,6 +1034,9 @@ class SweepResultsDialog(QtWidgets.QDialog):
         # readout). draw_idle coalesces repaints on the Qt loop, so these
         # stay direct — they are what makes the drag feel live.
         self._fire_freq_cursors()
+        # The Loads tab follows ONE WAY, to the nearest SWEEP point (its
+        # table can only show a frequency NEC solved; see _loads_tab).
+        self._loads_follow(self._farfields[idx].freq)
         # EVERYTHING EXPENSIVE is coalesced (~16 fps, trailing edge
         # guaranteed): the pattern-figure builds AND the balloon rewrite. A
         # tracking slider emits a value per pixel; building a polar figure
@@ -1087,6 +1216,522 @@ class SweepResultsDialog(QtWidgets.QDialog):
         ax.set_title("Current distribution @ {0:.3f} MHz".format(cur["freq"] / 1e6))
         ax.grid(True)
         return canvas
+
+    # -- Results > Loads ------------------------------------------------------
+    def _loads_tab(self, lp):
+        """Results > Loads: what each lumped load carries, at every swept
+        frequency (fix load-current-power, v1.15.0).
+
+        * The PLOT is each load's share of the delivered power (and all
+          loads together) against frequency, with the red frequency cursor
+          — grabbable, like the S11 plot's (a red line drawn on a plot reads
+          as something to grab: v1.14.0's lesson).
+        * The TABLE shows ONE sweep point: Z, current (A rms), voltage
+          (V peak), power, share, the highest share over the sweep, and
+          each element's stress. It ALWAYS has its own sweep-point SLIDER:
+          the shared selection is an index into the PATTERN frequencies,
+          and with five patterns over a 201-point sweep (or a narrowed
+          pattern band, or one pattern, or a failed pattern pass) it could
+          reach five points or none (design review, 2026-10-20). A shared
+          selection change moves this slider ONE WAY to the nearest sweep
+          point (``_loads_follow``); this slider never moves the patterns.
+        * The DELIVERED POWER box rescales the table (P with the power, I
+          and V with its square root). Remembered in user preferences, NEVER
+          in the document — a saved file does not change.
+        * A frequency the run-time check refused shows NO numbers and an
+          amber line saying why — never a partially wrong number.
+        """
+        from emstudio.post import load_power as lpm
+
+        freqs = [float(f) for f in lp["freq_hz"]]
+        nf = len(freqs)
+        ok = list(lp["check"]["ok_per_freq"])
+        view = {"lp": lp, "freqs": freqs}
+        self._loads_view = view
+
+        holder = QtWidgets.QWidget(self)
+        box = QtWidgets.QVBoxLayout(holder)
+        box.setContentsMargins(0, 0, 0, 0)
+
+        # -- the delivered-power box and Export CSV...
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Delivered power:"))
+        spin = QtWidgets.QDoubleSpinBox(holder)
+        spin.setObjectName("loadsPower")
+        # 1 mW .. 10 MW: from a QRP coil to a broadcast trap; 3 decimals so
+        # a fraction of a watt can be typed.
+        spin.setRange(1e-3, 1e7)
+        spin.setDecimals(3)
+        spin.setSuffix(" W")
+        spin.setValue(_loads_power_pref())
+        spin.setToolTip(
+            "The power DELIVERED to {0} — the solver's input power, every "
+            "excited port together. Mismatch loss is excluded: with a "
+            "matching network at the feed this is what the antenna gets. "
+            "Powers scale with it, currents and voltages with its square "
+            "root. Remembered for the next run (a preference, not part of "
+            "the document).".format(lpm.delivered_words(lp)))
+        row.addWidget(spin)
+        what = QtWidgets.QLabel(
+            "delivered to {0} (mismatch loss excluded)".format(
+                lpm.delivered_words(lp)), holder)
+        # May wrap rather than set the tab's minimum WIDTH: unwrapped, this
+        # row alone was 862 px wide offscreen and pushed the dialog past its
+        # 820 (measured, 0.21.2); where the dialog is wide enough it stays
+        # one line.
+        what.setWordWrap(True)
+        row.addWidget(what, 1)
+        export = QtWidgets.QPushButton("Export CSV…", holder)
+        export.setObjectName("loadsExport")
+        export.setToolTip("Every load at every frequency, at the delivered "
+                          "power above (RMS and peak both).")
+        row.addWidget(export)
+        box.addLayout(row)
+
+        # -- the plot: share vs frequency, with its own cursor
+        fig, canvas_holder = self._canvas()
+        ax = fig.add_subplot(111)
+        f_mhz = np.asarray(freqs) / 1e6
+        style = "-" if nf > 1 else "o"
+        shares = []
+        for o in lp["loads"]:
+            y = np.asarray([100.0 * s if ok[k] else np.nan
+                            for k, s in enumerate(o["share"])], dtype=float)
+            shares.append(y)
+            ax.plot(f_mhz, y, style, linewidth=2, label="'{0}'".format(
+                o["label"]))
+        total = np.sum(np.vstack(shares), axis=0) if shares else None
+        if len(lp["loads"]) > 1:
+            ax.plot(f_mhz, total, "--" if nf > 1 else "s", linewidth=1.5,
+                    color="#555555", label="all loads")
+        bad = [k for k in range(nf) if not ok[k]]
+        if bad:
+            # Refused frequencies are GAPS in the curves; mark them, or a gap
+            # reads as "nothing happens there".
+            ax.plot(f_mhz[bad], np.zeros(len(bad)), "x", color="#b06000",
+                    markersize=8, label="not shown (run-time check)")
+        ax.set_xlabel("Frequency (MHz)")
+        ax.set_ylabel("Share of delivered power (%)")
+        ax.grid(True)
+        ax.legend(fontsize=8)
+        vline = ax.axvline(f_mhz[0], color="#c8553d", linewidth=1.2,
+                           alpha=0.8)
+        dots = [ax.plot([], [], "o", markersize=6, color="#c8553d",
+                        zorder=5)[0] for _ in shares]
+        canvas = canvas_holder._canvas
+        view.update(ax=ax, vline=vline, dots=dots, shares=shares,
+                    canvas=canvas)
+        # The plot and the table share the tab's height through a SPLITTER
+        # with a floor under each. In one plain column at the dialog's
+        # default 820 x 600 the table, the labels, the caveat and the run
+        # notes under the tabs took the whole height and the plot came out
+        # ZERO pixels tall — measured offscreen on 0.21.2 (gui_smoke's click
+        # landed on a 862 x 0 canvas): a tab with a working slider and no
+        # plot. A user can drag the handle; neither side can be dragged away
+        # (not collapsible). The floors set the dialog's minimum height, so
+        # it opens taller (_grow_for_loads). ⚠ NOT inside a QScrollArea: its
+        # word-wrapped labels give the content a height-for-width, and a
+        # scroll area then sizes the content to its PREFERRED height (the
+        # figure's 500 px) and scrolls at every dialog size — measured, a
+        # 1013 px tab in a 507 px window.
+        top = QtWidgets.QWidget(holder)
+        tbox = QtWidgets.QVBoxLayout(top)
+        tbox.setContentsMargins(0, 0, 0, 0)
+        # 180 px: a readable share-vs-frequency curve with its axis labels
+        # and legend (tight_layout spends ~90 px on the labels alone); the
+        # toolbar sits above it.
+        canvas.setMinimumHeight(180)
+        tbox.addWidget(canvas_holder, 1)
+
+        # -- the sweep-point slider (always present), under the plot it moves
+        srow = QtWidgets.QHBoxLayout()
+        slider = QtWidgets.QSlider(QtCore.Qt.Horizontal, top)
+        slider.setObjectName("loadsSlider")
+        slider.setRange(0, max(nf - 1, 0))
+        slider.setTracking(True)
+        slider.setToolTip("Slide through the swept frequencies — the table "
+                          "below shows the one under the red line.")
+        srow.addWidget(QtWidgets.QLabel("{0:.6g}".format(f_mhz[0])))
+        srow.addWidget(slider, 1)
+        srow.addWidget(QtWidgets.QLabel("{0:.6g} MHz".format(f_mhz[-1])))
+        tbox.addLayout(srow)
+        flabel = QtWidgets.QLabel(top)
+        flabel.setObjectName("loadsFreq")
+        flabel.setWordWrap(True)
+        tbox.addWidget(flabel)
+
+        bottom = QtWidgets.QWidget(holder)
+        bbox = QtWidgets.QVBoxLayout(bottom)
+        bbox.setContentsMargins(0, 0, 0, 0)
+        refused = QtWidgets.QLabel(bottom)
+        refused.setObjectName("loadsRefused")
+        refused.setTextFormat(QtCore.Qt.PlainText)
+        refused.setWordWrap(True)
+        refused.setStyleSheet("color: #b06000;")
+        refused.hide()
+        bbox.addWidget(refused)
+
+        table = QtWidgets.QTableWidget(len(lp["loads"]), len(_LOADS_COLUMNS),
+                                       bottom)
+        table.setObjectName("loadsTable")
+        table.setHorizontalHeaderLabels(list(_LOADS_COLUMNS))
+        table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        table.verticalHeader().setVisible(False)
+        # The header and every row up to THREE without scrolling inside the
+        # table (a 3-load whip is the common case), plus the horizontal
+        # scroll bar the eight columns usually need (measured offscreen:
+        # 25 px header, 31 px rows, a 14 px bar — and with no allowance for
+        # the bar a 2-load table showed ONE row). More rows scroll inside
+        # it, or the splitter handle gives it more.
+        table.setMinimumHeight(
+            table.horizontalHeader().sizeHint().height()
+            + min(len(lp["loads"]), 3)
+            * table.verticalHeader().defaultSectionSize()
+            + table.horizontalScrollBar().sizeHint().height()
+            + 2 * table.frameWidth() + 2)
+        bbox.addWidget(table, 1)
+
+        budget = QtWidgets.QLabel(bottom)
+        budget.setObjectName("loadsBudget")
+        budget.setTextFormat(QtCore.Qt.PlainText)
+        budget.setWordWrap(True)
+        bbox.addWidget(budget)
+
+        # The caveat the numbers need before anyone buys a part, in one
+        # visible sentence (two lines at most, so the table keeps its
+        # height); the rest of it in the tooltip and the manual. NEC-2's
+        # words only for a NEC-2 read-out: the tab reads the shared
+        # contract, and an openEMS read-out (built elsewhere) is neither
+        # segmented nor checked against a STRUCTURE LOSS.
+        # ⚠ The advice is NOT "re-run at 2x SegmentsPerWavelength" (the
+        # first wording): the writer segments each edge at the HIGHEST
+        # frequency with a one-segment floor, so on an electrically short
+        # whip doubling it can change nothing at all — measured on the
+        # gates' 2.4 m whip at 1.8 MHz: 40 and 80 both wrote 1 / 1 / 1
+        # segments (a 90 mm coil between 1155 mm wires) and both showed the
+        # coil at 68 % of the delivered power, against 98.8 % once the
+        # segments either side matched the coil's (13 / 1 / 12) — review
+        # 2026-10-25. What settles NEC-2 is the segments AROUND the load.
+        if lp.get("solver") == "nec2":
+            caveat = QtWidgets.QLabel(
+                "Reproduces NEC-2 to ~1e-4; NEC-2 itself depends on the "
+                "segments around each load — before choosing parts, make "
+                "the segments beside it about as long as its own "
+                "(SegmentsPerWavelength; check case.nec) and see the "
+                "numbers settle (hover for more).", bottom)
+            caveat.setToolTip(
+                "Measured on EMStudio's test whip (2.4 m, a coil at "
+                "mid-height): at 1.8 MHz the default segmentation put the "
+                "90 mm coil between two 1155 mm segments, and the coil came "
+                "out at 68 % of the delivered power with its current 17 % "
+                "low; with 89 / 90 / 96 mm segments, 98.8 %. Doubling "
+                "SegmentsPerWavelength from 40 to 80 changed NOTHING there "
+                "— every edge was already one segment — so check the GW "
+                "segment counts in case.nec really changed. At 7.1 MHz, "
+                "with matched segments, the coil's share still moved 52.1 "
+                "-> 53.9 % from 26 to 509 segments.\n\nA load is NEC-2's "
+                "ideal element at one point: no self-resonance, no "
+                "parasitics, no heating — type a real coil's loss as its "
+                "R.\n\nThe run-time check compares the loads' TOTAL "
+                "0.5|I|^2 Re Z with NEC-2's own STRUCTURE LOSS at every "
+                "frequency, and refuses a frequency where NEC-2's own "
+                "budget loses more than it is given. It is a sum check: it "
+                "cannot see a lossless load (R = 0), or a small one read in "
+                "the wrong place. Where the read-out looks for each load is "
+                "pinned by EMStudio's validation gates, on their test "
+                "models.")
+        elif lp.get("solver") == "openems":
+            # openEMS's own words (v1.15.0 integration, 2026-10-25: this tab
+            # and the openEMS read-out, emstudio/solvers/openems/
+            # load_readout.py, were built in separate trees to one contract).
+            # The placeholder here printed the contract's KEY ("from the
+            # openems run") and sent the reader to run notes "that say how
+            # they were obtained and checked" — the openEMS notes say where
+            # each load landed and what openEMS was handed, not how the
+            # numbers were checked. So the method is said HERE. The
+            # tolerances are read from the module that applies them, so the
+            # words cannot drift from the check; "a few percent" only if it
+            # cannot be imported (it always can where a run produced this).
+            try:
+                from emstudio.solvers.openems import lumped as _olp
+
+                ztol = "{0:g} %".format(100.0 * _olp.READOUT_Z_TOL)
+                pslack = " (beyond {0:g} %, the probes' accuracy)".format(
+                    100.0 * _olp.READOUT_P_SLACK)
+            except Exception:                                # noqa: BLE001
+                ztol, pslack = "a few percent", ""
+            caveat = QtWidgets.QLabel(
+                "From openEMS's voltage and current probes on each load, "
+                "checked at every frequency against the element as written "
+                "— a frequency that fails shows no number. The run notes say "
+                "where each load landed on the grid (hover for more).",
+                bottom)
+            caveat.setToolTip(
+                "Each load carries two probes: the voltage along it and the "
+                "current through its middle. A frequency is refused when "
+                "the measured V/I is more than {0} off the circuit the load "
+                "was written as (in parallel with the capacitance openEMS "
+                "keeps across it), "
+                "when the feed accepted no power, or when the loads take "
+                "more than all of it{1}.\n\nThe power is the ELEMENT's, from "
+                "the measured voltage and the element as written — never "
+                "the probes' V x I, which a phase error of thousandths of a "
+                "degree turns into a large false power on a high-Q "
+                "part.\n\nA load is openEMS's ideal lumped element: no "
+                "self-resonance, no parasitics, no heating — type a real "
+                "coil's loss as its R. A part spread over several grid "
+                "cells is not lumped; the run notes say when.".format(
+                    ztol, pslack))
+        else:
+            caveat = QtWidgets.QLabel(
+                "Per-load values from the {0} run — its run notes say how "
+                "they were obtained and checked.".format(
+                    lp.get("solver") or "solver"), bottom)
+        caveat.setObjectName("loadsCaveat")
+        caveat.setWordWrap(True)
+        caveat.setStyleSheet("color: #666666;")
+        bbox.addWidget(caveat)
+
+        split = QtWidgets.QSplitter(QtCore.Qt.Vertical, holder)
+        split.setObjectName("loadsSplit")
+        split.addWidget(top)
+        split.addWidget(bottom)
+        split.setChildrenCollapsible(False)
+        # The plot gets the larger share of any spare height (3 : 2).
+        split.setStretchFactor(0, 3)
+        split.setStretchFactor(1, 2)
+        box.addWidget(split, 1)
+
+        view.update(spin=spin, slider=slider, flabel=flabel, refused=refused,
+                    table=table, budget=budget, follow="")
+
+        def on_power(value):
+            _loads_power_pref(value)
+            self._loads_show(slider.value())
+
+        spin.valueChanged.connect(on_power)
+        slider.valueChanged.connect(lambda k: self._loads_show(k))
+        export.clicked.connect(self._loads_export)
+        self._wire_loads_mouse(view)
+
+        # Start where the run note does: the sweep point nearest the best
+        # match (the band centre on a flat S11), in pattern_frequency()'s
+        # words — so the note and the tab name the same frequency.
+        try:
+            f0, flat = self.result.pattern_frequency()
+            view["start_how"] = "band centre: S11 flat" if flat else \
+                "best match"
+        except Exception:                                    # noqa: BLE001
+            f0, view["start_how"] = freqs[0], ""
+        k0 = int(np.argmin(np.abs(np.asarray(freqs) - float(f0))))
+        view["start"] = k0
+        slider.setValue(k0)
+        self._loads_show(k0)       # setValue(0) emits nothing on a fresh 0
+        return holder
+
+    def _grow_for_loads(self, parent):
+        """Open TALLER when the run has a Loads tab, within the screen.
+
+        WHY: the tab stacks a plot over a table (floors 180 px and up to
+        three rows), and the run notes under the tabs grow with every load
+        (a placement note each, plus the read-out line). At the default
+        820 x 600 the plot came out 0 px tall (measured offscreen, 0.21.2).
+        Qt does not grow the dialog by itself: its minimum height counts a
+        word-wrapped label as ONE line, while the layout then gives that
+        label its full wrapped height — 221 px of notes for a 3-load run,
+        measured — and takes it out of the tab widget, below the tab's own
+        minimum. So the height is worked out here, the way the layout will
+        hand it out: each word-wrapped item at its height for this width,
+        the tabs at their minimum (the Loads floors), plus
+        :data:`_LOADS_HEADROOM_PX`. Capped by the screen the dialog opens
+        on. Only a run with loads gets here, so every other result opens
+        at 820 x 600 as it always has."""
+        lay = self.layout()
+        try:
+            m = lay.contentsMargins()
+            w = self.width() - m.left() - m.right()
+            # spacing() is -1 when the style supplies it; 6 px is the
+            # Fusion/Breeze default and errs on the tall side elsewhere.
+            gap = lay.spacing() if lay.spacing() >= 0 else 6
+            need = (m.top() + m.bottom() + gap * max(lay.count() - 1, 0)
+                    + _LOADS_HEADROOM_PX)
+            for i in range(lay.count()):
+                item = lay.itemAt(i)
+                need += (item.heightForWidth(w) if item.hasHeightForWidth()
+                         else item.minimumSize().height())
+            geo = _screen_geometry_for(
+                parent if parent is not None else self, self.pos())
+            # 60 px: the window frame and title bar the available geometry
+            # does not include, so the dialog's bottom edge stays on screen.
+            want = min(need, geo.height() - 60)
+        except Exception:                                    # noqa: BLE001
+            return               # nothing to measure: keep 820 x 600
+        if want > self.height():
+            self.resize(self.width(), want)
+
+    def _loads_follow(self, freq_hz):
+        """Move the Loads tab to the sweep point nearest ``freq_hz`` (the
+        shared pattern selection) — one way: the Loads slider never moves
+        the patterns. Says which point it took, since the pattern frequency
+        need not be a sweep point."""
+        view = getattr(self, "_loads_view", None)
+        if not view:
+            return
+        k = int(np.argmin(np.abs(np.asarray(view["freqs"]) - float(freq_hz))))
+        view["follow"] = ("follows the pattern selection: the nearest sweep "
+                          "point to {0:.6g} MHz".format(freq_hz / 1e6))
+        if view["slider"].value() != k:
+            view["slider"].setValue(k)          # -> _loads_show
+        else:
+            self._loads_show(k)
+
+    def _loads_show(self, k):
+        """Fill the Loads tab's cursor, table and budget for sweep point k."""
+        from emstudio.post import load_power as lpm
+
+        view = getattr(self, "_loads_view", None)
+        if not view or not (0 <= k < len(view["freqs"])):
+            return
+        lp, f = view["lp"], view["freqs"][k]
+        ok = bool(lp["check"]["ok_per_freq"][k])
+        power = float(view["spin"].value())
+        kp, kiv = lpm.scale_factors(lp, power)
+        view["k"] = k
+        # cursor
+        x = f / 1e6
+        view["vline"].set_xdata([x, x])
+        for dot, y in zip(view["dots"], view["shares"]):
+            v = float(y[k])
+            dot.set_data(([x], [v]) if np.isfinite(v) else ([], []))
+        view["canvas"].draw_idle()
+        # where we are, and why
+        why = view.get("follow") or (
+            view.get("start_how") if k == view.get("start") else "")
+        view["flabel"].setText("{0:.6g} MHz — sweep point {1} of {2}{3}"
+                               .format(x, k + 1, len(view["freqs"]),
+                                       " ({0})".format(why) if why else ""))
+        view["follow"] = ""
+        reasons = lp["check"].get("reasons") or []
+        if ok:
+            view["refused"].hide()
+        else:
+            view["refused"].setText(
+                "⚠ Not shown at {0:.6g} MHz: {1}. No load number is shown at "
+                "a frequency the run-time check refused.".format(
+                    x, reasons[k] if k < len(reasons) and reasons[k]
+                    else lp["check"]["reason"]))
+            view["refused"].show()
+        table = view["table"]
+        for row, o in enumerate(lp["loads"]):
+            z = o["z_ohm"][k]
+            top = _highest_share(lp, o)
+            cells = ["'{0}' ({1}{2})".format(
+                         o["label"], o["edge"] + ", " if o.get("edge") else "",
+                         o["load_type"]),
+                     "{0} {1} j{2}".format(lpm.fmt(z.real),
+                                           "-" if z.imag < 0 else "+",
+                                           lpm.fmt(abs(z.imag)))
+                     if np.isfinite(z.real) and np.isfinite(z.imag)
+                     else "—"]
+            if ok:
+                cells += [lpm.fmt(o["i_rms_a"][k] * kiv),
+                          lpm.fmt(o["v_pk_v"][k] * kiv),
+                          lpm.fmt(o["p_w"][k] * kp),
+                          lpm.pct(o["share"][k])]
+            else:
+                cells += ["—"] * 4
+            cells.append("{0} at {1:.6g} MHz".format(lpm.pct(top[0]),
+                                                     top[1] / 1e6)
+                         if top else "—")
+            cells.append(_stress_text(o, k, kiv) if ok else "—")
+            for col, text in enumerate(cells):
+                item = QtWidgets.QTableWidgetItem(text)
+                table.setItem(row, col, item)
+        table.resizeColumnsToContents()
+        view["budget"].setText(_budget_text(lp, k, power, kp) if ok else
+                               "Power budget at {0:.6g} MHz: not shown (see "
+                               "above).".format(x))
+
+    def _wire_loads_mouse(self, view):
+        """A click or drag on the Loads plot moves the Loads SLIDER to the
+        nearest sweep point — the same rules as ``_wire_cursor_mouse`` (the
+        toolbar's Pan/Zoom wins; a press alone moves it; a drag ends when the
+        button is no longer held, asked of the Qt event on matplotlib builds
+        without ``buttons``), as closures for the same lifetime reason."""
+        ax, canvas = view["ax"], view["canvas"]
+        drag = {"on": False}
+
+        def busy():
+            tb = getattr(canvas, "toolbar", None)
+            return tb is not None and bool(getattr(tb, "mode", ""))
+
+        def pick(x_mhz):
+            if not np.isfinite(x_mhz):
+                return
+            f = np.asarray(view["freqs"]) / 1e6
+            k = int(np.argmin(np.abs(f - x_mhz)))
+            if k != view["slider"].value():
+                view["slider"].setValue(k)
+
+        def x_of(event):
+            return float(ax.transData.inverted().transform(
+                (event.x, event.y))[0])
+
+        def on_press(event):
+            if (event.button != 1 or event.inaxes is not ax
+                    or event.xdata is None or busy()):
+                return
+            drag["on"] = True
+            pick(float(event.xdata))
+
+        def on_motion(event):
+            if not drag["on"]:
+                return
+            held = getattr(event, "buttons", None)
+            if held is None:
+                gui = getattr(event, "guiEvent", None)
+                if gui is not None:
+                    held = ({1} if gui.buttons() & QtCore.Qt.LeftButton
+                            else set())
+            if held is not None and 1 not in held:
+                drag["on"] = False
+                return
+            pick(x_of(event))
+
+        def on_release(event):
+            if event.button != 1:
+                return
+            if drag["on"]:
+                pick(x_of(event))
+            drag["on"] = False
+
+        canvas.mpl_connect("button_press_event", on_press)
+        canvas.mpl_connect("motion_notify_event", on_motion)
+        canvas.mpl_connect("button_release_event", on_release)
+
+    def _loads_export(self):
+        """Export CSV…: every load at every frequency, at the box's power."""
+        from emstudio.post import load_power as lpm
+
+        view = getattr(self, "_loads_view", None)
+        if not view:
+            return
+        power = float(view["spin"].value())
+        start = os.path.join(self.result.meta.get("workdir")
+                             or os.path.expanduser("~"),
+                             "loads_{0:g}W.csv".format(power))
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Export load read-out", start, "CSV (*.csv)")
+        if not path:
+            return
+        try:
+            lpm.write_csv(view["lp"], path, delivered_w=power)
+        except OSError as exc:
+            QtWidgets.QMessageBox.warning(self, "EMStudio", str(exc))
+            return
+        QtWidgets.QMessageBox.information(
+            self, "EMStudio", "Saved {0}\n(per {1:g} W delivered)".format(
+                path, power))
 
     def _plot_nearfield(self, nf):
         fig, canvas = self._canvas()

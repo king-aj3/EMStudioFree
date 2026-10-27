@@ -205,6 +205,12 @@ class SweepResult:
         self.currents_all = []
         #: Near-field |E| map (openEMS ``NearFieldPlane``), or None.
         self.nearfield = None
+        #: Per-load current / voltage / power read-out of a run with lumped
+        #: loads: a dict in the shape :mod:`emstudio.post.load_power`
+        #: documents, which both the NEC-2 runner and the openEMS probes
+        #: (:mod:`emstudio.solvers.openems.load_readout`) produce — or None:
+        #: every run without a load, and every backend that has none.
+        self.load_power = None
 
     # -- derived quantities ---------------------------------------------------
     def s11_db(self):

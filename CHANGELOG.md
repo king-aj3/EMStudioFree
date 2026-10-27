@@ -15,6 +15,5592 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 > next entry was written straight under the heading). It is the release safety
 > net; put it back rather than letting it go.
 
+## [1.15.0] — 2026-10-26
+
+> **Lumped loads, and what each one carries.** A loading coil, a trap, a
+> resistor or a ferrite choke can now sit at a point on a wire (NEC-2), on any
+> LPDA element through its transmission-line end, or across a gap or to ground
+> in an openEMS model. Results ▸ Loads gives every load's current, voltage,
+> power and share of the delivered power at every swept frequency, with
+> `loads.csv` and one note line, on both solvers. On the shipped 100 kHz mast
+> a 0.9073 mH base coil with 2.85 Ω of loss takes 41.5 % of the delivered
+> power and, at 1 kW, carries 12.1 A rms with 9.7 kV peak across it
+> (tutorial 38).
+>
+> **Models NEC-2 cannot solve are refused before the run, in your names.** A
+> connection nec2c cannot make, a wire drawn twice or two wires overlapping,
+> a wire ending on another or crossing it on the Windows nec2++: none of
+> these runs to a meaningless answer any more, and a model NEC prints NaN for
+> is no longer read as a dead short. A wire drawn onto the middle of another, which NEC-2 silently leaves
+> unconnected, gets a note naming both parts and the fix (tutorial 39).
+>
+> **Feeds and line ends on wires standing on the ground.** A whip standing on
+> the ground is fed at its foot whether it is drawn straight, as a curve, as
+> a solid or as several edges, and a transmission line ending on it connects
+> at its base. The Antenna Isolation Matrix refuses an analysis holding a
+> transmission line instead of solving without it.
+>
+> **Solver Setup and stopping.** Every solver row has a path field with
+> Browse and Clear, and openEMS in `/opt/openEMS` is found (asked for in a
+> GitHub issue). A solver's time limit fires when it prints nothing, and
+> Cancel stops the whole solver process tree, OpenFOAM's and Palace's MPI
+> ranks included.
+>
+> **What can change for an existing document:** each entry below says, against
+> v1.14.0. Every shipped example and template writes v1.14.0's NEC-2 decks
+> byte for byte. The owner's rulings for this release are recorded in the
+> entries they shaped and in `docs/PROJECT_MEMORY.md`.
+>
+> **Proof before the tag (2026-10-26/27, the home Linux box, the Windows build
+> VM and the M1 build host):**
+> * FAST tier, Linux, on the stamped release commit: **59 ok / 0 failed /
+>   0 skipped, 3,009 executed checks** (v1.14.0's was 55/0/0, 2,366). Before
+>   the stamp the only red was `doc_counts`, on two home paths in the site's
+>   validation page; `gen_validation.py` and the release tool's site-zip
+>   rebuild removed them.
+> * `gui_smoke` 51/51 on the stamped tree, FreeCAD 0.21.2 offscreen.
+> * `smoke`: green on python3 and on `freecadcmd` 0.21.2.
+> * Windows (the build VM), a pull of the work commits before the stamp:
+>   `smoke` passed; FAST 53 ok / 3 failed / 3 skipped, 2,889 executed checks.
+>   The three reds: `doc_counts`, on the same site-page home paths the stamp
+>   removed; `solver_versions`, whose reference table names other solver
+>   versions than the VM has installed; and `openfoam_runner_cancel`, a
+>   POSIX-only gate whose skip the battery counts as a failure on Windows.
+>   The last two are as on v1.14.0. `antenna_from_selection` (106 checks) and
+>   `wire_from_solid` (28) passed on FreeCAD 1.1.3 with nec2++ 2.3.4.
+> * macOS FAST, under FreeCAD 1.1.4's Python: 55 ok / 1 failed / 3 skipped,
+>   2,960 executed checks. The failure is `solver_versions`, as on v1.14.0.
+> * Free tree: audit clean, 619 public files, `--check` 0 drift; free FAST
+>   45 ok, 2,280 executed checks; free `smoke` green on python3 and
+>   `freecadcmd` 0.21.2.
+> * **Pre-tag proof: the FULL `--all` battery ran complete on the release
+>   commit itself — 125 ok / 0 failed / 0 skipped in 20,997.5 s (5.8 h),
+>   5,100 executed checks across 125 gates**, launched 2026-10-26 19:28 by
+>   `tools/battery_proof.py`. The toolchain was stamped at launch and was
+>   unchanged at exit (kernel 7.0.0-38, Elmer PPA 202610231434, FreeCAD
+>   0.21.2 `freecadcmd`), the tree was clean at exit, and all 11 Elmer gates
+>   were green. The release was committed first and the battery started on
+>   that commit, so the only delta between the proved tree and the tag is
+>   this proof paragraph and the handoff notes (`docs/NEXT_SESSION.md`,
+>   `docs/PROJECT_MEMORY.md`).
+
+### Added — lumped loads at a point on a wire (NEC-2)
+
+> Asked for on the FreeCAD forum: a ham isolating a J-pole from its mast with a
+> ferrite common-mode choke on the coax wanted to model the choke, and EMStudio
+> could not put an impedance at one point on a wire (it wrote only `LD 5`, the
+> wire-conductivity card).
+
+* **Analysis ▸ Lumped Load** — select ONE wire edge and the load sits on that
+  edge's centre segment (on a fed edge, the feed segment; on a line end, the
+  line end's segment: *Where it lands*): a loading coil, a trap, a resistor, a series
+  capacitor, a choke on a coax shield drawn as a wire. `LoadType` is
+  **Series R-L-C** (NEC-2 `LD 0`), **Parallel R-L-C** (`LD 1`) or **Fixed
+  R + jX** (`LD 4`, the same value at every swept frequency — the results pane
+  says so on a sweep). ⚠ **Type the unit** ("50 Ohm", "2.5 uH", "10 pF"). In a
+  script, FreeCAD reads the Ω symbol, or a bare number, as its INTERNAL unit
+  (`obj.Resistance = "50 Ω"` becomes 5e-5 Ω, silently). In the property editor
+  the Ω symbol is refused, and a bare number takes the unit the field shows:
+  with the default unit system (Standard) or MKS, Ohm in a Resistance under
+  1 kΩ, nH in an empty Inductance and pF in an empty Capacitance; with the
+  other unit systems, FreeCAD's internal unit. A value small enough at
+  mid-band to be such a slip is noted, field by field (see *the unit-slip
+  note* below). ⚠ **0 means "element absent"**, NEC-2's
+  own convention: a series C of 0 is a SHORT (no capacitor), a parallel branch
+  of 0 is open.
+* **Where it lands.** The edge is forced to an odd segment count, so on a
+  straight edge the centre segment sits on the midpoint at ANY segment count —
+  a new sweep or a different `SegmentsPerWavelength` cannot move it. A curved
+  edge is chords: the load rides the chord nearest the midpoint, up to half a
+  chord (≤ λ/20) off it, and that can change with the sweep. On the edge that
+  carries the excited port it goes on the FEED segment, in series with the
+  source (base loading; on a grounded monopole that is the base segment, drawn
+  either way up; on a curve standing on the ground, the base segment of its
+  foot chord) — except where a transmission line also ends on that edge (an
+  LPDA's fed element, or a base-fed monopole's line: a line end on a fed
+  edge connects on the feed segment): see the line-end entries below. On an
+  edge with no excited port where a line ends, the load goes where the line
+  end does: on an edge standing on the ground, its BASE segment (the
+  passive vertical of a phased pair). To place a load
+  part-way along a long wire, draw the wire
+  with a short edge there. The results pane — and the Report view — note each
+  load's edge, position in mm (and its offset from the midpoint on a curved
+  edge), deck wire and segment, and impedance at mid-band.
+* **The analysis it goes into** is the one whose material covers the picked
+  wire, not the document's first; select the analysis with the edge to choose
+  explicitly.
+* **Refused, each with a message saying what to do:** a vertex (NEC-2 loads a
+  segment, not a junction), a whole multi-edge object, two references, two
+  loads on one edge, an edge no material covers, negative R/L/C (an active
+  element nec2c accepts silently), an
+  all-zero load (a parallel one makes nec2c return NO impedance with exit code
+  0), and values set on fields the chosen type does not use. These refusals
+  have their own error type, so **Run Solver's preflight shows them instead of
+  offering to rebuild a solid as a wire** (which it did for any NEC-2 failure
+  in an analysis that also referenced a solid — and that repair re-points
+  every material and port).
+* **Palace and the multi-port NEC-2 decks (the co-site isolation matrix; the
+  Pro array chain's `drive_array`) REFUSE an analysis that holds a load**,
+  naming it — Palace before its pattern and cost dialogs: none of them carries
+  a lumped element yet, and a run that silently left the choke out would look
+  exactly like one that modelled it. openEMS models loads across a gap or to
+  ground (next entry), and refuses a load on a NEC-2 wire edge before its
+  dialogs.
+
+### What can change for an existing document
+
+* **Nothing.** No existing document holds a load, and with none the NEC-2 deck
+  is byte for byte what v1.14.0 wrote (frozen in the new gate; every existing
+  frozen-deck gate unchanged). The only visible change is one more button in
+  the Analysis toolbar (51 commands).
+* ⚠ **Going the other way:** a document saved WITH a load and opened in
+  EMStudio 1.14.0 or older solves WITHOUT it — the older writer does not know
+  the object. FreeCAD prints an import error to the Report view when the file
+  opens; the solve itself says nothing. Mention it when sharing a file.
+
+### Validation
+
+* New SOLVER gate **`lumped_load_nec2`** (FreeCAD + nec2c, ~1 s, 172 nec2c
+  runs, 54 checks as of this entry — the unit-slip, nec2++, line-end and
+  load read-out entries below grow it):
+  * the series identity Zin(loaded) − Zin(bare) = Z_load at every frequency
+    for all three types and both zero-means-absent rules (worst absolute error
+    0.42 Ω, at a 19 kΩ parallel resonance; worst error/tolerance 0.11), on a
+    dipole feed and on a grounded whip's base drawn either way up;
+  * a coil at mid-height of a 2.4 m whip at 7.1 MHz predicted by two-port
+    theory from two BARE decks written by hand in the gate (worst 0.086 Ω,
+    error/tolerance ≤ 0.24 — one segment off moves it ≥ 8.6 Ω), and two loads
+    at once;
+  * the coil an independent hand-written deck needs to resonate the whip
+    (39.0 µH + 5 Ω) resonating EMStudio's model at **+0.36 %** of 7.1 MHz,
+    input resistance within 0.6 %, and the same coil at the base at −26 % (the
+    check proves it can tell them apart);
+  * Joule loss ½|I|²R equal to nec2c's structure loss to 5 figures, at the
+    segment the gate locates itself;
+  * nec2c's own loading table read back (it silently ignores a segment past a
+    wire's end), including "LOADED TWICE - IMPEDANCES ADDED" for a load on a
+    Conductor wire;
+  * placement across three segmentations and on a curved edge, the far-field
+    deck, values to 9 significant figures, the results note's content against
+    the gate's own numbers, the Fixed-on-a-sweep and unit-slip notes, and
+    every refusal matched on its message and type.
+
+  **44 mutations, all caught by named checks (none by a crash), and each of
+  the 54 checks failed by at least one**; record in
+  `build-logs/lumped-load-2026-10-18/`. ⚠ The Hall (QST, 1974) centre-loading
+  formula was the first choice of anchor; its primary text could not be
+  verified from an open source, so the gate uses the independent hand-written
+  deck instead.
+* `gui_smoke` +1 (44): the command refuses no selection and a vertex, an edge
+  pick reaches the deck on the feed segment, an all-zero load is not sent to
+  the solid repair, openEMS refuses a wire load before its dialogs, and the
+  owning analysis is chosen. 3 GUI mutations caught (each fix broken in turn).
+* **One adversarial review round, three reviewers** (engine, gate honesty,
+  docs and other paths): every finding upheld and fixed — the preflight's solid
+  repair, the first-analysis pick, the late openEMS/Palace refusal, the
+  run-note content and Report view, the unit trap, the curved-edge wording, and
+  eight gate gaps (two loads at once, a tip-down whip, the note's numbers, the
+  "added" claim, two latent vacuous shapes, reported residuals, a crash-only
+  catch). It also found that the choke recipe first written here (and given
+  on the forum) started the shield wire at the feed point, which NEC-2 leaves
+  as a silent free end; the manual now gives the right one and the forum
+  answer was corrected publicly.
+* **Measured on both NEC engines** (2026-10-18): nec2c 1.3.1 (on Linux; the
+  engine on macOS too when it is the one found) and nec2++ 2.3.4 (the
+  Windows one-click engine, on the Windows VM) treat `LD 0/1/4` the same
+  way — card format, zero-means-absent, two loads on one segment adding, tag
+  and segment numbering, a segment past a wire's end ignored. nec2++ solves
+  the whole model — antenna and loads alike — as nec2c does at a frequency
+  14.55 ppm higher (it takes the wavelength from c = 299,795,638 m/s where
+  nec2c uses 299.8e6), so every resonance, a trap's included, sits about
+  15 ppm lower there (about 100 Hz at 7 MHz) and nothing moves relative to
+  anything else; the impedance differs noticeably only near a high-Q
+  trap's resonance. The gate runs and passes on both engines (see *the
+  three NEC-2 solver gates run, and pass, on nec2++* below).
+
+### Added — lumped loads on openEMS (a line or a box across a gap, or to ground)
+
+> The NEC-2 lumped load (above) answered the forum's ferrite-choke question on
+> wires. An openEMS model refused any analysis holding a load; it now models
+> one, with the same object and the same command.
+
+* **Analysis ▸ Lumped Load on openEMS.** openEMS has no bare-wire metal, so its
+  load sits where a feed port sits:
+  * a **LINE**: one straight edge along X, Y or Z drawn from one conductor's
+    face to the other's — across a gap cut in a conductor, or from a
+    conductor to a plate (a ground plane, a patch, a PIFA's top plate); its
+    direction is the element's. Select its edge, or the line object;
+  * a **BOX**: an axis-aligned box or flat rectangle over a conductor's WHOLE
+    cross-section, gap cut or not (openEMS's element replaces the metal inside
+    it), with the load's new **Axis** property set to the direction along the
+    conductor. Select the box WHOLE — a face picked in the 3-D view is turned
+    into the whole box by the command (a face of a solid is never the load;
+    one set any other way is refused).
+  A line and a strip-wide box are different models: a line is a point
+  element and the rest of its gap stays an air capacitor beside it. Measured
+  apart in reflection coefficient: 0.006 (gate, ~2.5 mm cells) to 0.012
+  (1 mm cells) for 50 Ω on a 10 mm strip, and on a 2 mm strip two cells wide
+  up to 0.033 for a parallel LC, 0.023 for a series 1 kΩ, 0.011 for 20 nH.
+  The run notes advise a box once a line's gap is two or more cells wide; the
+  line keeps more stability headroom (below). Same `LoadType` and values as
+  NEC-2 (0 = "element absent").
+* **What openEMS gets.** A single element (R, L or C alone) is always written
+  as a **PARALLEL** element — the one openEMS never destabilises (written
+  series, a 1 kΩ resistor or an 80 nH coil in a 1 mm cell went NaN); an
+  inductor alone is given its grid edge's own capacitance (dielectric
+  included) as its C, so openEMS keeps the cell (parallel 100 nH: NaN →
+  stable). Two or more elements are written as typed. An absent element is
+  LEFT OUT of the openEMS call, never passed as 0: openEMS turns a parallel
+  R = 0 into a short (within 0.11 % of a gap filled with metal) while its own
+  warning says "treating as absent (open)". The run notes say which form was
+  written and why.
+* **The stability guard runs IN THE DECK, on the final grid.** openEMS cuts a
+  cell's capacitance under a high-impedance series element (its Z_FACT rule),
+  and below a limit the run goes NaN — exit code 0, no warning, "Energy: ~
+  -nan" from the first progress line. The deck computes openEMS's own time
+  step (a copy of its default formula: equal to openEMS's printed step to all
+  six digits on five grids), each grid edge's capacitance (substrate included,
+  by openEMS's own quarter-cell averaging) and the cut. It then applies the
+  stability law measured on four grid families, with a 1.5× margin: stable
+  while C_cut / C_vacuum ≥ 0.64 (c dt)² (1/da² + 1/db²), where da and db are
+  the smaller cell on either side of the load's edge (for a box, its worst
+  edge). A load that needs it gets a smaller time step: **TimeStepFactor t,
+  with NrTS raised by 1/t** so the simulated time is kept. The note says what
+  it costs (e.g. "t = 0.414 … the run takes about 2.4 × as long"). The deck's
+  "starting openEMS run (NrTS=…)" line states the raised number, and the
+  progress bar and the truncation note read it there; the truncation note
+  now says "MaxTimesteps 60000 raised by 1/t" rather than "from
+  MaxTimesteps". Below t = 0.25 the load is
+  **refused** with geometry advice: a LONGER gap (its length is what counts,
+  not how many cells it spans — one cell also keeps the part lumped), a line
+  instead of a box, or a lower impedance. ⚠ The pre-run "how long?" estimate
+  cannot know t (it needs the final grid): for an openEMS analysis with a
+  load it now says a load can lengthen the run up to 4 ×, and a run the guard
+  slowed is recorded in the estimate's history at its real work. ⚠ A
+  dielectric under the smallest cells makes openEMS's own step larger than
+  the deck's air copy (2.10× measured with εr 4.4 filling them): the runner
+  compares the step openEMS prints with the one the guard assumed BEFORE the
+  first timestep, and if a load would go NaN it stops the run and sets it up
+  once more with openEMS's measured step (measured on a microstrip: t 0.845 →
+  0.797).
+* **The capacitance across a load is reported.** For a line across a cut
+  conductor, the whole gap's ("283 fF across the load in all: 85.2 fF on its
+  own grid edge(s) and 198 fF on the rest of the gap it bridges"): the gap is
+  where the cross-sections of the two conductors the line's ends sit on face
+  each other. For a load from a conductor to a plate it is the line's own
+  grid edge — the capacitance between the plates is the structure's own (on
+  the shipped patch template a first version reported the whole patch's
+  26.3 pF "across" a shunt resistor; found and fixed in review). A parallel C
+  **replaces** the gap's capacitance for a box and **adds** to the rest of
+  the gap for a line. A parallel C smaller than the capacitance of the
+  element's own grid edge(s) (dielectric included) is refused: openEMS would
+  skip it with one warning line and keep the edge's own.
+* **Per-load current and power read-out (`result.load_power`)**, in the shape
+  shared with the NEC-2 load read-out, on the run's result object (the manual
+  gives the Python console line) and in **Results ▸ Loads** (see *the current,
+  voltage and power of every lumped load* below), with its warnings in the
+  run notes. Two
+  probes on every load (built like openEMS's own lumped-port probes) give its
+  voltage, current, power and share of the delivered power, per 1 W delivered,
+  with the stress per element (peak volts across each series element, rms amps
+  in each parallel branch). The **power is the element's**, from the measured
+  voltage and the element as written (0.5 |V|²/R parallel, 0.5 |V/Z|² R
+  series) — a lossless part reads exactly 0. (A first version took it from the
+  probes' Re(V I*), and a lossless 100 nH coil "took" 11 % of the power at 600
+  MHz with its check passing — a high-Q part's reactive volt-amperes turn a
+  few thousandths of a degree of probe phase into real power; found and fixed
+  in review.) Never an unchecked number: at each frequency the element's
+  measured V/I must match the element as written (within 5 %), the feed must
+  have taken power, and the loads together no more than all of it — a
+  frequency that fails carries NaN, and the run's warnings say so. Measured:
+  the share equals exact network theory within 0.005 (worst 0.0031) on every
+  line and box load of the network-theory anchor, at −80 dB; at the default
+  −40 dB within 0.012-0.017 for a parallel RLC (those runs stopped between
+  −42.6 and −57.7 dB — openEMS tests the criterion every ~4 s of wall clock),
+  with NaN at the band's bottom edge (300-380 MHz), where a truncated signal
+  shows first — a deeper `EndCriteriaDB` (−60 or −80 dB) clears it, as it does
+  at a sharp resonance of a high-Q load. ⚠ A high-impedance part spread over
+  SEVERAL grid cells along its gap is not lumped any more (its interior grid
+  nodes couple to whatever is near — measured, a 3 kΩ + 30 nH box over three
+  cells on a microstrip read 9-27 % off as typed across the build's runs): the
+  read-out shows NaN there, and the run notes say a gap one cell long keeps
+  the part lumped. With more than one port, the budget's remainder names the
+  other ports' terminations, not just radiation.
+* **Every openEMS run now stops at its first NaN energy** — loaded or not.
+  Until now the runner read "-nan (- 0.00dB)" as a 0 dB decay, let the run
+  burn every remaining timestep (390 s for one 200,000-step probe) and then
+  blamed a port "never in the simulation". The error now says the simulation
+  went unstable, names any load in the model, and (for a model without one)
+  where else to look.
+* **openEMS warnings about a load stop the run** before its first timestep
+  ("capacity is too small for its size! skipping", a snapping failure, a zero
+  value, an unused load primitive), naming the load: the element in the run
+  would not be the one typed.
+* **Refused, each with what to do:** Fixed R + jX (with the Series R-L-C that
+  equals it at band centre: L = X/(2π f0) or C = −1/(2π f0 X)); an all-zero
+  or negative load; Reactance set on an R-L-C load; a line not along X, Y or
+  Z; a curved edge; a vertex; a FACE of a solid; a box with no Axis; a line
+  whose Axis says otherwise; a load on a NEC-2 **wire** edge (with the advice
+  to split an analysis that holds both a NEC-2 and an openEMS solver); a load
+  on an edge of the conductor itself; a line drawn ON or reaching INTO metal
+  — drawn metal and the strips the MSL ports make (measured: the metal beside
+  it shorts it, |ΔΓ| 0.0017 from a shorted gap, and openEMS says nothing); a
+  line across a conductor cut only PART-way, with metal left within half a
+  grid cell beside it; a load inside an MSL port's box (the port makes its
+  own strip there); a box that touches no conductor, or does not cover the
+  whole cross-section of the conductor it sits on (metal crossing the same
+  plane elsewhere — a twin line's other wire — is not a reason); two loads
+  drawn over each other; a load on a port; a parallel C below its own grid
+  edge(s)' capacitance; a series load beyond t = 0.25; and **any load on
+  openEMS older than v0.37.0-rc1** (the deck reads `openEMS.__version__`;
+  older builds have no series element and ignore an inductor without a word,
+  and source builds before May 2026 carry element bugs fixed then; a Python
+  package that reports no version, '0.0.0', is refused too, naming its
+  missing metadata). A load end touching no metal is a WARNING, as for a
+  port.
+* **openEMS refuses a TransmissionLine object.** It used to walk past one in
+  silence (nothing in the openEMS writer reads that type), so an LPDA lost its
+  whole feeder and reported the elements as fed — reproduced on the tree
+  before this change.
+* **The Lumped Load command** puts a gap line — which no material covers —
+  into the analysis whose conductors its ends touch (the strips MSL ports
+  make count); until now it fell back to the document's FIRST analysis, so
+  in a document with a NEC-2 and an openEMS analysis the load could land in
+  the NEC-2 one (refused there) while the openEMS one ran without it, saying
+  nothing. A box goes to the analysis whose conductor it covers (probed
+  whole: probed at its corners, a box over an uncut strip was refused as
+  touching no analysis — found and fixed while this was being built). A line
+  or box touching no analysis's conductors in a several-analysis document is
+  refused with the advice to select the analysis (and to split a two-solver
+  one). Run Solver's openEMS preflight now refuses only what openEMS cannot
+  model, before its dialogs.
+* A box load's sides are fitted onto the grid lines INSIDE it — the lines the
+  conductor's own metal covers — instead of adding lines at the conductor's
+  edges: on a microstrip those sat a hair from the thirds-rule lines and
+  measured a 0.0105 mm cell, a 0.047 ps time step and 200,000 steps still
+  ringing at −20 dB.
+* What the deck prints about a load is ASCII (a label such as "Choke 2kΩ"
+  would otherwise crash it on a Windows console's code page); the results
+  pane keeps the full label.
+* Palace still refuses a load; the message now says why (Palace's own lumped
+  element would be a parallel R-L-C on a mesh face, which EMStudio does not
+  build yet).
+
+### What can change for an existing document (openEMS loads)
+
+* No released document holds a load (the LumpedLoad object is new in this
+  release), and without a load the openEMS deck is byte for byte what
+  v1.14.0 wrote — measured on seven decks (two dipoles and the shipped patch,
+  notch filter, horn, IFA and PIFA templates), hashed with the pre-change
+  tree and after; two of them are frozen in the new gate. **Two changes do
+  reach released documents:**
+  * **Any openEMS run whose field energy goes NaN (or infinite) now stops at
+    its first progress line** with a NaN message, where it used to run to
+    MaxTimesteps and fail as "port never in the simulation". Eight existing
+    openEMS gates were re-run on the changed runner and pass — none trips
+    it: `preflight_live_openems` (the runner's fault paths, fed fake decks),
+    the shipped patch, notch-filter, IFA and PIFA templates' gates
+    (`patch_openems`, `msl_notch_openems`, `ifa_openems`, `pifa_openems`),
+    `patch_auto_openems`, `two_port_openems` and `waveguide_port_openems`
+    (FreeCAD 0.21.2, 2026-10-25). The horn template's gate (about 20 minutes)
+    was not re-run.
+  * **An openEMS analysis holding a TransmissionLine object is now refused**;
+    it used to solve without the line.
+* The Lumped Load command now also accepts a whole line or box object (a face
+  picked on a box becomes the box), and a gap line or box in a
+  several-analysis document goes to (or asks for) the right analysis.
+
+### Validation (openEMS loads)
+
+* New SOLVER gate **`lumped_load_openems`** (FreeCAD + openEMS v0.37.0-rc1 +
+  nec2c; 226 checks executed, 37 openEMS runs, about 15 minutes of
+  openEMS on 8 threads (869-895 s); passed under FreeCAD 0.21.2 and 1.1.4;
+  it prints its check count, and any test knob left set makes it PARTIAL —
+  a non-zero exit — never PASSED), every run through the product's
+  document → writer → deck → runner path; anchors at −80 dB (dipole) and
+  −50 dB (microstrip) unless said:
+  * **network theory, exact**: a lumped PORT in the load gap gives the two-port
+    Z matrix, and ten loads (R, L and C alone; a lone 1 kΩ, where the gap's
+    own capacitance decides the answer; series RLC; parallel LC and RLC;
+    parallel 100 nH; and two guarded series loads, 1 kΩ + 20 nH at
+    t = 0.414 and 300 Ω + 100 nH at t = 0.42) match Zin = Z11 − Z12 Z21 /
+    (Z22 + ZL) within |ΔΓ| ≤ 0.0013 over 0.4-1.4 GHz (tolerance 0.005), ZL the typed
+    circuit with the capacitance the GATE computes from openEMS's own grid.
+    Each element of each load carries its own self-check — a 10 % slip must
+    fail the anchor — except three this grid cannot resolve, which the gate
+    says rather than claims: the 10 Ω of the series RLC (line and box) and
+    the 20 nH of the 1 kΩ + 20 nH (0.0013); the guarded series path's
+    inductor is anchored by the 300 Ω + 100 nH load instead (a 10 % L slip
+    moves it 0.0168; the 20 nH alone: 0.18). ⚠ The Z matrix is taken from
+    the ports' voltages and currents with each port's own cell capacitance on
+    the termination side: the textbook S → Z conversion folds it into the
+    network and was 0.016 off for a 20 nH coil on this grid;
+  * **the read-out against the same theory**: the share of the delivered power
+    each load takes equals |Z21|² Re(ZL) / (|Z22 + ZL|² Re(Zin)) within 0.005
+    on all ten line loads and three box loads (worst 0.0031; 0 for every
+    lossless load); at the product's default −40 dB (runs that stopped at
+    −42.6 to −57.7 dB, each check saying where), the network-theory match
+    within 0.0043 (tolerance 0.01) and the read-out within 0.017 (tolerance
+    0.03);
+  * **the same against a box port** for three box loads, and a box over an
+    UNCUT strip equal to the box across a gap (Zin within 0.53 %);
+  * **two openEMS code paths**: 50 Ω through the series extension and through
+    the base operator agree within 1.2e-5 (tolerance 2e-3);
+  * **nec2c**: the share of the delivered power the load takes at 900 MHz,
+    from the element's own probes, against nec2c with the same gap
+    capacitance on its LD card — 0.2895 against 0.2922 (50 Ω), 0.6272
+    against 0.6228 (parallel RLC), tolerance 0.01 (was 0.02, which a 10 % R
+    slip on the card met; the gate now proves that slip fails it). Left off
+    the card, the rest of the gap (0.198 pF beside the RLC's own edge) put
+    nec2c 0.030 from openEMS (0.5972 against 0.6272; the gate prints this
+    comparison every run, 0.0055 for the 50 Ω);
+  * **a microstrip cut by the load** (antenna-independent): a THRU run
+    calibrates the line (Zc 46.2 Ω; Hammerstad & Jensen 47.7) and S21 =
+    2Zc / (ZL + 2Zc) × S21_thru with ZL including the gap capacitance ON the
+    substrate — within 0.023 for 50 Ω, 3 nH and 1 pF (tolerance 0.03;
+    each case proves it can fail: the element removed misses by 0.66-0.94),
+    a 10 % slip in the coil moves it 0.068; seen from port 1 the same
+    fixture reflects 1 − T at the load plane (Γ = ZL / (ZL + 2Zc)), within
+    0.0083 (tolerance 0.02) — the same relation read at the other port,
+    not a second anchor. The 3 kΩ + 30 nH part is not checked in S21 (its
+    |S21| is itself under 0.03, so an open gap passed the closed form); it
+    stays for the dielectric re-run and for its read-out, which flags it;
+  * **a load to ground through the substrate** — a line from the strip down
+    to the ground plane (the shunt form), and the first load inside a
+    dielectric volume:
+    on a THRU over a drawn ground, S21 = 2 / (2 + Zc ΔY) × S21_thru and the
+    port-1 reflection Γ = −Zc ΔY / (2 + Zc ΔY): 50 Ω within 0.0197 / 0.0123 (bounds
+    0.025 / 0.02, between the residual and a 10 % R slip either way), 3 nH
+    within 0.0357 / 0.0244 (bounds 0.05 / 0.04 — the element's own path through the
+    substrate adds about 0.1-0.16 nH, so a 10 % slip DOWN fails and one UP is
+    not resolved; said in the check); the lone coil's passed C equals its
+    grid edges' natural capacitance inside the substrate (εr × vacuum);
+  * **placement** (no FDTD run): a load from a conductor to ground on the
+    shipped PIFA and patch templates and on solid plates is written with its
+    own grid edge as its gap (the PIFA's was refused, the patch's reported
+    the whole patch's 26.3 pF, before the review round); a capacitor across
+    the gap of a loop drawn as ONE object is written with the bar's
+    cross-section as its gap (was refused); a microstrip made by its MSL
+    ports: a load between the port strips gets no false "touches no metal"
+    warning, one on a strip is refused; a face of a solid box, a rectangle
+    beside the strip and a part-way cut are refused; a whole line object is
+    named "<Label>:Edge1";
+  * **stability**: with the guard switched off by a test hook, a load at ratio
+    0.06 is stopped by the runner at the first progress line (timestep ~2000
+    of 60,000, under 5 s) naming the load; with it on, the same load runs
+    finite at t = 0.414, NrTS 144,928 = ⌈60,000/t⌉ is the cap openEMS runs to,
+    openEMS's printed step is t × the deck's copy, and the note's numbers
+    (t, both steps, 60,000 → 144,928, 2.4 ×) are the run's. On a grid where
+    the LOAD cell sets openEMS's step (a 2 × 2 mm bar with a 0.2 mm load gap —
+    EMStudio's own meshes otherwise put 0.33-0.67 mm thirds-rule slivers
+    beside every conductor end, and those set it), the law is tested from
+    both sides: NaN at half of it, finite at 1.6×, and finite with the guard
+    on at half of it (t = 0.577). The dielectric re-run is exercised on the
+    microstrip;
+  * the read-out's contract, arithmetic, and NaN-not-a-number behaviour on a
+    real run; every refusal on its message and type; the version refusal
+    (version patched to 0.0.36 by a test hook); the decks without a load
+    byte-identical to v1.14.0's; every comparison treats a NaN as a failure
+    (an all-NaN S11 used to read as a perfect network-theory match, a
+    pass).
+* New FAST gate **`openems_lumped_guard`** (59 checks, under a second, no
+  solver): the deck block on its own — its time step against openEMS's printed
+  one on three frozen grids and a linspace grid, snapping and each edge's
+  capacitance against brute force and the closed forms, the guard's
+  arithmetic and every call it makes to (fake) openEMS objects (on a ragged
+  grid: the smaller cell beside each edge, the worst edge of a box, against
+  brute force; on a substrate: the parallel-C floor and a lone coil's C count
+  the dielectric), a line's whole-gap capacitance against brute force, the
+  time-step note's numbers, an ASCII-only console, the version table, the
+  runner's patterns on openEMS's own lines, the written-form rules, and the
+  read-out on synthetic probe data (its contract shape, per-1 W scaling, the
+  element's power — a lossless trap whose probes read ±3 % conductance shows
+  exactly 0 — stress, and NaN for a 10 % V/I miss, a feed that took no power
+  and loads taking more than all of it).
+* `lumped_load_nec2`: its openEMS check now pins the refusal of a load on a
+  NEC-2 WIRE edge (still 54 checks). `gui_smoke`: the Lumped Load check also
+  proves a gap line goes to the analysis its ends touch, a box over an uncut
+  conductor to the analysis whose conductor it covers, a face picked on a box
+  makes the load on the whole box, a load between two MSL ports' strips goes
+  to their analysis, a valid gap load passes the openEMS preflight to its
+  dialogs, a line touching nothing in a several-analysis document is refused
+  with the split advice, and the estimate names the load guard's cost and
+  records a guarded run at its real work. `capability_counts` re-derives the
+  two new gates' quoted check counts.
+* **78 mutations, all caught by named checks** (every source restored and
+  hash-checked): the build's 45 (27 by the FAST gate, 37 by the SOLVER gate,
+  3 by gui_smoke — most by more than one) and the review round's 33 (23 by
+  the SOLVER gate, 10 by the FAST gate, 4 by gui_smoke, 1 by the gate's own
+  PARTIAL rule — some by more than one), one per check it added or tightened (the read-out's power
+  from Re(V I*) again, the bypass test reaching the whole model, a plate's
+  face taken as a gap, the MSL strips dropped, a face of a solid accepted, a
+  box in air accepted, the
+  guard's larger-cell and best-edge choices, the vacuum C on a substrate, the
+  whole-gap capacitance doubled, the note's numbers, a series inductance
+  10 % high that only the new 300 Ω + 100 nH case sees, a parallel R 10 %
+  high that the shunt-to-ground fixture sees, the deck stopping 20 dB early
+  (the default-setting checks), and the gate's own instruments: NaN
+  ignored, PARTIAL printed as PASSED, the nec2c comparison's tolerance back
+  at 0.02, the shunt prediction uncalibrated, the 3 kΩ + 30 nH microstrip
+  case's S21 counted, the per-element slip ignoring R). Tables in
+  `build-logs/openems-lumped-element-2026-10-20/build/mutations.md` and
+  `build-logs/openems-lumped-element-2026-10-20/build/review_fixup/mutations_r3.md`.
+* ⚠ **Measured on Linux only**, openEMS v0.37.0-rc1, nec2c 1.3.1. Not
+  measured: Windows (including what the one-click install's openEMS Python
+  package reports as its version — a package with no version metadata is
+  refused) and macOS (the Mac's openEMS version is unknown — the version
+  refusal is what protects it), a large or HF model, a load INSIDE a
+  dielectric other than across a substrate from ground to a strip, and
+  Palace (not built).
+
+### Fixed — the unit-slip note judges each value of a lumped load, not the whole load (NEC-2)
+
+> Found while drafting the base-loading tutorial. The note that catches a
+> value FreeCAD has read in the wrong unit looked only at the load's WHOLE
+> impedance at mid-band (under 1 mΩ). On the shipped 100 kHz mast, a coil
+> loss of 2.85 Ω assigned in a script as `obj.Resistance = "2.85 Ω"` (or a
+> plain 2.85) is 2.85e-06 Ω to FreeCAD; beside the real 0.9073 mH coil the
+> load was 2.85e-06 + j570.1 Ω and nothing was said — the model silently lost
+> its loss. Measured on FreeCAD 0.21.2 and 1.1.4 over eight slipped cases (R,
+> L, C and X; series, parallel and fixed), the old rule noted two. It also
+> told a correctly typed series L-C, resonant exactly at mid-band (0 + j0 Ω),
+> to "check its units". The old rule never shipped in a release: lumped loads
+> are new in this one.
+
+* **Each value of a load is judged on its own impedance at mid-band** —
+  |R|, |X|, ωL, 1/(ωC) — and every value that looks like a slip gets its own
+  note, naming the load and the field (a script that assigns bare numbers
+  slips them all, and gets one note per field). A number FreeCAD takes in its
+  internal unit instead of the SI unit is off by exactly a million (the
+  internal unit is 1e-6 Ω, 1e-6 H and 1e+6 F, so a slipped C goes up a
+  millionfold and its reactance down by the same), so each threshold is an
+  impedance, and a threshold T catches the slip of anything meant to be
+  under T × 1,000,000. There are three:
+  * **1 mΩ** for an R, a C or an X of either sign in series — every field
+    of a Series R-L-C or Fixed R + jX load except an L, and a Parallel
+    load's only branch. It catches anything meant under 1 kΩ. Deliberate
+    values do go that low: a VLF mast's radiation and loss resistances are
+    milliohms to ohms, and a DC block at HF is about 10 mΩ (1 µF at 14 MHz);
+  * **0.1 Ω** for an inductance in series. A loading coil is where the slip
+    is likeliest, and its reactance is often above 1 kΩ: a 15.75 mH VLF
+    loading coil is 2.4 kΩ at 24 kHz, and slipped to 15.75 nH it is 2.4 mΩ,
+    which 1 mΩ let through — on the 100 kHz mast run at 24 kHz, nec2c gave
+    12.1 − j2816 Ω instead of 12.1 − j440 Ω, with no note (found in the
+    first review round). 0.1 Ω catches any coil meant under 100 kΩ (1.6 H at
+    10 kHz). A deliberate series L under 0.1 Ω is under about 1.1 nH at
+    14 MHz. A Fixed load's X is NOT judged at 0.1 Ω, whatever its sign: it
+    is an ohm field, where a bare number in the property editor is ohms, and
+    a measured near-resistive termination such as 50.2 + j0.05 Ω is an
+    ordinary Fixed load (found in the second review round — see below);
+  * **1 Ω** for a branch of a Parallel R-L-C that sits beside another
+    branch. A parallel branch matters by being large: a ferrite choke's or a
+    trap's loss resistance is kilohms, and a choke's R given as 5000 with no
+    unit is 0.005 Ω, which shunts the whole choke and which 1 mΩ would pass.
+    It catches anything meant under 1 MΩ.
+* **The note says what to do.** It gives the value, its own reactance at
+  mid-band for an L or C, why it matters ("adds next to nothing in series";
+  for a series capacitor, "a short, the same as none (C = 0)"; for a
+  Parallel load's lone capacitor, "a short, so the load adds nothing"; for a
+  parallel branch, "shunts the rest of the load"), the number FreeCAD was
+  most likely given (to nine figures, as the LD card is written), how it got
+  there, and the unit to type. For the mast's coil loss: *"its Resistance is
+  only 2.85e-06 ohm … That is 2.85 of FreeCAD's internal unit (1e-06 ohm),
+  what it makes of a script's obj.Resistance = 2.85 or = '2.85 Ω' (FreeCAD
+  does not read the Omega symbol), or of 2.85 typed into the property editor
+  while the field shows the internal unit, mm^2*kg/(s^3*A^2). Type the unit:
+  '2.85 Ohm'."* The editor route quotes the unit string FreeCAD shows that
+  field in under every unit system but Standard and MKS. A capacitance note
+  also names `'47 μF'` written with the Greek letter mu, which FreeCAD drops
+  before F in a script (47 internal units, 4.7e+07 F; the micro sign µ and
+  'uF' are read). A kilohm value is offered both ways ("'5000 Ohm' (or
+  '5 kOhm')"). It is still a note, never a refusal, and still contains "check
+  its units".
+* **The Resistance tooltip is corrected.** It said "a bare number is NOT
+  ohms", which is false in the property editor's commonest case: under the
+  default unit system a Resistance under 1 kΩ shows Ohm, empty or filled,
+  and a bare number typed there is ohms. It now says the editor refuses the
+  Ω symbol, a bare number takes the unit the field shows, and in a script it
+  is not ohms. FreeCAD saves a property's tooltip in the document, so only
+  NEW loads show the new text.
+* **Measured while building it: the property editor is not a script.** In
+  FreeCAD's property editor a bare number takes the unit the field is
+  *showing*, and that depends on FreeCAD's unit system (Preferences ▸
+  General ▸ Units):
+  * With the default, **Standard** (measured in the real Property view on
+    FreeCAD 0.21.2 on Linux and 1.1.3 on Windows, which behave alike), a
+    Resistance under 1 kΩ shows Ohm, so a bare 2.85 is 2.85 Ω, which is
+    right. An empty Inductance shows **nH**, so 0.9073 meant as millihenries
+    becomes 0.9073 nH — the same millionfold slip, which the note catches.
+    But 39 meant as microhenries becomes 39 nH, a thousandfold slip, which
+    it does not (1.7 Ω at 7.1 MHz). An empty Capacitance shows **pF**, so a
+    value meant in µF or nF lands too SMALL and its impedance too large; no
+    small-value note can see that. MKS shows the same for an empty field.
+  * With any other unit system (US customary, Imperial, Building, CNC,
+    FEM…: 7 of 9 on 0.21.2, 8 of 10 on 1.1.4) the fields show FreeCAD's
+    internal unit (read through FreeCAD's unit API on 0.21.2 and 1.1.4), and
+    a bare number typed there is what a script makes of it (measured in the
+    real Property view on 0.21.2 under US customary: 2.85 in a Resistance
+    became 2.85e-06 Ω, 100 in a Capacitance 1e+08 F, 0.05 in a Reactance
+    5e-08 Ω). For R, X and C that is the millionfold slip, and the note
+    catches it. For L it is not: the internal unit is a microhenry (0.9073
+    became 0.9073 µH), so a coil typed bare in µH is right, and one typed
+    bare in mH is a thousandfold slip, noted only if it lands under 0.1 Ω.
+  * "2.85 Ω" is **refused** and the field keeps its old value; so is
+    "47 μF" with the Greek mu.
+  The 1e-6 Ω reading of the symbol happens in scripts and the Python
+  console. The manual, HELP and the lumped-load entry above now say so;
+  until now they said the symbol was read as 1e-6 Ω everywhere.
+* **Not caught, by design** (the placement note's impedance, printed on every
+  run, shows each of them):
+  * a millionfold slip of a value meant above the threshold's reach — an R,
+    C or X of either sign meant above 1 kΩ in series (a 10 pF series
+    capacitor assigned as `10e-12` is 10 µF: 2.2 mΩ at 7.1 MHz; a coil
+    modelled as a Fixed X of +2400 Ω assigned as 2400 is 2.4 mΩ), an L meant
+    above 100 kΩ, a parallel branch meant above 1 MΩ;
+  * a capacitance typed in the property editor in nF or µF while the field
+    shows pF (too large an impedance, not too small);
+  * a thousandfold slip, unless it lands under a threshold: it is caught for
+    a series L meant under 100 Ω and a parallel branch meant under 1 kΩ (a
+    choke's 0.9073 mH typed as 0.9073 while the field shows µH, 0.57 Ω), and
+    not otherwise — 0.9073 mH read as 0.9073 µH in series is 0.57 Ω at
+    100 kHz. That is what a bare 0.9073 becomes in a script, in a field
+    showing µH, and in ANY Inductance under a unit system other than
+    Standard or MKS, where the field shows mm^2*kg/(s^2*A^2) (nec2c, the
+    100 kHz mast: 6.87 − j569.5 Ω instead of 6.87 + j0.02 Ω, no note);
+  * a refused Ω or Greek-μ entry (the field keeps its old value, often 0, an
+    absent element).
+* **False alarms.** A sound load can be told to check its units in four
+  cases, where the note is wrong about the units and right about what the
+  element does:
+  * a deliberate series R, C or X under 1 mΩ beside a sound element — new
+    with this rule, since the whole-load rule was silent while the load as a
+    whole was large: a 10 µF DC block beside a resistor above about 16 MHz
+    (0.53 mΩ at 30 MHz), a 1 µF one above about 160 MHz;
+  * a series L under 0.1 Ω (under about 1.1 nH at 14 MHz);
+  * a trap resonant far below the band (its C branch a fraction of an ohm);
+  * a big capacitor with a resistor across it — a DC block with its static
+    bleeder, 100 kΩ across 47 nF at 7.1 MHz, whose C branch is 0.48 Ω.
+
+### What can change for an existing document (the per-field unit-slip note)
+
+* **No deck changes by a byte** — it is a note. Every LD card in the eleven
+  measured before/after cases is identical, and the gate's frozen decks are
+  unchanged.
+* The results pane and Report view can show different notes for a load: one
+  note per slipped field, where there was one whole-load note ("Load 'X' is
+  only N ohm at mid-band, which changes nothing — …", which no longer
+  appears). Every load that got the old note still gets one, now naming the
+  field, except a series L-C resonant at mid-band, which no longer gets one
+  (of 380,818 random loads of all three types, every one the old rule noted
+  the final rule notes too; the resonant L-C is a gate case of its own). New
+  notes: a slipped value beside a sound one; a series R, C or X under 1 mΩ
+  beside another element (including the DC-block false alarm above); a
+  series L under 0.1 Ω; and a Parallel R-L-C with a branch under 1 Ω beside
+  another. A script that looked for "check its units" still finds it.
+* With one note per slipped field a run can carry more notes than before, and
+  the results pane shows the first four: the rest sit behind its "… and N
+  more" line (all of them are in its tooltip and in the Report view).
+* The Resistance tooltip's new text appears on loads created from now on;
+  existing loads keep the text they were saved with.
+
+### Validation (the per-field unit-slip note)
+
+* Gate **`lumped_load_nec2`** grows a part 9b: 11 check sites, 20 executed.
+  It then had 40 checks, 74 executed (the entries below grow it further),
+  the same count on FreeCAD 0.21.2 and 1.1.4, with 172 nec2c runs plus four product runs (one of them new in 9b).
+  Part 9b works on a copy of the shipped 100 kHz mast, with values ASSIGNED
+  the way a script assigns them, and checks:
+  * FreeCAD's reading of "2.85 Ω", read back off the card: 2.85e-06;
+  * that coil loss beside the real coil gets ONE note, naming the load and
+    Resistance, with the 2.85 that was given, the property editor's
+    internal-unit route and '2.85 Ohm';
+  * the product run carries that note into `meta["notes"]`, straight after
+    the placement note;
+  * with two loads, the slipped one second, the one note names the slipped
+    load;
+  * typed right, there is no unit note: an R-L coil, a series L-C resonant AT
+    mid-band, a parallel choke, a Fixed load and a measured 50.2 + j0.05 Ω
+    termination;
+  * a slipped C, a C given as '47 μF' with the Greek mu, L, X, Fixed R,
+    parallel-branch R, L and C, and a lone parallel C each get one note
+    naming the field, with the element's own reactance and the mid-band
+    frequency computed in the gate, and without the wording that belongs to
+    another case;
+  * a load with TWO slipped fields (a series R and L; a Fixed R and X) gets
+    two notes, in field order, quoting a 9-figure value (2.85432109) whole;
+  * all three thresholds at 0.9× and 1.1× for every formula and role — |R|
+    in series and on a Fixed load, 1/(ωC), X of each sign at 1 mΩ (and a
+    positive X at 0.09 Ω quiet), ωL in series, an R, L and C branch, a lone
+    branch's R, L and C (and a lone L and C at 0.5 Ω quiet), and a 24 kHz
+    loading coil slipped to nH (30 cases);
+  * the internal units the note quotes, read back from FreeCAD itself, and
+    the unit string it says the editor shows each field in, read from
+    FreeCAD's own display under every unit system but Standard and MKS;
+  * the unit systems behind the property-editor advice: Standard and MKS
+    show an empty Inductance in nH, Capacitance in pF and Resistance in Ohm,
+    and every other one shows FreeCAD's internal unit. (What a bare number
+    typed there becomes is not read by the gate; it was measured in the
+    real Property view, above.)
+* **51 mutations on the final code, all caught by named checks (none by a
+  crash), and every new or tightened check failed by at least one.** They
+  are the first round's 18 and the first review round's 20, re-run (among
+  them the old whole-load rule put back, ωL judged as L, 2π dropped, the
+  runner dropping the notes, the note naming the load's type, every load
+  judged by the first load's values, the inductive threshold back at 1 mΩ);
+  the seven the second round's gate reviewer wrote, which ALL passed the
+  gate before that round (only a load's first slipped field reported, two
+  ways; a lone parallel branch judged against 0.1 Ω, against 1 Ω for its L
+  or C, or against 1e-12 Ω for its C; the branch wording used for an R
+  branch only); and six new ones (the number back at six figures; the
+  editor route dropped; the wrong unit string for C or L; the Greek-mu
+  route dropped; the editor-unit check reading the wrong unit systems). The
+  record is in `build-logs/lumped-unit-slip-per-field-2026-10-20/`.
+* Measured end to end through the product runner (nec2c), on the 100 kHz
+  mast at 100 kHz: the 50.2 + j0.05 Ω termination gives 54.221 − j570.01 Ω
+  and, since the second round, no note; doing what the first round's note
+  said (X = '50000 Ohm') gives 54.221 + j49,430 Ω. A series C assigned in a
+  script as '47 μF' (Greek mu) beside the coil gives 6.871 + j0.017 Ω and a
+  note naming that route; '47 µF' (micro sign) gives 6.871 − j0.017 Ω and no
+  note. A 0.1 µF series C assigned as '0.1 pF' gives 6.87 − j15,915,000 Ω
+  and no note, as documented. Swept at 24 kHz, the 15.75 mH coil slipped to
+  nH or assigned in SI gives 12.106 − j2815.5 Ω against 12.106 − j440.44 Ω
+  typed right, and a note naming Inductance.
+* The property-editor behaviour above was measured in the real Property
+  view, offscreen, one FreeCAD process per entry: with the default unit
+  system on FreeCAD 0.21.2 (Linux) and 1.1.3 (the Windows VM); under US
+  customary on 0.21.2 only. The unit systems' display was read through
+  FreeCAD's unit API on 0.21.2 and 1.1.4. 1.1.4's editor itself was not
+  measured, because its AppImage cannot run offscreen here.
+* FAST tier as before this change (`capability_counts` holds CAPABILITIES'
+  quoted count of this gate, updated with this entry); smoke under python3
+  and freecadcmd 0.21.2 the same as before this change (run outside a git
+  checkout, where its release-tool check cannot run).
+* `wire_junction_nec2` and `nec2_connection_check` both build loads, and both
+  pass unchanged; `gui_smoke` (0.21.2, offscreen) passes.
+* **Two adversarial review rounds, three reviewers each** (engine, gate
+  honesty, docs).
+  * The first upheld and fixed: the VLF loading coil the 1 mΩ line missed
+    (the 0.1 Ω threshold above); four gate gaps (a Fixed R never judged; the
+    branch threshold pinned for R only; |X| pinned on one side only; the
+    note's load label never checked) and the note's printed reactance and
+    frequency never checked; the docs' overclaims (the editor advice holds
+    only with the default unit system; the editor's capacitance slip goes
+    the other way; the 39 µH-as-nH case; "every slip is a millionfold"; the
+    blind spot above 1 kΩ; the branch threshold's false alarms); a wrong
+    "(C = 0)" for a Parallel load's lone capacitor; an ambiguous
+    "(or 'kOhm')"; and "typed Ω" wording in the gate.
+  * The second upheld and fixed: a sound Fixed load with a small positive X
+    told to type a millionfold-wrong value (X now judged at 1 mΩ); three
+    gate gaps (no load with two slipped fields; the lone parallel branch
+    not pinned above its line; the wording for a slipped L or C branch never
+    checked); the Resistance tooltip, and the comment that kept it, false
+    for the editor's commonest case; "a bare number under the other unit
+    systems is the millionfold slip", false for an inductance; the
+    other-unit-system editor claim presented as measured when it had only
+    been read from the unit API (now measured, on 0.21.2 under US
+    customary, and said so); the DC-block false alarm missing from the
+    docs; "the mast retuned to 24 kHz" (15.75 mH does not tune it — about
+    18.7 mH would); and nits (the Greek mu before F, the six-figure number,
+    the R/X/C notes naming only a script, the product-run count,
+    the results pane's four-note limit). Nothing was refuted in either round.
+
+### Added — a lumped load on a transmission-line end (NEC-2): every LPDA element can carry one
+
+> Until now a lumped load on an edge where a transmission line connects was
+> refused at Run ("not supported yet"), because what NEC-2 does there had not
+> been measured. Every element of an LPDA that EMStudio generates (the
+> Element Designer's LPDA family, or the shipped `lpda_54_216MHz` example)
+> is such an edge — the crossed feeder's lines connect at the element
+> centres — so no LPDA element could carry a coil, a trap or a resistor.
+> (Lumped loads first ship in this release, so no released document was
+> refused.)
+
+* **Allowed now, and measured.** NEC-2 puts the load in series with the
+  element's WIRE. The line connects across the segment's gap and sees the
+  wire's impedance plus the load; where two lines meet (a middle LPDA
+  element) they are in parallel across the gap, and the load is in series
+  with neither of them. Measured on nec2c 1.3.1 (Linux) and nec2++ 2.3.4
+  (EMStudio's Windows engine, on the Windows VM) with the same decks: on two
+  orthogonal dipoles joined by one line, against the textbook line formula,
+  and on a generated LPDA against network theory. Every other rule a writer
+  could follow — the load across the line, the load ignored, the load in
+  series with the source — misses both engines by 24 tolerances or more.
+* **On the fed element (source, line and load on one segment) the load is
+  NOT in series with the source.** The source drives the line and the loaded
+  wire in parallel. A 10 pF series capacitor there moves the LPDA's input
+  impedance at 140 MHz by 2.6 Ω (56.715 − j2.237 → 58.261 − j0.162 Ω, nec2c),
+  where in series with the source it would add −j114 Ω. AJ's call: solve it
+  by NEC-2's own rule and say so. The run notes (the results pane and the
+  Report view) now say that this load is NOT in series with the source, and
+  what a part meant in series with the feed (a matching capacitor) needs
+  instead: **delete the load first**, then either add the part's impedance to
+  the input impedance of a run without it, or design the match on that run
+  with the System Matching Designer (EMStudio Pro). Adding the impedance is
+  exact while that is the only excited port (measured with nec2c: 0.0003 Ω
+  off); with more ports excited the part also changes the other ports'
+  currents through the coupling (65 and 134 Ω off on two coupled dipoles),
+  and the note then calls either route an approximation instead of exact.
+* **A part ACROSS a line is not a load.** The likeliest reason to put a
+  resistor on an LPDA's rear element is a termination across the feeder, and
+  as a load it solves, with no error, as something else: a 50 Ω load on the
+  rear element of a 130–170 MHz LPDA gives an input impedance 16 to 73 Ω
+  away from the same resistor across the line (140–160 MHz; measured on
+  nec2c and nec2++, through EMStudio, with the line's Y2 set to 0.02 S). So
+  **Analysis ▸ Lumped Load now warns as soon as a load is created on a
+  line-end edge**, naming the line(s) and the property that does that job:
+  the line's `Y1Real` / `Y1Imag` (at its first reference) or `Y2Real` /
+  `Y2Imag` (at its second), in siemens (100 Ω is 0.01 S). That admittance is
+  one value at every swept frequency — exact for a resistor, right at only
+  one frequency for a coil or a capacitor — and the warning, the run note
+  and the TransmissionLine's own Y1/Y2 tooltips say so. The load is kept: a
+  series part on an element is legitimate. On an edge that also carries the
+  excited port the warning adds the fed-element advice: a line end on a fed
+  edge connects on the feed segment (on a grounded monopole fed at its base
+  too, since the fix below), so a load there is NOT in series with the
+  source.
+* **Where a line end lands is now worked out once**, by one helper the TL
+  cards and the loads both use, so a load is said to share a segment with a
+  line only when the TL card really names that segment.
+* **The card order NEC-2 depends on is now held by the gate.** Measured on
+  both engines: NEC-2 silently drops a group of LD cards that a TL card
+  splits (LD 5 / TL / LD 0 loads only the LD 0 — a Conductor's loss is gone,
+  exit 0), and a group of TL cards that an LD card splits (a Conductor LPDA
+  with a load on its middle element: the input impedance at 150 MHz becomes
+  16.4 − j377.6 Ω instead of 41.2 − j30.9 Ω). EMStudio writes one block of
+  LD cards and then one block of TL cards, as it always has.
+* Not changed:
+  * There is no GUI command that creates a transmission line, so line-end
+    loads reach the lines of a generated LPDA and lines made from the Python
+    console. A command is a follow-up, with its own validation.
+
+### What can change for an existing document (line-end loads)
+
+* **No deck changes from this entry for an analysis without a load on a
+  line end** (where a line end on an edge standing on the ground connects
+  changed in the fix below). A
+  generated LPDA with no load, the orthogonal-dipole pair with no load, and
+  a load on an element whose line was removed write byte-identical decks
+  before and after this change (measured). The frozen-deck checks pass
+  unchanged: `lpda_nec2`, `array_nec2`, `wire_junction_nec2`,
+  `nec2_connection_check`, and `lumped_load_nec2`'s own no-load decks. The
+  FAST tier passes as before this change (`capability_counts` holds
+  CAPABILITIES' quoted count of the gate, updated with this entry).
+* **The placement note of a load that is not on a line end is word for word
+  what it was.**
+* A document with a load on a line-end edge (development builds only —
+  loads are unreleased) was refused at Run; it now solves, with the notes
+  above.
+* **A transmission line on an edge no material covers is refused exactly
+  where it was** — when the deck is written, naming the line — also in an
+  analysis that holds a load (checked by the gate). Run Solver's check
+  before a run still lets it through, so it is never offered the "rebuild
+  a solid as a wire" repair, which cannot mend a line.
+* TransmissionLine objects created from now on show the new Y1/Y2 tooltips;
+  existing ones keep the old text (FreeCAD saves a tooltip with the
+  document). **That includes the shipped example
+  `examples/lpda_54_216MHz.FCStd`** until it is regenerated (release step:
+  `QT_QPA_PLATFORM=offscreen freecad tools/gen_examples.py` under FreeCAD
+  0.21.2, never the 1.1.4 AppImage). Nothing else about the lines changes.
+
+### Validation (line-end loads)
+
+* `lumped_load_nec2` (SOLVER) gains a section for line ends — 27 checks run
+  and 32 engine runs — and loses its "refuses: a TL-end edge" check:
+  * **an independent anchor, no matrix:** two orthogonal dipoles (they do
+    not couple: measured 0 Ω) joined by a 300 Ω line 0.7 m long. The
+    prediction is the two dipoles' own input impedances and the textbook
+    lossless line from the TransmissionLine object's Z0 and LineLength —
+    far end Z1 ∥ Zt(Z2 + Z_L), fed end (Z1 + Z_L) ∥ Zt(Z2) — for a series
+    R-L, a series C and a fixed R + jX at 140/150/160 MHz. Worst
+    error/tolerance 0.17 on nec2c and 0.20 on nec2++; every wrong rule
+    misses by 45 tolerances or more on both. On the same pair, **the
+    creation warning's own recipe for a 50 Ω termination across the line**
+    (the one Y1/Y2 property it names, set to 0.02 S) is solved at each
+    dipole and matches the textbook circuit with the resistor across the
+    line there (worst 0.03 of the tolerance on nec2c, 0.16 on nec2++), while
+    the same resistor at the other dipole misses by 1,650 tolerances or more
+    on both; and a
+    run with both dipoles excited must call the fed note's remedy an
+    approximation, never exact;
+  * **a generated LPDA** (7 elements, 6 crossed lines, 130–170 MHz) against
+    network theory from 7 bare decks the gate writes itself, with the lines
+    taken from the TransmissionLine objects, not from the TL cards: no
+    load, 0.10 (nec2c) / 0.16 (nec2++) of the tolerance; a load on the
+    middle element, the rear element (a coil; a 50 Ω resistor) and the fed
+    element (10 pF; 25 − j40 Ω), at most 0.33 / 0.17; the wrong rules 24
+    tolerances off or more. **A 50 Ω termination set as the rear line's own
+    Y2 (0.02 S)** matches network theory through the line's Y and as a shunt
+    across the rear element's port (0.08 of the tolerance on both engines),
+    misses the same Y at the line's other element by 670 tolerances, and
+    lies 16.1 / 16.0 / 73.4 Ω (nec2c) and 16.1 / 16.0 / 73.5 Ω (nec2++)
+    from the 50 Ω load on that element;
+  * each LD card on the element centre the gate locates itself, on a segment
+    the TL cards name (on the fed element, the EX card's), the deck
+    otherwise unchanged (an input impedance alone resolves one segment off
+    by only 3–8 tolerances near an element centre); the run notes name
+    EXACTLY the line(s) at the element and the Y1/Y2 of the right end of
+    each, say "in parallel" only where two lines meet, carry the
+    resistor-only caveat, and never say "in series with the line"; through
+    Run, the fed element's input impedance follows NEC-2's rule and its note
+    says NOT in series with the source, with the remedy word for word
+    (delete the load first; exact only with one port excited); the
+    far-field deck carries the same cards; the creation warning, with the
+    same exact sets and, on the fed element, the fed-element advice; a line
+    on an uncovered edge reaching Run Solver's
+    check the same with a load as without;
+  * the card order on a Conductor LPDA read back from the engine's own
+    loading and NETWORK DATA tables, beside hand-reordered decks that prove
+    the engine drops a split group;
+  * a curved line end (the load and the line on one chord); line ends on
+    edges standing on the ground are the fix below;
+  * the gate's new NETWORK DATA reader on both engines' real output (two new
+    fixture files; the nec2++ one made on the Windows VM and pinned like the
+    others).
+
+  The gate was then **77 check sites, 111 checks run and 205 engine runs,
+  the same on both engines** (the load read-out below adds its section 12,
+  and the line-end and curve-feed fixes below grow section 11c — the
+  gate's final size is in their entries):
+  green on nec2c 1.3.1 under FreeCAD 0.21.2 and 1.1.4, and on nec2++ 2.3.4
+  under FreeCAD 1.1.3 on the Windows VM.
+* `gui_smoke`: the Lumped Load check also puts a load on an LPDA's rear
+  element and requires the warning to name exactly 'Feeder 2-1' and its Y2
+  — no other line, no other end (no new check).
+* **One adversarial review round, three reviewers.** It found the gate
+  checking the notes' line names and Y ends as a superset, the fed remedy's
+  corrected wording unpinned, and no gate solving a line with a non-zero Y1
+  or Y2 (so a TL card writing Y1 and Y2 swapped passed): eight of a
+  reviewer's mutants passed the gate as it stood, re-run before any fix.
+  All are fixed and gated. **51 mutations on the final bytes, all caught by
+  named checks** (none by a crash): the build's 28, the reviewer's 10 and
+  13 new; each new check failed by at least one; the TL-card swap and the
+  gate's own Y1/Y2 swap also re-run on nec2++ on the VM, caught there too.
+  The 44 mutations of 10-18 were not re-run: their checks are unchanged
+  except the retired one, whose mutation — the refusal removed — is now the
+  product's behaviour.
+
+### Fixed — NEC-2: a transmission line ending on a vertical that stands on the ground connects at its base, not halfway up
+
+> A `TransmissionLine` connected at the CENTRE segment of each edge it
+> names. On a dipole, or any LPDA element, that is where it belongs. On a
+> vertical standing on the ground it is MID-HEIGHT: a phasing line between
+> two verticals joined them halfway up — the driven one and the passive one
+> alike — and solved, exit 0, with nothing said. Measured with nec2c on the
+> commonest layout, one vertical driven at its base and the second fed only
+> through the line (two 500 mm whips 400 mm apart over perfect ground, a
+> 300 Ω line 0.3 m long): the input impedance at 150 MHz was 505.2 − j411.1 Ω
+> with both ends at mid-height, against 40.1 + j16.3 Ω with both at the
+> bases. AJ's rulings: move it — on ANY edge standing on the ground.
+
+* **A line end on an edge carrying an EXCITED port connects on that port's
+  feed segment**, the one its EX card names: the base of a monopole fed at
+  its base, drawn either way up; the foot of a curve standing on the ground
+  (fed there since the curve-feed fix below); the centre of an edge fed at
+  its centre, where nothing moves.
+* **A line end on any other edge that STANDS ON THE GROUND connects on its
+  BASE segment** — with no port on it or an un-excited one: the passive
+  vertical of a phased pair, driven only through the line, is fed at its
+  base. "Stands on the ground" is NEC-2's own grounding test, the one the
+  writer already uses to write a base a hair off the ground onto it: an end
+  within 1/1000 of the wire's own segment length of the plane, the wire
+  rising from it. So a base drawn slightly up that NEC-2 grounds anyway
+  counts (a 40 m vertical drawn 2 mm up on 3.6 m segments), and one 5 mm up
+  there does not (it is clear of NEC-2's tolerance: the centre). A curve
+  standing on the ground connects at the chord at its drawn foot; a curve
+  standing on the ground at BOTH ends (an arch with two feet) is refused at
+  Run, naming the line and the edge — there is no one base — with the fix
+  (redraw the arch with the foot the line belongs on as a short straight
+  edge of its own, in place of that end of the curve, and end the line on
+  it). A closed loop never counts as standing on the ground, whatever its
+  seam: a line end on one connects as in v1.14.0.
+* **So ticking a port's Excited box moves no line end on an edge standing
+  on the ground**, straight or curved: the feed is that same base. The one
+  exception is a base the ground snap HELD (a wire leaves it level; its run
+  note says so), where NEC-2's tolerance and EMStudio's 1 mm feed rule
+  disagree: a straight vertical's base drawn within 1 mm but outside
+  NEC-2's tolerance floats in NEC-2, so a line end there takes the centre
+  while an excited port is still fed at the base (measured: TL 1,1,2,6
+  un-ticked, 1,1,2,1 ticked); one drawn over 1 mm up inside NEC-2's
+  tolerance is the reverse. A curve's foot held there does exactly what
+  the straight wire does (the curve-feed entry below).
+* **The rule is per EDGE.** A vertical drawn as two edges, with the line on
+  the upper one, connects at that upper edge's centre — it does not itself
+  stand on the ground (measured, 100 mm + 400 mm: 300 mm up; 42.3 + j11.5 Ω
+  at 150 MHz, against 40.0 + j16.2 Ω with the line on the foot edge). The
+  run notes now say so where it applies — a line end at the centre of an
+  edge stacked, through single joins, on one standing on the ground —
+  naming the line, the edge, its height, and the edge to end it on.
+* **Every other edge** — elevated wires, dipoles, LPDA elements, anything in
+  free space — is unchanged: its centre.
+* **A lumped load on a line-end edge shares the line end's segment.** On a
+  fed edge that is the feed segment, so a base load on a base-fed vertical
+  with a line is NOT in series with the source: the source drives the line
+  and the loaded vertical in parallel (the rule already measured for an
+  LPDA's fed element; the run notes and Analysis ▸ Lumped Load's warning
+  say so). On a passive vertical it is the base: the line drives the
+  vertical through the load, as through a base-loading coil, and the
+  placement note says "on the BASE segment, on the ground, where
+  transmission line … also connects" (two lines there: both named, "in
+  parallel"). A load on an edge with no line keeps its rule (the feed
+  segment of a fed edge, else the centre).
+* **One rule for every deck that carries lines**: Run Solver's sweep, the
+  pattern (far-field) deck, and the Element Designer's and the Pro Matching
+  Designer's runs, which use the same writer.
+* **Over finite ground** the rule is the same — NEC-2 grounds the end over a
+  Sommerfeld ground (GN 2) and over the radial-screen ground (GN 0 with
+  radials) as over a perfect one, and the line connects at the base
+  segment. Measured with nec2c on the passive-vertical anchor below: within
+  0.048 of the gate's tolerance over Sommerfeld average ground and 0.028
+  with 8 radials, the old mid-height placement 33 and 96 tolerances off or
+  more; with nec2++ on the Windows VM, the same with radials. ⚠ nec2++
+  2.3.4 (the Windows engine) over Sommerfeld ground gives a deck a
+  different input impedance at one frequency depending on which other
+  frequencies are swept — measured here on these decks, one-wire and
+  two-wire, with no line and with one (nec2c does not); not caused by this
+  change: see Validation.
+* Not changed: there is still no GUI command that creates a transmission
+  line. The Antenna Isolation Matrix now refuses an analysis holding one
+  (its own entry below).
+
+### What can change for an existing document (line ends on edges standing on the ground)
+
+Measured against the SHIPPED v1.14.0 writer (`git archive v1.14.0`) on the
+record's documents, sweep and far-field decks (`compare_v114.py` in
+`fix2-2026-10-26/`): 43 documents a v1.14.0 user could have, each holding a
+transmission line (v1.14.0 has no lumped load).
+
+* **A line that ends on an edge standing on the ground** moves its TL card
+  end from the edge's centre segment to its base segment — 24 documents
+  differ in the TL card and nothing else: base-fed whips with a line on
+  the fed edge and passive ones with none, drawn either way up, with an
+  un-excited port, over Sommerfeld ground and 8 radials, a 40 m phased
+  pair, NEC-2's 2 mm band, a curve's foot when its port is not excited, a
+  two-edge vertical (its fed whip's end). Measured with nec2c: the phased
+  pair above **505.2 − j411.1 → 40.1 + j16.3 Ω** at 150 MHz (140 MHz:
+  447.4 + j474.2 → 32.3 − j7.1 Ω; 160 MHz: 196.2 − j285.1 → 50.5 +
+  j35.9 Ω; nec2++ 2.3.4 within 0.25 Ω of every figure — 505.1 − j411.1 →
+  40.1 + j16.3 Ω at 150 MHz); a realistic 40 m phased pair (two 10.3 m
+  verticals 10.55 m apart, a 75 Ω line 10.55 m long, the second with no
+  port) 123.8 + j37.6 → 20.1 − j5.6 Ω at 7.1 MHz; a whip fed at its base
+  with a line on its fed edge to a dipole 49.2 − j128.4 → 45.2 + j21.5 Ω.
+* **2 more** also move their EX card — a curve standing on the ground with
+  an excited port, fed at its foot since the curve-feed fix below — and 2
+  more also have a base the ground snap writes on the plane (the
+  connection-check entry below).
+* **Refused now, solved before**: a line end on a curve standing on the
+  ground at both ends — 2 documents here (no port on the arch, or an
+  un-excited one), and 1 more with an excited port on it (the curve-feed
+  fix). v1.14.0 put the line at the curve's middle.
+* **12 are byte for byte the same**: every line end on an edge fed at its
+  centre or clear of the ground — the LPDA template and the shipped
+  `lpda_54_216MHz` example (sweep and far field), the Element Designer's
+  crossed pair, two orthogonal dipoles in free space, arcs in free space
+  and 500 mm up, a half circle, a bowl, a vertical loop 1 m up.
+  24 + 2 + 2 + 3 + 12 = 43.
+* With `LineLength` 0, NEC-2 takes the line's length as the straight
+  distance between its connection points, so moving an end also changes
+  that length.
+* TransmissionLine objects created from now on carry the new References
+  tooltip; existing ones keep "the line connects their center segments"
+  (FreeCAD saves a tooltip with the document) — still true of every line
+  whose ends are fed at their centre or stand clear of the ground.
+
+### Validation (line ends on edges standing on the ground)
+
+* `lumped_load_nec2` (SOLVER), section 11c, against **independent anchors
+  with no matrix** (11a's approach): a 500 mm whip on perfect ground joined
+  by the 300 Ω, 0.7 m line to a 900 mm horizontal dipole 2 m away and 1 m
+  up, placed where the two do not couple (each reference self-check
+  measures it). The predictions use the two elements' own Zin from
+  one-element decks and the textbook line from the TransmissionLine
+  object's Z0 and LineLength:
+  * **the whip fed at its base** (the dipole un-driven): Zin = (Z_W + Z_L)
+    ∥ Zt(Z_D), no load and a series R-L, a series C and a fixed R + jX on
+    the base. Worst error 0.13 of the tolerance on nec2c, 0.15 on
+    nec2++; the line left at mid-height 2,833 tolerances off or more, the
+    line ignored 51, the base load in series with the source 141, the load
+    ignored 1,818;
+  * **the whip with NO port** (the passive vertical; the dipole driven):
+    Zin = Z_D ∥ Zt(Z_W + Z_L), no load and the same three loads on the
+    base. Worst error 0.054 of the tolerance on nec2c, 0.038 on nec2++;
+    every wrong rule misses by 66 tolerances or more on nec2c — the line
+    (and load) left at mid-height 99.5, the load at mid-height with the
+    line at the base 66.8, the load ignored 147, the load across the line
+    107, the line ignored 189.8 (nec2++ the same to within 0.1);
+  * the cards, read off the decks: EX, TL and LD on the segment the gate
+    locates on the ground, drawn either way up, over a Finite ground too,
+    the far-field deck the same; the 500 mm pair with no port on its second
+    whip and a load there (the line at both bases, the load on the second
+    whip's base); both whips fed (both EX segments);
+  * the run notes ("on the BASE segment, on the ground", never "FEED" or "in
+    series with the source" there; with two lines sharing the base, both
+    named, "in parallel") and the creation warning (on a fed edge the
+    fed-element verdict; on a passive vertical, no fed sentence);
+  * an **un-excited port** on a vertical standing on the ground changes
+    nothing — the deck is byte for byte the deck with no port, in either
+    order of the line's references, and ticking Excited leaves the TL card
+    where it is — and neither does one on an elevated dipole over the
+    ground, in free space, or on a vertical element 1.0–1.9 m up and a
+    sloping one clear of the ground (each line's far end on its element's
+    centre, located by the gate);
+  * **NEC-2's grounding band**: a 40 m vertical's base drawn 2 mm up on
+    3.64 m segments (NEC-2 grounds it within 3.6 mm; EMStudio's own rule is
+    1 mm) — the line at the base with no port, an un-excited port and an
+    excited one, and 0.5 mm up the same; 5 mm up (outside the band) the
+    line at the vertical's centre;
+  * **a curve standing on the ground**: the line and a load on the chord at
+    its foot; with a port on the arc, un-ticked the deck with no port,
+    ticked that deck plus one EX card on the foot; a bowl touching the
+    ground only where it was cut into chords, the line at its centre chord;
+    an arch with two feet refused by name, with no port and with an
+    un-excited one, the model build passing it (the curve's FEED, a held
+    foot and a closed loop: the curve-feed fix below);
+  * **the per-edge note**: a vertical drawn as two edges with the line on
+    the upper one — one note naming the line, the edge, its height (300 mm,
+    read off the TL card's segment) and the edge to end the line on, in the
+    deck report and in Run Solver's notes; the same stack drawn top-down,
+    the same note; three edges, the line on the top one; no note with the
+    line on the foot edge, in free space, lifted clear of the ground, on a
+    level top edge, at a branch (a level wire at the joint), or on a
+    vertical standing on an arch's top — three ends NEC-2 joins within its
+    tolerance, not at one deck point (fix 3: the walk groups ends as NEC-2
+    joins them, the ground snap's own grouping);
+  * a line end on an edge fed at its CENTRE where it was: the reader
+    fixture's LPDA deck, written now, byte for byte.
+  The gate is now **110 check sites, 146 checks run and 237 engine runs,
+  the same on both engines** (with the curve-feed fix's checks): green on
+  nec2c 1.3.1 under FreeCAD 0.21.2, and on nec2++ 2.3.4 under FreeCAD 1.1.3
+  on the Windows VM.
+* **Outside the gate, the same anchors through the product's decks** (the
+  record's `analyse.py`, the same decks on both engines): over Sommerfeld
+  average ground (GN 2) and with 8 radials (GN 0) the passive anchor holds
+  within 0.048 and 0.028 of the tolerance on nec2c, the writer before
+  missing by 33 and 96 or more. On nec2++ (the VM, the same decks) 8
+  radials hold within 0.027 of the tolerance; over Sommerfeld ground the
+  anchor holds within 0.064 when each frequency is solved on its own, but
+  in the three-point sweep nec2++ misses it at 150 MHz by 4.7 to 8.4
+  tolerances — because nec2++ itself moves that deck's Zin by 6.6 to 11.8
+  tolerances, and the one-element reference decks' by up to 72, between
+  the two FR layouts (nec2c: 0.00). An engine caveat for nec2++ over
+  Sommerfeld ground (the engine review found it first), not the line rule.
+* **Mutations.** The fix-up's: 23 on its final code, 22 caught by named
+  checks, none by a crash — 15 in the product and 8 in the gate's own
+  reference; the 23rd, the "rising" test dropped, is equivalent at the
+  deck (a wire rising from the ground at under 1/1000 of its length lies
+  inside NEC-2's grounding tolerance along its first segment, and the
+  connection check refuses it before any line end is placed; measured).
+  The second review round found seven mutants that passed (the height
+  test of "standing on the ground" dropped; NEC-2's tolerance taken from
+  the whole wire, or fixed at 10 mm; the base note naming only the first
+  of two lines; and three in the isolation and openEMS gates); the checks
+  above were added and all seven now fail
+  named checks, with fix 2's own (the curve feed's, in its entry; the
+  per-edge note dropped, given for any line end over the ground, or naming
+  the wrong edge; the gate's clear-of-the-ground element drawn on the
+  ground; its 5 mm row built at 2 mm): 27 mutations for fix 2, every one
+  caught by a named check on the final bytes, none by a crash, each new or
+  changed check failed by at least one (record `fix2-2026-10-26/
+  mutations/`). The third review round found ten more that passed — the
+  per-edge note's walk through a branch, or starting at the first drawn
+  end; the isolation refusal narrowed to lines with a ported end; the
+  NEC-2 note handed its sweep reversed (its frequency was never read);
+  the isolation gate's new check skipped, its count unpinned; and five in
+  the curve feed (its entry) — and all ten now fail named checks, with
+  fix 3's own (a closed loop counted again, a held foot fed by the wrong
+  rule, the arch judged by one rule, the note's walk by deck point, the
+  arch refusal before the duplicate one, the gate's loop check skipped):
+  22 mutations for fix 3, every one caught by a named check on the final
+  bytes, none by a crash, each new or changed check failed by at least
+  one (record `fix3-2026-10-26/mutations/`).
+* Unchanged and green: `lpda_nec2`, `array_nec2`, `wire_junction_nec2`,
+  `nec2_connection_check`, `curved_wire_nec2`, `yagi_nec2`,
+  `antenna_from_selection`, `dipole_nec2`, `monopole_nec2`,
+  `system_match_nec2`, `wire_from_solid`, `array_taper_nec2`, `rfdf_nec2`,
+  `load_power_parse`, `cosite`, `gui_smoke` and the FAST tier.
+
+### Fixed — the Antenna Isolation Matrix refuses an analysis holding a transmission line, instead of solving without it
+
+> The isolation matrix drives each antenna in turn with decks of wires and
+> feeds only — no TL card — and nothing in it read a `TransmissionLine`
+> object, so a line between the antennas was simply left out, and the
+> coupling came back as if it were complete: the same matrix, to the last
+> digit, as with the line deleted. Measured with nec2c on two CROSSED
+> dipoles with a port each — orthogonal, so they do not couple on their
+> own, and every bit of their coupling would have been the line's — joined
+> by a 300 Ω line: Z12 = −2.0 × 10⁻¹⁸ − j1.0 × 10⁻¹⁷ Ω, isolation 393.7 dB
+> one way and 400.4 dB the other, with and without the line. A line joining
+> two antennas couples them directly; this model cannot say by how much.
+> (Found while checking which decks carry lines, in the line-end work
+> above.) AJ's ruling: refuse it, in words.
+
+* **Refused, in words naming every line**: "this analysis holds
+  transmission line(s) 'Pair line': … The isolation matrix's drive decks
+  carry no TL card, so it would solve the antennas WITHOUT the line and
+  report their coupling as complete — the same matrix, to the last digit,
+  as with the line deleted …" — with the way on: Run Solver's NEC-2 sweep
+  models the line; for the coupling between antennas meant without it, run
+  the matrix on a copy of the analysis with the line removed. ANY line
+  counts — between two antennas with a port, or to an element with none
+  (an LPDA's feeder, a phasing line to a passive vertical): an antenna fed
+  through a line cannot be one of its antennas yet.
+* **Before anything runs**: **System ▸ Antenna Isolation Matrix** and the
+  co-site calculator's **From NEC2 matrix…** button refuse before asking to
+  confirm the solves; a scripted `isolation.isolation_matrix` refuses before
+  any drive deck is written. One helper words all three, the way the Pro
+  Array Designer and openEMS already refuse a line. The command's tooltip
+  says so.
+* The Pro Array Designer, which shares this model, refused lines already
+  and still does, in its own words, first.
+
+### What can change for an existing document (the isolation matrix and lines)
+
+* **An analysis whose antennas include a TransmissionLine** — v1.14.0
+  solved it without the line; it is now refused. Nothing to undo: every
+  such matrix described the antennas without their line.
+* **Every other analysis**: unchanged — the same drive decks and the same
+  matrix (the gate's reference pair, with the line deleted again, gives the
+  same Z to 10⁻⁹ Ω).
+
+### Validation (the isolation matrix and lines)
+
+* `isolation_nec2` (SOLVER), on the gate's own pair of parallel half-wave
+  dipoles (which DO couple: Z21 about −15 − j28 Ω) with a 300 Ω line added
+  between them: `isolation_matrix` raises `IsolationModelError` in exactly
+  the shared helper's words, naming the line, with nothing written to its
+  work folder; the builder the Pro array drive shares raises the same words;
+  with the line deleted again the matrix is the pair's own (max |ΔZ| 0 Ω,
+  under 10⁻⁹); a line from one of the pair to a third dipole with NO port
+  is refused the same way, naming it; and so is a line between two dipoles
+  that BOTH have no port, the only line in the analysis. The gate counts
+  its own checks against `EXPECTED_EXECUTED`, so a check that is never
+  reached fails it. 8 → 14 checks. Green on nec2c 1.3.1 under FreeCAD
+  0.21.2, and on nec2++ 2.3.4 under FreeCAD 1.1.3 on the Windows VM.
+* `gui_smoke` (no new check; Linux, FreeCAD 0.21.2 offscreen only): the
+  co-site dialog's check presses **From NEC2 matrix…** on a two-whip
+  document with a line between them — one warning, starting "Isolation
+  matrix: this analysis holds transmission line(s) 'Iso line'", no confirm
+  box, no solve, the matrix already adopted kept — and runs the **Antenna
+  Isolation Matrix** command on it: one warning, no confirm box, no solve;
+  each judged on its own share of the recorded confirm boxes.
+* **Mutations, all caught by named checks**, none by a crash: the
+  fix-up's 7 (the builder's refusal removed; the helper never refusing;
+  the refusal naming no line; the refusal made only after the drive runs;
+  the dialog's and the command's early refusals removed, both through
+  gui_smoke; the gate's control compared against a wrong matrix), then the
+  second review round's: the refusal narrowed to lines between two ported
+  antennas (it had passed every check), and the command asking to confirm
+  before refusing (it had failed under the button's message) — both caught
+  (`isolation_nec2` and gui_smoke); then the third round's two: the
+  refusal narrowed to lines with at least one ported end, and the gate's
+  port-less-line check never run (it had still printed PASSED) — both
+  caught (`isolation_nec2`: the port-less pair's line, and the gate's own
+  count).
+
+### Fixed — NEC-2: a curve standing on the ground (a bent or helical whip) is fed at its foot, not in mid-air
+
+> EMStudio fed a curved edge on the chord nearest its middle. In free space
+> that is the centre feed it should be; on a curve STANDING on the ground —
+> a bent whip, a helical whip drawn from z = 0 — it is a gap in mid-air,
+> not the base feed a straight monopole gets. Measured with nec2c on a
+> quarter-arc whip (300 mm radius, 3 mm wire radius, perfect ground):
+> 48.57 − j7.00 Ω at 150 MHz fed mid-curve, against 23.72 − j3.23 Ω fed at
+> its foot. AJ's ruling: feed it at its foot.
+
+* **A curve standing on the ground, with an excited port on it, is fed on
+  the base segment of its FOOT chord** — the chord at the vertex it stands
+  on — drawn either way up, over a perfect, a Sommerfeld or a radial
+  ground. "Standing on the ground" is NEC-2's own test, the one the
+  transmission-line rule uses: an end within 1/1000 of its own segment
+  length of the plane, the curve rising from it, at a vertex you drew (a
+  bowl touching the plane only where it was cut into chords does not
+  stand on it). A foot drawn over 1 mm up but inside NEC-2's tolerance is
+  written on the plane once it is fed, as a straight monopole's base is.
+* **A line end on that edge sits on the feed**, as on every fed edge, so
+  ticking Excited on a curve standing on the ground adds the EX card and
+  moves no line end. A load on it with no line end goes to the feed
+  segment, which is base loading, as on a straight monopole.
+* **Where the ground snap HOLDS a curve's foot** (a wire leaving it level;
+  its run note says so), the curve does exactly what a straight vertical
+  standing there does (AJ's ruling: "Match the straight wire"). Drawn
+  within 1 mm of the plane it is fed at its foot, by EMStudio's 1 mm feed
+  rule, though NEC-2 leaves that foot floating; drawn over 1 mm up it
+  keeps the mid-curve feed, as the straight wire is fed at its centre,
+  though NEC-2 grounds it. A line end and a load on it follow the straight
+  wire's rules too — so at such a foot, on a straight edge and a curve
+  alike, the Excited box can still move a line end, and the note says
+  where EMStudio feeds it.
+* **A closed loop never counts as standing on the ground** (AJ's ruling:
+  "As v1.14.0"). A circle or closed spline resting on the ground — its
+  seam there or anywhere else — is fed and line-ended exactly as in
+  v1.14.0, on the chord nearest its middle; nothing about it is refused.
+  A loop drawn as SEVERAL open edges is open edges: each one meeting the
+  ground at a vertex you drew stands on it there, and is fed at that foot.
+* **A curve standing on the ground at BOTH ends (an arch) with the EXCITED
+  port on it is refused**, naming the edge and the port: it has two feet
+  and EMStudio will not guess which. To feed it at one foot, redraw the
+  arch with that foot as a short straight edge of its own, in place of
+  that end of the curve, and put the port on it; to feed it at its top,
+  redraw it with a short straight edge in place of the top of the curve,
+  and put the port on that. A foot either rule puts on the ground counts
+  (one held within 1 mm too). Run Solver says so before the run and never
+  offers the "rebuild a solid as a wire" repair for it; an arch also
+  listed in a second material is refused for that first, naming both. A
+  line end on such an arch is refused too (the line-end entry above); an
+  arch with an un-excited port and no line builds.
+* A curve that leaves the ground almost LEVEL still stands on it — "rising"
+  is the same 1/1000 of the chord as for a straight wire — and is fed on
+  its foot chord. NEC-2's thin-wire model is poor that close to the plane
+  whichever chord is fed: a known limit of the engine, the same as for a
+  straight wire.
+* **Unchanged:** every curve not standing on the ground — in free space,
+  lifted clear of the ground, a bowl — is fed on the chord nearest its
+  middle as before; a curve with no excited port is untouched (a line end
+  on one standing on the ground connects at its foot: the line-end entry
+  above); every straight edge.
+
+### What can change for an existing document (a curve standing on the ground)
+
+Measured against the SHIPPED v1.14.0 writer (`git archive v1.14.0`), on the
+record's documents (sweep and far-field decks, `compare_v114.py` in the
+record):
+
+* **A curve standing on the ground with an EXCITED port**: its EX card
+  moves from the chord nearest its middle to the base segment of its foot
+  chord — and a line end on that edge with it. Measured with nec2c at
+  150 MHz, the curve's own port: the quarter-arc whip 48.57 − j7.00 →
+  23.72 − j3.23 Ω (drawn top down: 38.87 − j5.07 → 23.72 − j3.23 Ω; its
+  foot drawn 0.5 mm up, now written on the plane: 14.50 − j394.26 →
+  23.84 − j2.79 Ω); a 400 mm helical whip (15 mm radius, 40 mm pitch)
+  42.74 − j110.11 → 23.25 − j61.49 Ω; the arc over Sommerfeld average
+  ground 51.05 − j201.97 → 43.35 − j158.74 Ω, over 8 radials 54.06 −
+  j8.86 → 26.36 − j4.17 Ω; a 60° arc (400 mm radius) whose foot is drawn
+  0.5 mm up and held by a level wire, now fed at that foot as a straight
+  wire there is, 34.55 − j143.88 → 24.46 − j105.12 Ω; a loop drawn as two open semicircles meeting
+  on the ground, one of them excited, 168.92 − j298.18 → 29.78 − j103.35 Ω.
+* **An arch with an excited port**: refused now (it was fed mid-arch).
+* **Nothing else.** The record's first 78 documents: v1.14.0 can write 72
+  of them (6 hold a lumped load, new in v1.15.0). Against v1.14.0, this
+  entry changes the EX card of 8 — every one a curve standing on the
+  ground with an excited port: the quarter-arc whip drawn either way up,
+  drawn 0.5 mm up, over perfect, Sommerfeld and radial ground, and with a
+  line; and the helical whip alone and with a line — and refuses 2 that
+  v1.14.0 solved: an excited arch, with and without a line. Every other
+  change against v1.14.0 there is the line-end entry's. A closed loop
+  resting on the ground at its seam — excited, with a line, with an
+  un-excited port or none, over perfect or Sommerfeld ground — and one
+  with its seam at the side are byte for byte v1.14.0's (a seam drawn a
+  hair above the plane is written on it by the ground snap: the
+  connection-check entry below), and so is a curve whose foot is held over
+  1 mm up. Every shipped example and template with a NEC-2 solver
+  (`lpda_54_216MHz`, `dipole_300MHz`, `monopole_vlf_100kHz`, `yagi_400MHz`,
+  `cosite_pair_300MHz`; the dipole, monopole, Yagi, LPDA and co-site
+  templates) is byte for byte v1.14.0's. **No shipped example or template
+  changes.**
+
+### Validation (a curve standing on the ground)
+
+* **An independent anchor, no product matrix** (the record's
+  `analyse_curve.py`, nec2c 1.3.1): the quarter-arc whip (3 mm wire radius)
+  written BY HAND — 12 chords at 7.5°, worked out from the arc's own
+  equation, 1 V on the first segment — is the product's deck card for card,
+  and its Zin the product's at 140 / 150 / 160 MHz (19.291 − j31.321,
+  23.722 − j3.2294, 29.163 + j24.695 Ω; the difference 0). Fed on the chord
+  nearest its middle — the old rule, and v1.14.0's deck — it misses by
+  1,699 to 2,317 of the gate's tolerances (38.807 − j63.901, 48.568 −
+  j7.0026, 60.862 + j50.511 Ω). On nec2++ 2.3.4 (the Windows VM, the same
+  decks) the hand deck and the product's agree too (23.723 − j3.2233 Ω at
+  150 MHz, difference 0), and the mid-curve deck misses by the same 1,699
+  to 2,317 tolerances. nec2c against nec2++ on every curve deck of this
+  entry over perfect ground or radials: within 0.013 Ω on decks without a
+  load; 0.2 Ω on the arc with a line and a load (a 463 Ω port at 160 MHz)
+  and 0.24 Ω on a 40 m-radius arc at 2 MHz; relative ≤ 4.2e-4 throughout
+  (nec2++'s 14.55 ppm offset); the held and free feet of the new rulings
+  within 0.1 Ω (relative ≤ 2.9e-4), the closed loops and the two-arc loop
+  — kilohm impedances near their anti-resonance — within relative 1.6e-3.
+  Over Sommerfeld ground the two engines are 3.4–4.8 Ω apart (3.4–4.5 on
+  the old deck, 4.1–4.8 on the new) — nec2++'s own Sommerfeld behaviour
+  (the line-end entry), not this change; a loop resting on Sommerfeld
+  ground at its seam far more (up to 83 %, near its anti-resonance), on a
+  deck byte for byte v1.14.0's: the engines' difference, not this change.
+* **Physically**: a whip of the same length (471 mm) bent through less and
+  less, fed at its foot, converges on the straight base-fed monopole
+  (36.07 + j0.41 Ω at 150 MHz): |ΔZ| 12.9, 6.0, 3.5, 1.56, 0.71, 0.19,
+  0.049, 0.027 Ω at 90, 60, 45, 30, 20, 10, 5 and 2°. Fed mid-curve (the
+  old rule) it does not: 13.3 to 63.3 Ω off at every bend.
+* `lumped_load_nec2` (SOLVER), section 11c, on the gate's own quarter arc
+  (2 mm wire radius): ticking Excited on the arc (which holds a line and a
+  load) adds ONE EX card, on the foot, and leaves the rest of the deck —
+  sweep and far field — the un-ticked one's; the arc alone, excited, is
+  this file's hand deck (chords from the arc's equation, EX on the foot
+  chord's first segment) card for card with the same Zin, and the
+  mid-curve rule misses by 1,688 to 2,304 tolerances; drawn top-down it is
+  fed on its LAST chord's last segment, on the ground; the same arc in free
+  space and lifted 500 mm, and an arch lifted 500 mm, are fed mid-curve; a
+  load on the excited arc with no line sits on the feed segment, and one
+  on an arc with an un-excited port and no line at its middle; a stub
+  ending inside the foot-fed segment gets the junction note's "carries the
+  FEED"; an excited arch is refused at the build (`FeedModelError`),
+  naming the edge and the port — listed in two materials, the duplicate
+  refusal first; one foot held 0.5 mm up, refused too; with an un-excited
+  port and a line, the line refused; a foot drawn 1.5 mm up inside NEC-2's
+  1.96 mm (a 40 m-radius arc of 50 mm wire radius at 1.8–2.0 MHz) is
+  written on the plane and fed there, the note saying so — and with no
+  excited port, beside a fed mast, left where it was drawn, no note.
+  **The held foot** (AJ, "Match the straight wire"): the quarter arc and
+  a straight vertical from the SAME foot, a level wire there — 0.5 mm up
+  (NEC-2 floats it): fed at the foot, a line or a load on the excited whip
+  at the foot, on the un-excited whip at its middle; 1.5 mm up on 40 m
+  chords (NEC-2 grounds it): fed at the middle, the un-excited whip's line
+  at its foot — the curve and the straight wire alike in all 10 rows, their
+  held notes the same words. **The closed loop** (AJ, "As v1.14.0"): a
+  vertical circle resting on its seam, excited — fed on the chord nearest
+  its middle (its top), the line on that segment; un-excited or with no
+  port, that deck less its EX card; alone over the ground and in free
+  space, the same EX card; the seam at the side, the same rule; nothing
+  refused. The gate is now **110 check sites, 146 checks run and 237
+  engine runs, the same on both engines**: green on nec2c 1.3.1 under
+  FreeCAD 0.21.2, and on nec2++ 2.3.4 under FreeCAD 1.1.3 on the Windows
+  VM.
+* `nec2_connection_check`: its frozen fed helix drawn from z = 0 is the
+  pre-feature deck byte for byte but for ONE line, its EX card, now on the
+  foot chord — exactly that line, exactly so (`FEED_MOVED`); green on both
+  engines. `gui_smoke`: Run Solver's preflight shows an excited arch's
+  refusal in words and never offers the solid repair, each failure named
+  for itself (Linux, FreeCAD 0.21.2 offscreen). `curved_wire_nec2`
+  unchanged and green.
+* **Mutations** (records `fix2-2026-10-26/mutations/` and
+  `fix3-2026-10-26/mutations/`): the mid-curve feed restored; free-space
+  curves moved to a foot; an arch fed at its first foot; the foot made fed
+  with the centre mark left on the middle chord; the snap not told a
+  curve's end chords may be fed; the snap's notes left saying a curve is
+  fed where it is not; the refusal let into the solid repair; the gate's
+  own hand deck fed mid-curve — then the third review round's survivors,
+  each re-run on fix 3's final bytes: a curve drawn top-down left
+  mid-curve, an arch refused at any height, the moved "fed" flag left on
+  the middle chord, the snap's feed permission and the foot feed given to
+  curves with no excited port — and fix 3's own: a closed loop counted as
+  an arch again, its seam counted by the line rule alone, its seam taken
+  as one foot; a held foot within 1 mm fed mid-curve (fix 2's rule), one
+  over 1 mm fed at the foot, its note silent about the feed; the arch
+  judged by NEC-2's test alone; the arch refusal before the duplicate one;
+  the gate's loop check skipped — 22 mutations in fix 3 (with the
+  line-end and isolation ones), every one caught by a named check on the
+  final bytes, none by a crash, each new or changed check failed by at
+  least one.
+
+### Fixed — NEC-2: a whip drawn as a SOLID, or as a wire of several edges, is fed at its foot too (Run Solver's "Build the wire model and run", Antenna from Selection)
+
+> NEC-2 cannot solve a solid, so Run Solver offers to build the wire model
+> from it ("Build the wire model and run"), and Antenna from Selection does
+> the same. That wire model is the conductor's centre line as a chain of
+> short straight edges, and the port went on the MIDDLE edge — as it did
+> on a wire of several edges you drew yourself and picked for Antenna from
+> Selection. In free space that is the centre feed it should be; on a whip
+> standing on the ground it is a gap in mid-air, while the same whip drawn
+> as one curve is fed at its foot (the entry above). Measured with nec2c on
+> a helical whip (radius 30 mm, pitch 80 mm, 6 turns, 2 mm wire, from
+> z = 0, perfect ground) at 100 MHz: 43.02 + j189.92 Ω fed on its middle
+> edge, 240 mm up, against 32.71 + j128.78 Ω fed at its foot. AJ's
+> rulings: "Feed it at its foot"; for a rod or an inverted L too, "Yes, feed
+> at the base"; for Antenna from Selection's port, "Accept it"; for a wire
+> you drew yourself, "Same treatment".
+
+* **Over a ground plane, a wire with exactly one end standing on the
+  ground gets its port on that END edge**, fed at its base against the
+  ground, and the message says where and why: "port 'EMPort' moved to
+  Edge1 — the edge standing on the ground, so the wire is fed at its foot,
+  as a curve standing on the ground is". Drawn either way up (the foot is
+  the first edge or the last), over a perfect, a Sommerfeld or a radial
+  ground.
+* **A straight solid gets the same rule.** A rod or an inverted L drawn as
+  a solid and standing on the ground was fed on its middle edge — a 600 mm
+  rod half-way up, an inverted L at its bend. Each is now fed at its base,
+  as the same conductor drawn as edges is.
+* **Antenna from Selection** builds a new analysis in free space, so it
+  still feeds the middle edge. When you then give its NEC-2 solver a
+  ground plane, Run Solver (and the System Matching Designer's antenna
+  sweep, and the Antenna Isolation Matrix) moves that port to the wire's
+  foot before the run, and back to the middle edge in free space, and says
+  so in the Report view, with why ("the port EMStudio placed follows this
+  run's ground plane") — for a wire model built from a solid and for a
+  wire of several edges you drew yourself (an inverted L drawn as two
+  edges was fed at the centre of its level top). It moves only the port
+  EMStudio placed, while it is still where EMStudio put it (recorded on the
+  port as `EMStudioFeedEdge`); a port you moved stays where you put it
+  (once a run has seen it moved; moved away and back to that same edge
+  between two runs, it is still taken for EMStudio's), and the wire you
+  drew is never edited. A port with a load or a transmission line you
+  attached on its edge is left where it is, and the Report view says why:
+  moving it would leave them behind.
+* **"Standing on the ground" is the writer's own test of a curve's foot**,
+  asked of the deck the run will write: the edge rises from the wire's
+  end, either grounding rule (NEC-2's 1/1000 of a segment, EMStudio's
+  1 mm) puts that end on the ground, and EMStudio's 1 mm feed rule feeds
+  it there. So a foot drawn a hair up that the ground snap writes on the
+  plane counts; a foot held 0.5 mm up by a level wire is fed there, as a
+  straight vertical held there is; a foot NEC-2 alone grounds, held 2 mm
+  up on long edges, is not (the writer would feed that edge at its
+  centre), and the middle edge stays.
+* **Unchanged — the middle edge and v1.14.0's words, byte for byte:** free
+  space; a wire lifted clear of the ground, or whose foot both rules leave
+  floating (1.5 mm up); both ends on the ground (an arch: its middle edge
+  is its top); an end edge lying along the ground; a wire touching the
+  ground only at an inner bend; a closed wire; edges that do not run end
+  to end; one curve (a single edge), which the writer already feeds at its
+  foot.
+
+### What can change for an existing document (a solid, or a wire of several edges, standing on the ground)
+
+Measured against the SHIPPED v1.14.0 (`git archive v1.14.0`) and this
+release's build before the change, on the same documents (the record's
+probes: 18 solids through Run Solver's repair, 2 through Antenna from
+Selection, and 5 wires drawn as Draft wires of several edges through
+Antenna from Selection and Run Solver's own pre-run check; sweep decks run
+on nec2c 1.3.1, first frequency of each sweep):
+
+* **A solid standing on the ground with one foot, repaired over a ground
+  plane**: its EX card moves from the middle edge to the foot edge's base
+  segment — nothing else in the deck — and the repair's message says "at
+  its foot": the helical whip above 43.02 + j189.92 → 32.71 + j128.78 Ω
+  (the same whip as one curve: 34.68 + j138.29 — the rest is
+  discretization: the analytic helix as 77 straight chords fed at its foot
+  reads 32.76 + j129.16, as 104 chords 34.54 + j137.14); drawn top-down
+  43.04 + j190.01 → 32.71 + j128.80 Ω; over Sommerfeld average ground 29.07
+  − j169.93 → 79.74 − j470.44 Ω; over 8 radials 210.13 + j82.65 → 125.26 +
+  j122.95 Ω; its foot 0.5 mm up 13.81 − j217.46 (v1.14.0 floated that
+  base) → 32.62 + j128.85 Ω; a 600 mm rod (4 mm radius) at 110 MHz 54.12 −
+  j46.88 → 29.37 − j26.21 Ω (drawn as a line: 29.57 − j26.52); an inverted
+  L (450 mm up, a 50 mm bend, 450 mm level, 3 mm wire) at 60 MHz 19.48 −
+  j188.28 → 10.84 − j100.70 Ω (drawn as edges, port on its upright: 11.50 −
+  j104.44).
+* **A wire of several edges you drew, picked for Antenna from Selection,
+  then given a ground plane and run**: its EX card moves from the middle
+  edge to the foot edge's base segment, and the segment counts of those
+  two edges change with it (a fed edge takes an odd count). The helical
+  whip above drawn as a Draft wire of 96 edges at 100 MHz: 44.76 + j200.09
+  → 34.12 + j135.34 Ω (as one curve: 34.68 + j138.29); drawn top-down 42.78
+  + j192.82 → 34.12 + j135.34 Ω; an inverted L drawn as two edges (500 mm
+  up, 500 mm level, 3 mm wire) at 60 MHz 33.64 − j414.37 (fed at the
+  centre of its level top) → 11.42 − j99.20 Ω — the same deck as with the
+  port you put on its upright yourself.
+* **A one-edge stub standing on the ground** (a solid so short its wire
+  model is one edge): the same deck (Edge1, fed at its base, as before) —
+  only the message, which said "centre feed", now says "at its foot".
+* **Nothing else.** Of the 18 repaired solids, 8 decks change (each the EX
+  card alone; the 0.5 mm foot also carries the ground snap's earlier
+  change), 1 more is reworded, and 9 are byte for byte v1.14.0's, words and
+  all: the helix, the rod, the inverted L and the arch in free space, the
+  helix drawn top-down in free space, the helix and the rod lifted 50 mm,
+  the helix 1.5 mm up, and the arch on the ground. Antenna from
+  Selection's own decks (free space) are v1.14.0's — from a solid and from
+  a wire you drew (the whip and the L in free space: byte for byte); once
+  its solver is given a ground plane, Run Solver re-places the port at the
+  foot (from a solid: the helix 42.40 + j185.50 → 32.09 + j125.58 Ω at
+  100 MHz, a point of its own sweep), and so do the System Matching
+  Designer's antenna sweep and the Antenna Isolation Matrix — unless a load
+  or a transmission line you attached sits on the port's edge, where the
+  port stays and the deck keeps it there. One curve picked (a helix, a single
+  edge) keeps its port on Edge1, which the writer feeds at its foot (the
+  entry above). Every shipped example and template with a NEC-2 solver
+  writes v1.14.0's sweep and far-field decks byte for byte (20 decks); none
+  references a solid, and Run Solver's re-placement moves nothing in any.
+
+### Validation (a solid, or a wire of several edges, standing on the ground)
+
+* `antenna_from_selection` (SOLVER), new section: a solid helical whip
+  repaired over a perfect ground — port on the end edge standing on the
+  ground, the deck's EX on that edge's base segment ON the plane, the
+  message's words exactly, the sweep the repair set still reported last,
+  the choice recorded on the PORT and nothing on the wire model, and the
+  same point on the ground as the same whip drawn as one curve (within
+  0.1 mm); lifted 50 mm — the middle edge in v1.14.0's words; a one-edge
+  stub — Edge1, fed at its base, now said to be at its foot. Through
+  Antenna from Selection on a wire model from a solid: the middle edge in
+  free space, recorded on its port; with a perfect ground Run Solver's
+  re-placement moves it to Edge1 (EX on its base, the words), again moves
+  nothing, returns it to the middle edge in free space, and never touches
+  a port the user moved; drawn top-down — the last edge; over Sommerfeld
+  ground; a straight rod of six edges; an arch, lifted, 1.5 mm up, an end
+  edge lying along the ground and an inner-bend dip — the middle edge; a
+  0.5 mm foot, free and held — the foot; a 40 m mast of 10 m edges with its
+  foot 2 mm up — the foot, and held by a level wire the middle edge; an
+  inverted V with one foot on the plane and the other held 2 mm up — two
+  feet, the middle edge; and Run Solver's pre-run check itself moving the
+  port to the foot before it builds the model. On wires the user drew: a
+  whip of 32 edges — its port marked, moved to Edge1 with a ground plane
+  (EX on its base, the words), back in free space, the user's wire never
+  edited (no property added, no vertex moved), a port moved to another
+  wire's edge of the same number left alone; an inverted L of two edges —
+  built on its level top, moved to its upright by Run Solver's pre-run
+  check, which then runs; a foot edge that is an ARC — fed on the arc's
+  foot chord; one curve picked — left on Edge1, fed at its foot; a closed
+  wire and edges not end to end — the middle edge; a port the user placed
+  themselves — left alone. Review 4's fixes: a port the user moved, once a
+  run has seen it, stays theirs when put back on the marked edge (its mark
+  cleared); a load, then a transmission line, on the fed middle edge — over
+  a ground plane the port stays, and the words name the part and why; two
+  NEC-2 solvers and none named — the foot only when both have a ground
+  plane; Run Solver's Report-view line word for word, with why; the System
+  Matching Designer's antenna sweep (Pro; it stands down in the free tree,
+  saying so) and the co-site dialog's From NEC2 matrix… button each move
+  the port to the foot before their confirm box, said once. **106 checks
+  run (was 59).** Green on FreeCAD 0.21.2 (Linux, nec2c) and FreeCAD 1.1.3
+  (the Windows VM, nec2++).
+* `gui_smoke` (offscreen, FreeCAD 0.21.2): the Antenna Isolation Matrix
+  COMMAND moves the port EMStudio placed to the whip's foot before its
+  confirm box (it reads FreeCAD's selection and main window, which
+  `freecadcmd` lacks) — inside the existing isolation-matrix check, so
+  still 51 checks.
+* `wire_from_solid` (SOLVER): a rod and a helix standing on z = 0 have one
+  end of their centre line ON the plane, at the end cap's centre — the foot
+  the repair feeds. **28 checks (was 26).**
+* nec2++ 2.3.4 (EMStudio's one-click build, the Windows VM), the same decks:
+  every product deck of this entry runs there as
+  on nec2c (51 decks in the final session, every one with a table; the
+  record's 308-chord convergence deck, segments two wire radii long, is
+  the one nec2++ stops on, exit 1): the helical whip fed at its foot 32.72
+  + j128.79 Ω at 100 MHz (nec2c 32.71 + j128.78), the rod 29.37 − j26.21 Ω,
+  the solid inverted L 10.84 − j100.69 Ω, the whip drawn as 96 edges 34.12 +
+  j135.36 Ω (nec2c 34.12 + j135.34), the inverted L drawn as two edges
+  11.42 − j99.20 Ω; over a perfect ground, radials and free space within
+  0.07 Ω of nec2c (within 2.6 Ω through an anti-resonance of 2 to 5 kΩ, 5e-4
+  of |Z|); over Sommerfeld ground 2.2 Ω apart on the old deck and 8.7 Ω (4 %
+  of |Z|) on the new — nec2++'s own Sommerfeld behaviour (the line-end
+  entry), not this change.
+* **Mutations** (record `sw2/mutations/`): 31 run, 28 of the product — the
+  foot always the first or the last edge; the ground ignored; fix 2's
+  agreement rule restored; NEC-2's test alone; the wrong words; an arch fed
+  at a foot; the inner-bend and the rising tests dropped; feet counted by
+  the 1 mm rule only; Run Solver's re-placement moving a port the user
+  moved, never moving back, moving every run, moving a port with no mark,
+  or reading the mark by edge number alone; Antenna from Selection marking
+  no port, or only a wire model's (a wire you drew never re-placed), or
+  writing the mark onto your wire; a closed wire, or edges not end to end,
+  judged as a chain; the repair keeping the middle edge; the feed chosen
+  before the sweep is set; the sweep reported first; a one-edge model never
+  judged; Run Solver's pre-run check without its call; the centre line
+  stopping short of, or starting inside, an end cap — and 3 of the gate's
+  own fixtures: all 31 caught by named checks, none by a crash, and each of
+  the 42 new checks (40 in antenna_from_selection, 2 in wire_from_solid)
+  failed by at least one. Review 4's fixes (record
+  `fix4-final-2026-10-26/mutations/`), one mutant per new check: loads
+  ignored, lines ignored, the mark never cleared, the Report-view line
+  without why, and each of the three paths without its call (the Isolation
+  Matrix command's caught in gui_smoke) — each caught by its named check;
+  "a ground plane on ANY solver" (the reviewer's own mutant) changes
+  nothing, because the trial build also refuses a foot for a solver
+  without a ground plane — the default is guarded twice — so the mutant
+  breaking both guards was run instead, and the two-solver check caught
+  it.
+
+### Added — the current, voltage and power of every lumped load (NEC-2): Results ▸ Loads
+
+> A coil, a trap or a resistor is chosen by its current rating, its power
+> rating and the voltage it must stand off, and EMStudio showed none of them:
+> the run notes said where each load landed and its impedance, nothing about
+> what it carries. NEC-2 had printed the answer all along — with no PT card it
+> writes the current on every segment and a power budget at every swept
+> frequency — and nothing read it. (Lumped loads first ship in this release.)
+
+* **Results ▸ Loads** (NEC-2 and openEMS runs with a lumped load; every other
+  result's tab list is unchanged):
+  * a plot of each load's **share of the power delivered to the feed** (and
+    all loads together) against frequency, with the red frequency cursor —
+    click or drag on the plot, or use the tab's own slider, to pick a sweep
+    point;
+  * a table at that point: each load's impedance, **current (A rms)**,
+    **voltage across it (V peak)**, power, share of the delivered power, its
+    highest share over the sweep and where, and the **stress inside it** —
+    the voltage across each element of a series R-L-C, the current in each
+    branch of a parallel one (an element that is absent under NEC-2's
+    "0 means absent" rule shows "—");
+  * one budget line: delivered = loads + wire (conductor) loss + transmission-
+    line network loss + the rest. The rest is **NEC-2's own RADIATED POWER**
+    (not delivered minus the loads, which on a low-efficiency antenna is
+    mostly rounding noise — see "What it is worth"), labelled **"radiated"**
+    in free space and over perfect ground and **"radiated + absorbed by the
+    ground"** over a finite ground (NEC-2 computes it as a remainder and
+    cannot tell the two apart there). The wire term appears only when a wire
+    has a finite conductivity, and says "below resolution" when it is under
+    the 5-figure print noise;
+  * a **Delivered power** box (1 W by default): powers scale with it,
+    currents and voltages with its square root. It is remembered as a user
+    preference, never saved in the document. **Export CSV…** writes every
+    load at every frequency at that power.
+* **An openEMS run with a load fills the same tab** from its own probes (see
+  *lumped loads on openEMS* above), and writes the same note line and
+  `loads.csv` (see *the "Loads at …" note line and `loads.csv`* below): the
+  same table, plot, power box and
+  Export CSV…, with openEMS's own caveat (each frequency checked against the
+  element as written; a frequency that fails shows no number) and a budget
+  whose remainder is the delivered power less the loads — no wire or line
+  term, and none of the NEC-2 segmentation advice below. A `gui_smoke`
+  check drives the tab with an openEMS read-out (a line and a box load).
+* Every number is **per watt DELIVERED to the feed** — NEC-2's input power,
+  every excited port together. Mismatch loss is excluded: with a matching
+  network at the feed that is what the antenna gets. Currents are RMS (a
+  part's current rating), voltages peak (breakdown); `loads.csv` carries both.
+* **One note line** in the results pane and the Report view, at the same
+  sweep point the pattern is taken at, in that choice's own words ("best
+  match", or "band centre: S11 flat" on a flat sweep — a heavily loaded
+  antenna's case). **`loads.csv`** beside `port_1.csv` in the run folder: one
+  row per load per frequency, per 1 W delivered.
+* **A run-time check, always on.** At every frequency the loads' total
+  ½|I|² Re Z must equal NEC-2's own STRUCTURE LOSS within 5 × 10⁻⁴ (with
+  Conductor wires: must not exceed it), and NEC-2's own budget must be
+  physical — a frequency where its RADIATED POWER (or NETWORK LOSS) is below
+  zero by more than 5 × 10⁻⁴ of the input power, i.e. where NEC-2 loses more
+  than it is given, is refused too (measured: a coil on a one-segment wire
+  between 21-segment wires showed "104 %" of the delivered power before this
+  rule). A frequency that fails shows **no load numbers at all**, with an
+  amber warning naming the frequency and the reason — never a partly wrong
+  number. It is a SUM check: it cannot tell which load is wrong, a small load
+  read one segment off moves it only ~2× past its limit, and a lossless load
+  (R = 0) is not checked at all (0 W = 0 W). Where the read-out looks for
+  each load is pinned by EMStudio's validation gates, on their test models —
+  the run-time check itself cannot see a lossless load, or a small one read
+  in the wrong place.
+* **What it is worth.** The read-out reproduces NEC-2 to ~10⁻⁴ — but NEC-2's
+  own answer depends on the **segments around each load**, and EMStudio
+  segments each edge at the HIGHEST swept frequency with a one-segment floor.
+  On the gate's 2.4 m whip with a 25 Ω + 300 µH coil at mid-height, at
+  1.8 MHz, the default `SegmentsPerWavelength` (40) put the 90 mm coil
+  between two 1155 mm segments, and the coil came out at **68 %** of the
+  delivered power with its current 17 % low; with the segments either side
+  about as long as the coil's own (89 / 90 / 96 mm), **98.8 %**. Doubling
+  `SegmentsPerWavelength` to 80 changed nothing there — every edge was
+  already one segment. At 7.1 MHz on the same whip (a 39 µH + 3 Ω coil,
+  segments already matched) the coil's share still moved from 52.1 % to
+  53.5 % from 26 to 255 segments, and to 53.9 % at 509 (about 3.5 % of
+  itself; its current 4.17 → 4.24 A rms at 100 W). **Before choosing parts,
+  raise `SegmentsPerWavelength` until the GW cards in `case.nec` give the
+  wires either side of each load segments about as long as the load's own,
+  and check the numbers settle.** A load is NEC-2's ideal element at one
+  point — no self-resonance, no parasitics; type a real coil's loss as its R.
+* **Worked example** (one run: the gate's 2.4 m whip over perfect ground with
+  a 2 Ω + 20 µH base load, a 5 Ω + 39 µH coil at mid-height and a
+  20 kΩ ∥ 30 µH ∥ 15 pF trap near the top, at its best-match 7.3 MHz, 100 W
+  delivered): the trap carries 0.088 A rms of line current with 1976 V peak
+  across it, but **1.02 A rms circulates in its coil and 0.96 A rms in its
+  capacitor — 11.5 and 10.9 times the line current** — and it burns 97.6 W;
+  the coil carries 0.38 A rms with 972 V peak across it. Whole-load numbers
+  alone would under-rate that trap's capacitor by an order of magnitude.
+* **Never fails a run.** A read-out that cannot be built (an output it cannot
+  read) is a warning in the results and no Loads tab; the impedance, S11 and
+  patterns are as solved. This matters beyond Run Solver: the Pro System
+  Matching Designer's live sweep solves the document's own analysis, loads
+  included.
+* **nec2++** evaluates every load's L and C 14.55 ppm high (the ratio of
+  necpp's two constants: its wavelength from c = 1/√(μ₀ε₀), its reactance
+  from NEC-2's 299.8 × 10⁶; measured 14.6–14.8 ppm on the Windows build). The
+  read-out uses that figure for **any** binary that calls itself nec2++ (AJ's
+  call, 2026-10-25) —
+  the constants are in necpp's source, so EMStudio's one-click Windows build,
+  a macOS build compiled from necpp master and a distribution's package all
+  carry them — and NEC-2's own for nec2c. Without it a correct high-Q trap
+  was refused at 16 of 19 frequencies on nec2++. A nec2++ build patched to
+  NEC-2's constants (none is known) would be read 14.55 ppm off: a lossy
+  high-Q trap near resonance would be refused there, and a lossless trap's
+  (R = 0) voltage and branch currents near resonance could be off by
+  percent with nothing to refuse them.
+* Not done: the PDF report has no loads table; forward power (from a
+  mismatched source) is not offered, though `loads.csv` carries |S11| on a
+  single-port run (NEC-2, and openEMS on a one-port analysis) so it can be
+  derived; NEC-2 runs without loads get no power
+  budget; the AI assistant does not read the loads; nothing warns when the
+  segments either side of a load are much longer than its own (the case
+  above — the check reproduces NEC-2 and cannot see it; a follow-up by AJ's
+  call, 2026-10-25). On a screen about
+  768 px tall a 3-load run's Loads tab is squeezed below its own floors
+  (drag the splitter, or maximise the dialog). The tab's GUI was exercised
+  on FreeCAD 0.21.2 (Qt 5) offscreen on Linux only — not on FreeCAD 1.1 (Qt 6)
+  or on Windows; with an openEMS read-out, only through the `gui_smoke`
+  check above.
+
+### What can change for an existing document (load read-out)
+
+* **Nothing for a document without a load**: the deck is byte for byte the
+  same (the feature adds no card), no read-out is built, no note, no warning,
+  no `loads.csv`, and the results dialog has exactly the tabs it had (frozen
+  in `gui_smoke`).
+* **A document with loads** (development builds only — loads are
+  unreleased): the deck, Zin, S11, VSWR, Smith, the patterns and the Currents
+  tab are unchanged. Added: one note line, the Loads tab, `loads.csv`, and — if
+  the run-time check refuses a frequency — an amber warning. The pane shows
+  the first four notes and counts the rest ("… and N more"), and the read-out
+  line comes LAST (after each load's placement note, any Fixed R + jX caveat,
+  junction or ground-snap note) — so with four loads, or fewer loads plus any
+  of those notes, it is the read-out line that moves into "… and N more"; it
+  stays in the tooltip, the Report view and Results ▸ Loads. The results
+  dialog opens TALLER when it has a Loads tab (up to the screen's height),
+  because a plot over a table over the run notes did not fit 820 × 600: in
+  the first layout the plot came out 0 px tall. On a screen about 768 px
+  tall a 3-load run's Loads tab is still squeezed below its floors (drag the
+  splitter, or maximise). Every other result opens at 820 × 600 as before.
+* **Nothing is saved in the .FCStd**: no new property; the Delivered power box
+  is a user preference (`LoadsDeliveredPowerW`).
+* `circuit_impedance` moved to `emstudio/objects/load_circuit.py`;
+  `emstudio.objects.load` re-exports the same objects, so scripts using
+  `load.circuit_impedance` are unaffected (its new `omega_scale` argument
+  defaults to 1).
+
+### Validation (load read-out)
+
+* New FAST gate **`load_power_parse`** (python3 only — no FreeCAD, no solver;
+  CI runs it; 124 checks executed, 51 in the source): REAL output of nec2c
+  1.3.1 and of nec2++ 2.3.4 run on the Windows VM (21 files from 14 decks,
+  plus the lumped-load gate's LPDA pair: 23 that must pass, and 2 — one deck
+  on both engines — that must be refused; each pinned by SHA-256 and by its
+  banner). On every passing file no frequency is refused (sum-check residual
+  worst 6.2 × 10⁻⁵ on nec2c, 4.7 × 10⁻⁵ on nec2++); each load's current is
+  NEC's row at the segment the gate locates from the deck's GW coordinates
+  (the table's SEG column is the GLOBAL index — read as local, the whip's
+  coil was lost); delivered power is the total over both ports of a two-port
+  deck (the first port's row alone is 45.9 % short); per-watt numbers agree
+  between a 1 V and a 10 V drive to 6 × 10⁻¹⁶; element stress against hand
+  formulas, absent elements "—"; a Q-200 trap on a sweep from 13.9915 MHz in
+  1 kHz steps is NOT refused on either engine, nor when its nec2++ output is
+  read as an unmeasured nec2++ build — the gate shows that evaluating at
+  NEC's printed labels (36 ppm off) would refuse 18 of 19, and nec2++ read
+  without its offset 16 of 19; the budget's remainder equals NEC-2's own
+  RADIATED POWER to 10⁻⁹ of ITSELF at all 239 fixture frequencies, including
+  a VLF mast whose efficiency is 6–9 × 10⁻⁵, where delivered minus the loads
+  would be 47 % (nec2c) and 70 % (nec2++) off it; NEC-2's own budget
+  unphysical (RADIATED POWER −4.3 % of input, both engines) refused by name,
+  a NETWORK LOSS edited below zero refused, a RADIATED POWER edited to
+  −10⁻⁴ of input shown as "below resolution"; comment cards that say
+  "Frequency: 7.1 MHz" and "CURRENTS AND LOCATION" echoed in the output
+  header — 13 blocks, nothing refused, on both engines (an unanchored reader
+  counts 14); Conductor wires (one-sided check, wire loss above and below
+  the print resolution and at the 5 × 10⁻⁴ boundary from both sides; a
+  lossless coil on copper wires "nothing to compare"); a load on a
+  transmission-line end, PEC and Conductor; refused by name at that
+  frequency only: a NaN row, a missing budget, a missing table, a currents
+  header whose REAL and MAGN columns are swapped, a dropped row, a MAGN that
+  disagrees, a sweep frequency 1 kHz off its block; refused at EVERY
+  frequency (the alignment is by order): a truncated file and an FR card that
+  does not match the output; the run-time guard fed a load one segment off,
+  on PEC and on Conductor wires; `loads.csv` (every row counted, every column
+  — the element-stress columns and |S11| too — at 100 W, |S11| empty on a
+  two-port run); the note line, its figures pinned as literals. Every error
+  the gate accumulates turns a NaN into a failure (a NaN used to vanish in
+  `max()` and print "worst 0").
+* `lumped_load_nec2` section 12, through the product on the machine's
+  engine: at the feed, share = R_L / (Re Zin_bare + R_L) for three load types
+  and a 2 kΩ terminator (worst 6.7 × 10⁻⁵ nec2c, 7.7 × 10⁻⁵ nec2++, limit
+  10⁻³), the current the source's, and the terminator's flat S11 named "band
+  centre"; off the feed, the coil current from two-port theory on two BARE
+  decks, I = Y21 / (1 + Y22 Z_L), at five coils including two LOSSLESS ones
+  (the loads the run-time check cannot see — counted as "nothing to
+  compare", never "checked"), with a tolerance that scales with
+  |Y22 Z_L| / |1 + Y22 Z_L| (up to 205 near the coil's resonance; worst error
+  8.6 × 10⁻⁴, 2 % of its tolerance); two and three loads through Run, every
+  current equal to NEC's row at the segment the gate locates, and
+  `loads.csv`'s currents and powers equal to the run's own read-out; a
+  copper whip's wire loss against the closed-form skin effect summed over
+  every segment (worst 4.8 × 10⁻⁴ nec2c, 5.8 × 10⁻⁴ nec2++); the
+  finite-ground label; the run-time guard refusing a trap read one segment
+  off, with no number in the note; a read-out it cannot build is a warning,
+  not an exception; and the Q-200 trap on the non-round sweep through Run,
+  not refused. **Green on nec2c (FreeCAD 0.21.2 and 1.1.4, Linux) and on
+  nec2++ (FreeCAD 1.1.3, the Windows VM): 127 checks executed, 213 engine
+  runs on each.**
+* `gui_smoke` +1 (FreeCAD 0.21.2, offscreen, the dialog opened as on a
+  1920 × 1080 screen): every number cell and the element-stress cell parsed
+  back and equal (to 3 significant figures) to the read-out through the
+  test's OWN scale at 1 W and 100 W; the box remembered in the preference;
+  the plot's curves 100 × each share; the budget line's remainder equal to
+  NEC-2's RADIATED POWER read from `case.out` by the test, and the tab's
+  wording for a finite ground, a wire term below resolution and "nothing to
+  compare"; the plot and the table visible at the size the dialog opens at;
+  a click on the plot moving the table and the cursor, and a drag moving the
+  slider during the move; a refused frequency showing "—" in every number
+  cell and no budget, and the reason, even when the object still carries
+  numbers; the tab following the shared pattern selection one way over five
+  patterns; its own slider with no pattern at all; and a load-free run's
+  tabs unchanged, with no read-out, no read-out note or warning and no
+  `loads.csv`.
+* **Mutation testing.** The build: 49 mutations, all caught by named checks,
+  none by a crash — 48 on Linux (41 in the product — the global-SEG key, the
+  local count off by one, the ½ dropped, |Z| for Re Z, mid-band Z, the first
+  table for every frequency, one port's power for the total, RMS and peak
+  swapped, I scaled with P, the guard off or 100× wider, the ground label,
+  the printed label for the FR card's frequency, nec2++'s offset ignored or
+  applied to any nec2++, the absent-element rule, the parser's column /
+  sequence / MAGN / NaN rules, the read-out made fatal, the note's words, and
+  eight in the dialog — and 7 in the gates' own references) and 1 on the
+  Windows VM (nec2++'s offset ignored: only nec2++ can show it through Run).
+  **The review round** (three reviewers, one round) found 14 of the gate
+  reviewer's own 17 mutants passing every gate — NaN values dropped by
+  `max()`, the Conductor guard never shown refusing, `loads.csv` checked
+  without its numbers, the budget line, the stress at 100 W and the plotted
+  data never read by the GUI check, the product's own formatter used as the
+  reference; the gates were tightened and those mutants, with one for every
+  new check, were run again: **31 mutations, all caught by named checks, none by a crash** — the gate reviewer's 16 (11 product mutants and 5 in the dialog), 12 for the checks this round added (the remainder taken as a difference, the unphysical-budget refusal off or 10× wider or blind to NETWORK LOSS, nec2++'s offset for the measured build only, the parser's frequency line and currents banner unanchored, |S11| kept on two ports, the note's "every frequency the check passed" at none, "below resolution" never set or never shown, a drag that does not move the slider) 1 in the FAST gate's own reader, and 2 against the new `capability_counts` claim (the doc's number wrong; a check added without the doc). Record
+  `build-logs/load-current-power-2026-10-20/build/mutations/` and
+  `build-logs/load-current-power-2026-10-20/review-fixup/mutations/`.
+* **What the review round changed in the product**, each measured first:
+  the budget's remainder is NEC-2's own RADIATED POWER (a 15 m VLF mast's
+  "radiated" was 9–47 % off it as delivered minus the loads, up and down
+  with frequency); a frequency where NEC-2's own budget is unphysical is
+  refused (a coil "at 104 %"); an analysis Label that names a frequency
+  ("40m whip, Frequency: 7.1 MHz") no longer makes the read-out refuse every
+  frequency of a correct run (it counted the echoed comment as a 14th
+  block), nor a Label containing "CURRENTS AND LOCATION" drop it; nec2++'s
+  offset applies to every nec2++, not only the measured build; `loads.csv`
+  leaves |S11| empty on a multi-port run (it was port 1's, against the total
+  delivered); a figure that rounds up a digit reads "100", not "100.0"; the
+  Loads tab's caveat gives the segmentation advice above instead of
+  "re-run at 2× SegmentsPerWavelength", which can change nothing.
+* Cost: on a 600-segment, 201-frequency sweep (12.2 MB of output) the
+  read-out takes 1.6 s against a 31.7 s nec2c solve, both measured in one
+  run (`build-logs/load-current-power-2026-10-20/review-fixup/logs/timing.log`).
+
+### Added — openEMS runs with lumped loads: the "Loads at …" note line and `loads.csv`, as NEC-2 runs have
+
+> An openEMS run with a lumped load filled Results ▸ Loads and
+> `result.load_power` from its own probes, but wrote neither of the two
+> things a NEC-2 run writes from its read-out: the one "Loads at …" line
+> under the results summary, and `loads.csv` in the run folder. AJ's ruling
+> (2026-10-25): the same on both solvers.
+
+* **One note line** under the results summary (and in the Report view): the
+  same line, from the same code, as a NEC-2 run's — every load's share of
+  the delivered power, its current (A rms) and its voltage (V peak) at the
+  sweep point the pattern is taken at, named in the same words ("best
+  match", or "band centre: S11 flat" on a flat S11 — one helper,
+  `load_power.pattern_note`, makes that choice for both solvers), the
+  highest share over the sweep, and how many frequencies the read-out's own
+  check refused.
+* **`loads.csv`** in the run folder: the NEC-2 file's columns and header,
+  one row per load per frequency, per 1 W delivered — byte for byte what
+  Results ▸ Loads ▸ **Export CSV…** writes at 1 W. On an analysis with ONE
+  port, `s11_abs` carries the port's |S11| at each frequency, so forward
+  power can be derived (delivered / (1 − |S11|²) from a source matched to
+  the port's z0), as on a single-port NEC-2 run; with more ports, or where
+  the port's sweep is not the read-out's own frequency list, it is empty
+  and the header says "not available for this run".
+* **A frequency the read-out's check refused carries no load reading**, as
+  on NEC-2: its CSV row has every measured cell empty (the load's own
+  impedance stays) and the reason under `refused`; when the note's own
+  sweep point is refused, the line says "not shown" and why.
+* **Writing them never fails a run.** A line or a file that cannot be made
+  is a warning in the run's warnings (the amber channel); the S-parameters,
+  the pattern and the Loads tab are as solved. So is a probe file the run
+  left EMPTY (a run stopped before its probes were written): the read-out
+  is missing, with a warning naming the file — until now that one failed
+  the whole run, though its S-parameters were good.
+
+### What can change for an existing document (openEMS read-out outputs)
+
+* **An openEMS run with a lumped load** (development builds only — openEMS
+  loads are unreleased; v1.14.0 has none) gains the note line and
+  `loads.csv`. Nothing in the deck, the S-parameters, the far field or the
+  Loads tab's table changes; the notes it already had come first, the new
+  line last. On a one-port analysis the Loads tab's Export CSV… carries
+  `s11_abs` too (the same file as `loads.csv`).
+* **A run with no load**: nothing changes (no line, no file).
+* **NEC-2 runs**: nothing changes — the note line's code moved into the
+  shared helper unchanged (its words and sweep point, measured on the
+  NEC-2 gates' own runs; the NEC-2 gate now checks the line's frequency
+  as well as its words).
+
+### Validation (openEMS read-out outputs)
+
+* `lumped_load_openems` (SOLVER), section 4, seven new checks, no new run:
+  * on the section's real run (a 50 Ω load in a strip dipole's gap,
+    0.3–1.5 GHz, 121 points): ONE "Loads at …" line, at the sweep point of
+    the deepest |S11| (the gate's own pick on a resonant sweep), "best
+    match", the read-out's own share, A rms and V pk there (to the line's 3
+    significant figures), the highest share over the sweep, and exactly
+    the shared `note_line`'s words (measured: "Loads at 910 MHz (best
+    match), per 1 W delivered to the feed: 'Load' 28.6 % (0.0757 A rms,
+    5.35 V pk). Highest over the sweep: 'Load' … at 300 MHz. …", the
+    highest share about 74 %: 73.6 to 74.0 % between runs, as openEMS's
+    stop varies — 73.9 % in fix 2's final run);
+  * that run's `loads.csv`, read with the csv module: the openEMS header,
+    1 W delivered, the columns written out in the gate, 121 rows with the
+    read-out's own current, voltage, power and share to 1e-8, nothing
+    refused, `s11_abs` the port's |S11| at each row's frequency — and byte
+    for byte the Export CSV… file;
+  * `s11_abs`: the read-out's list equals the run's |S11| to 1e-12; on a
+    fixture whose port sweep is scaled 1 % off the read-out's frequencies,
+    and on a two-port analysis, it is empty and the header says "not
+    available for this run";
+  * the runner's read-out step itself (`runner._attach_loads`) on a fixture
+    built from that run's probe files, one frequency's delivered power set
+    to −1 W: that frequency, and only it, refused — its CSV row with no
+    load reading and "accepted no power" under `refused`, the note counting
+    it ("Not shown at 1 frequency") — and, refused at the note's own
+    frequency, a line saying "not shown" and why, with no number;
+  * a run folder where `loads.csv` cannot be written: one warning naming
+    `loads.csv`, no exception, the read-out and its line kept;
+  * a result whose `pattern_frequency()` raises (the note line cannot be
+    made): one warning saying so, no exception, no line, `loads.csv` still
+    written, every row;
+  * an EMPTY probe file: one warning that the read-out could not be built,
+    naming the file, no exception, no read-out, no line, no `loads.csv`.
+* Sections 9 and 11 (the microstrips — matched lines, their S11 flat):
+  every loaded run's ONE "Loads at …" line says "(band centre: S11 flat)"
+  exactly when the run's own `pattern_frequency()` says its S11 is flat,
+  and "(best match)" otherwise, at that frequency; at least one run in
+  each section is flat.
+  The gate is now **113 checks (235 executed)** (890 s, 881 s of it
+  openEMS): green on openEMS v0.37.0-rc1 under FreeCAD 0.21.2 on Linux.
+* **Mutations, all caught by named checks**, none by a crash (run on the
+  sections they touch): the fix-up's 7 (the line not added, the file not
+  written, the line taken at the first frequency, a file that cannot be
+  written failing the run, a refused frequency written with numbers, the
+  step never called, the gate's own CSV reader dropping a row), then the
+  second review round's two that had passed — the word always "best
+  match" (in the shared helper: caught by both microstrip sections and the
+  NEC-2 gate; in the openEMS runner alone: caught by both sections) and a
+  note line that cannot be made failing the run — and fix 2's own:
+  `s11_abs` never filled, filled whatever the port sweep's frequencies,
+  filled on two ports, and an empty probe file back to failing the run —
+  every one caught;
+  each new check failed by at least one.
+
+### Added — a run note when a wire end is drawn onto another wire (NEC-2)
+
+> Found by the lumped-load review: the choke recipe first written (and given on
+> the FreeCAD forum) started a coax-shield wire "at the feed point". NEC-2 joins
+> wires only where segment ENDS meet, and EMStudio puts the feed in the middle
+> of a segment, so that shield was a free end — measured with nec2c at
+> 146 MHz: its first segment shows I- = 0, it carried under 1e-10 A, and a
+> choke on it changed Zin by nothing. Run down a mast it still picks up current
+> by coupling, so the model looked plausible. The forum answer was corrected
+> publicly; now EMStudio says so itself.
+
+* **Every NEC2 solve through the runner** (Run Solver, and the Element and
+  Matching Designers' verify runs) **checks every wire END** of the deck it
+  writes. Where one lies on another wire — closer to its centre line than the
+  two radii added, anywhere along it including its ends — without being
+  joined, it adds a **note**, first in the results pane and in the Report
+  view, naming both edges by their Label, the point in mm, and the fix: on a
+  feed or lumped-load segment (a feed or load sits in the middle of a segment,
+  where nothing can join it), give the feed or load its own short edge and
+  join at one END of that edge; otherwise make the point a vertex, keeping
+  both new edges in the wire's material. An end drawn on a thick conductor's
+  SURFACE (a top hat from a mast's rim) is told how far it is off the centre
+  line, which is where NEC-2's wire is. One note per pair of edges; deck wire
+  and segment numbers last, to match the `.nec` file. Two booms drawn from one
+  point on a mast's axis are noted too: they join each other and pass the mast
+  by.
+* **The rule is NEC-2's own, measured on nec2c 1.3.1:** an end is joined when
+  another segment end lies within 1e-3 of the end's OWN segment length,
+  measured as the taxicab distance (|dx| + |dy| + |dz|), at the six
+  significant figures the GW card carries; an end that close to a ground plane
+  is grounded. Nothing else joins wires.
+* Not noted: two wires that CROSS with neither ending there (an insulated
+  crossing is real); conductors that only TOUCH, such as a close-wound coil's
+  turns (insulated wires do touch; only overlapping conductors are noted); an
+  end drawn a hair PAST another wire's end — closer than the radius but
+  further than NEC-2's tolerance, also a free end (snap the vertices
+  together); and an end that lands on a segment boundary by chance — joined
+  at that segmentation, so the note appears only if a later one moves the
+  boundary (a vertex is joined at every segment count). The Antenna
+  Isolation Matrix and the Pro Array Designer, which write their own
+  multi-port decks, run the same check on those decks — see *the
+  multi-port junction note* below.
+
+### What can change for an existing document (the junction note)
+
+* **No deck changes by a byte** — it is a note, not a geometry change (eight
+  product decks frozen in the new gate against the writer before it; the deck
+  written with the report requested equals the one without). A model with a
+  wire drawn onto another now shows a note it did not before; its numbers are
+  unchanged, and were always those of the unjoined wires. All shipped
+  examples and templates give no note.
+
+### Validation (the junction note)
+
+* New SOLVER gate **`wire_junction_nec2`** (FreeCAD + nec2c, 21 nec2c runs,
+  68 checks): every wire end's joined / free / ground state equals nec2c's own
+  SEGMENTATION DATA I- / I+ columns on decks written by the gate — a segment
+  interior, a segment boundary (a real T), a free tip, the tolerance from both
+  sides (0.9e-3 of a segment joins, 1.1e-3 does not), taxicab not
+  straight-line (0.6e-3 along two axes stays free), the end's own segment
+  setting the scale, the deck's rounding (an end 4e-4 m off a wire 100 m from
+  the origin is written ON it), ground, a top hat drawn from a 0.1 m mast's
+  rim, and two booms passing a mast (each boom's I- points at the other; the
+  mast segment keeps only its neighbours); "inside" checked against hand
+  arithmetic (segment, distance to its nearest end, overlap but not touching,
+  a collinear gap not counted, an edge never against itself, a duplicated
+  object one point); and end to end through FreeCAD documents: the forum case
+  (one note by Label with the FEED fix; nec2c on the product's deck leaves
+  the shield free, 7.4e-11 A on it against 0.014 A on the dipole; through
+  `runner.run` too), the corrected recipe (joined, carrying current, no
+  note), a parasitic element (no note), a T top hat whose note appears at 3
+  top-wire segments and vanishes at 4 exactly as nec2c's join does, a strap
+  from a choke's centre (the note names the LOAD), a strap on a ground-fed
+  whip's base segment (the FEED fix) and straps on a non-feed and a non-load
+  segment (the vertex fix, neither named), every note's distance and deck
+  numbers against the gate's own arithmetic, and `runner.run` putting the
+  junction note before the load's. **50 mutations (41 in the product, 9 in
+  the gate's own reference reading), all caught by named checks (none by a
+  crash), and each of the 68 checks failed by at least one**; record in
+  `build-logs/wire-junction-2026-10-18/`.
+* **One adversarial review round, three reviewers** (engine against nec2c,
+  gate honesty, docs). Upheld and fixed: an end drawn off the centre line at
+  another wire's end or vertex was never noted (and the vertex advice could
+  hide it); touching conductors were noted (386 notes on a close-wound coil);
+  "the centre of its edge" was wrong for a ground-fed monopole's base feed; a
+  wire noted against itself; a duplicated object's copies counted as extra
+  points; the candidate search went quadratic on one plane; seven gate gaps
+  (the forum case never through the runner, the feed and load advice never
+  tested where it must NOT appear, the product's ground flag, the note's
+  numbers, a rounding probe too coarse to tell six figures from seven, an
+  overclaimed check label, an unchecked frozen-deck count); and the docs'
+  claims to match.
+* ⚠ **Found while measuring** (two of them since fixed — the near-miss deck
+  is refused and the floating base written on the ground BEFORE nec2c runs,
+  see *the connection check* below; the runner's timeout is its own fix):
+  nec2c 1.3.1 **hangs**, growing without limit, on a deck where a wire end is
+  within its own segment's join tolerance of another segment end but outside
+  that segment's (a near-miss between a long segment and a short one); the
+  reverse near-miss exits 255 with "SEGMENT CONNECTION ERROR" and an empty
+  message. The runner's 600 s timeout cannot stop the hang, because it is
+  checked only when nec2c prints a line, and nec2c prints none. Separately, a
+  monopole whose base is drawn up to 1 mm above a ground plane is fed as a
+  base-fed monopole while nec2c leaves that base floating, with no note.
+* ⚠ **Measured on nec2c 1.3.1** (Linux); nec2++ 2.3.4 (the Windows
+  engine), measured since on the VM, joins wires the same way — but it
+  refuses outright any wire that ENDS on another wire's interior, even at a
+  segment boundary nec2c joins ("WIRE #m INTERSECTS WIRE #n") — EMStudio now
+  stops such a model before the run when the engine is that nec2++ build,
+  see *nec2++'s intersection refusal* below.
+  The gate runs on both engines since 2026-10-20: on nec2++ it checks those
+  decks as nec2++'s refusal (see *the three NEC-2 solver gates run, and
+  pass, on nec2++* below).
+
+### Added — NEC-2: a connection nec2c cannot solve is refused before it runs, and a base a hair off the ground is written ON it
+
+> Found while measuring the junction note: NEC-2 joins a segment end to the
+> FIRST other segment end it finds — in deck order, from the next segment on
+> — within 1/1000 of its OWN segment length, and a junction works only if
+> those pointers close into a ring. Two ends that nearly meet, one on a long
+> segment and one on a short one, are joined from one side only: nec2c then
+> exits 255 with "SEGMENT CONNECTION ERROR" — written only into its output
+> file, so EMStudio showed "nec2c exited with code 255" over an EMPTY output
+> tail — or never finishes, growing memory without limit. And EMStudio fed
+> any monopole base within 1 mm of a ground plane at its base while NEC-2
+> grounds an end only within 1/1000 of its segment: a quarter-wave whip drawn
+> 0.15 mm up FLOATED, Zin 56.9 - j3614 ohm instead of 40.5 + j23.7, with no
+> word of it.
+
+* **Refused before nec2c starts, in words** (a new `ConnectionModelError`):
+  the writer works out nec2c's own connection table — read from nec2c
+  1.3.1's source (nec2++ 2.3.4, the Windows engine, has the same code), on
+  the deck's own six-figure coordinates, with a grounded end moved to z = 0
+  in deck order as nec2c moves it — and walks every junction the way nec2c's
+  basis functions do. A deck nec2c cannot run is not written: two ends joined
+  from one side only, an end joined one-sidedly onto a point part-way along
+  another edge (a segment boundary EMStudio made, not a vertex you drew), a
+  wire joined to an end that NEC-2 puts on the ground while its own end stays
+  up, a wire that goes below the ground plane, and one lying in it (both exit
+  255 in nec2c, with no message EMStudio showed). The message names both
+  edges by Label, gives the points in mm, the gap and each side's tolerance,
+  and the fix: snap the two ends together (draw both edges to one shared
+  vertex); for a point part-way along an edge, make it a vertex of that edge
+  first; keep every point at z >= 0; lift a wire lying along the ground.
+  Every NEC-2 deck the product writes from a document refuses — Run Solver
+  (whose preflight shows the message before any dialog, and never offers to
+  rebuild a solid for it), the pattern pass, the Element and Matching
+  Designers' verify runs, the **Antenna Isolation Matrix** (and the co-site
+  dialog's isolation button) and the Pro **Array Designer** — and, since
+  *the direction-finding manifold* fix below, the decks Pro RF Direction
+  Finding's live manifold writes for itself.
+* **A base drawn a hair off the ground plane is written ON it.** With a
+  ground plane, a BASE — a vertex you drew (never a point where a curve is
+  cut into straight pieces), with a wire rising from it and none coming
+  down to it — within 1 mm of z = 0 that NEC-2 would leave floating (or
+  refuse, when it is under the plane) is written at z = 0, fed or not, so
+  the base feed EMStudio puts on a fed one is a base feed in NEC-2 too; and
+  the reverse, on long segments — a FED wire whose base NEC-2 grounds by its
+  own rule but is more than 1 mm up (a 40 m vertical of 11 segments drawn
+  2 mm up, which NEC-2 grounds within 3.6 mm) is written at z = 0 and fed at
+  its BASE, where it was fed at its centre (measured at 1.8 MHz: 66.7 -
+  j29.5 ohm instead of the base-fed 34.6 - j15.6). Every end of that
+  junction — every end nec2c joins there — moves with it, so a sloper drawn
+  from the whip's base stays joined, and a lumped load at the feed moves
+  with the feed. A base that a wire leaves LEVEL (a radial drawn along the
+  ground) is NOT moved — that wire would then lie in the plane, which NEC-2
+  refuses — and the note says so instead. One run note per point — the
+  edges, the point drawn, NEC-2's tolerance and why — in the results pane
+  and the Report view; for the Antenna Isolation Matrix in its summary (the
+  co-site dialog's isolation button: at the head of its Report tab — see
+  *the multi-port junction note* below), for the Pro Array Designer in its
+  verify warnings.
+
+### What can change for an existing document (the connection check)
+
+* A deck changes only where this entry says: one nec2c could NOT run now
+  stops with a message instead of exit 255 or a hang, and a base the snap
+  moves is written on the ground, with a note. Everything else is **byte for
+  byte as before** — every shipped NEC-2 example and template (13
+  documents, 19 decks with the Isolation Matrix models; nothing snapped) and
+  fifteen documents frozen in the new gate: a base at 0, one inside NEC-2's
+  tolerance, one 1.5 mm up, one in free space, a whip drawn top-down at 0, a
+  parasitic at 0, a wire lying 0.5 mm up, an unfed long vertical 2 mm up
+  (NEC-2 grounds it anyway), a helix drawn from z = 0 with six chord
+  vertices within 1 mm of the ground (byte for byte but its EX card, on its
+  foot chord since the curve-feed fix), a curve hanging to 0.3 mm above it, a
+  polyline climbing from 0, and three bases a wire leaves level (held, with
+  a note). Two drafts of the snap changed models that were right — it
+  pulled the helix's chord vertices onto the ground, and dragged a level
+  radial into the plane, turning a deck nec2c ran into a refusal; both
+  found in review and gated.
+  Forcing a perfect ground under the shipped dipole, Yagi, LPDA or co-site
+  pair (centred on z = 0, so partly under the ground or lying in it) is
+  refused by name — nec2c exits 255 on every one of those decks.
+* A model with a base drawn 0 < |z| <= 1 mm off a ground plane, where
+  NEC-2 would not have grounded it, or a fed long-segment base NEC-2 grounds
+  beyond 1 mm, now solves with that base ON the ground (and, for the latter,
+  fed at its base) — a different, and the intended, answer — with a note.
+
+### Validation (the connection check)
+
+* New SOLVER gate **`nec2_connection_check`** (FreeCAD + nec2c, every run
+  under a 30 s timeout and a 512 MB memory cap; 220 nec2c runs, 149 checks,
+  ~35 s as of this entry — *nec2++'s intersection refusal* below adds its
+  part 4): on every hand deck nec2c runs, the product's connection table
+  equals nec2c's own SEGMENTATION DATA I- / I+ for EVERY segment and nothing
+  is refused (snapped ends, gaps outside and inside both tolerances, a T
+  onto a boundary, three ends, booms at a boundary, a 0.5 mm segment whose
+  ends both lie inside a 1 m segment's tolerance, a gap 100 m out that the
+  deck's six figures close, grounded whips, the ground-order case whip
+  first, a 40 m vertical 2 mm up), and the junction note's state of every
+  wire end equals nec2c's; on every deck the product refuses, nec2c really
+  fails the way the product says — exit 255 with its CONNECTION ERROR text,
+  or never finishing (killed by the cap), or a GEOMETRY DATA ERROR — with
+  the right kind, the right two wires, and a message that names both and
+  gives the fix (including the "several ends" case, a curve's chord vertex,
+  and an in-plane wire's own segment number); fixed-seed sweeps of 120
+  random decks and of 60 more over a ground plane (straps at grounded
+  bases in random deck order) agree with nec2c on "refuse / run" every
+  time and on the whole table wherever nec2c ran, each required to contain
+  enough of every outcome to mean something; a 300-wire, 900-segment deck
+  checks the candidate grids at scale. End to end: `write_nec` refuses a
+  near-miss document by Label and writes no deck, `runner.run` refuses it
+  starting no solver process, the deck it would have written makes nec2c
+  exit 255, and the Isolation Matrix builder refuses it; a whip 0.3 mm up
+  or under, drawn either way round, and an unfed parasitic are written at 0
+  (byte for byte the deck drawn at 0) and nec2c grounds them where the
+  pre-feature decks floated (Zin 46.4 - j2892 ohm at 70 MHz against
+  33.6 - j17.4) or exited 255; the 40 m vertical moves from its centre feed
+  to its base, a base coil with it, and the Isolation Matrix feeds it at
+  its base too; coincident ends move together; three bases a wire leaves
+  level are held, with a note; every note through `runner.run` (next to a
+  junction note), the Isolation Matrix result and summary and the Array
+  Designer's warnings, once each; fifteen decks the snap must not touch
+  are byte for byte the pre-feature writer's. A new gui_smoke check: Run
+  Solver's preflight shows the refusal and never offers the solid repair.
+  **68 mutations (58 in the product, 10 in the gate's own reference
+  reading), plus the preflight one in gui_smoke, all caught by named checks
+  (none by a crash), and each of the 149 checks failed by at least one.**
+  The first run missed three: the end order and the below-ground line
+  became probes, the third was equivalent (dead code, deleted). Record in
+  `build-logs/nec2-connection-2026-10-18/` (probes, scan, mutate.py,
+  mutation-rows.json, coverage.txt, gate-clean.log).
+* **One review round, three reviewers** (the engine against nec2c's source
+  and nec2c itself, gate honesty, docs and behaviour). Upheld and fixed:
+  two drafts of the snap that changed models that were RIGHT — one pulled a
+  helix's chord vertices 0.8-0.9 mm up onto the ground (the helix drawn
+  from z = 0; Zin 0.25 + j0.48 -> 0.25 - j4.03 ohm), the other dragged a
+  radial leaving a whip's base level into the plane, turning a deck nec2c
+  ran into a refusal; the grounded-end advice wrong where the base is
+  beyond 1 mm; a chord vertex called an edge's "end"; the Array Designer
+  printing each note twice; one candidate grid scanned whole for long
+  segments (12 s on 18k chords beside 200 long elements, now 0.35 s); 14
+  gate gaps; and docs quoting 11-segment numbers beside 7-segment
+  tolerances and overclaiming "no byte changes" and "every deck path". The
+  engine reviewer's differential — 15,000 random decks, tolerances from
+  5e-8 to 4e-2 m — found the table equal to a literal transcription of
+  nec2c's code every time, and confirmed that "every junction closes" is
+  exactly the condition nec2c needs: the check cannot refuse a deck nec2c
+  would run.
+* **nec2++ 2.3.4** (the Windows engine), **measured on the VM** (726
+  decks: every hand deck of the gate, the probe decks, the product's and
+  the pre-feature document decks; EMStudio's own argv, CRLF decks, a 20 s
+  timeout each): it connects wires exactly as nec2c — the full I- / I+
+  table equal on all 459 decks both engines run, the snap decks included
+  (the old floating whip floats there too, the snapped one is grounded) —
+  and every deck the check refuses fails in nec2++ as well (78 SEGMENT
+  CONNECTION ERROR, 19 + 40 GEOMETRY DATA ERROR, 10 access-violation crashes
+  after ~18 s where nec2c loops, 7 loops), so no refusal is wrong on Windows
+  either. nec2++ exits 1 with its reason on stderr (nec2c: 255, the text
+  only in the .out file). ⚠ Found doing it: nec2++ 2.3.4 refuses outright
+  any wire that ENDS on another wire's interior or crosses it ("GEOMETRY
+  DATA ERROR -- WIRE #m INTERSECTS WIRE #n"; on by default, no switch) —
+  113 of the decks nec2c runs, a T onto a segment boundary among them; now
+  refused before the run, in words, when the engine is EMStudio's nec2++
+  build (see *nec2++'s intersection refusal* below). Record
+  `build-logs/nec2-connection-2026-10-18/nec2pp/FINDINGS.md`.
+  The gate runs on both engines since 2026-10-20 (see *the three NEC-2
+  solver gates run, and pass, on nec2++* below).
+
+### Added — the wire-junction note in the Antenna Isolation Matrix, the co-site dialog and the Pro Array Designer (NEC-2)
+
+> The junction note (above) ran only on Run Solver's path. The Antenna
+> Isolation Matrix — and the co-site dialog's **From NEC2 matrix…** button,
+> which runs it — and the Pro Array Designer write their OWN multi-port decks,
+> and said nothing. Measured before this change, on the forum case drawn
+> beside a second dipole (two ports, 150 MHz): the Isolation Matrix gave NO
+> note while Run Solver's writer gave one for the same drawing; nec2c left the
+> shield's end free in both drive decks (I- = 0), and the shield carried
+> 7.5e-11 A against the driven dipole's 0.011 A — a loose wire inside an
+> isolation figure the co-site calculator then used. Separately, the co-site
+> dialog's button dropped the isolation run's notes altogether: they reached
+> only FreeCAD's Report view (measured: two ground-snap notes in the result,
+> none in the dialog).
+
+* **The Antenna Isolation Matrix runs the same check, with the same
+  wording, on its own decks** — the wires its drive decks write, after the
+  ground snap, with the solver's ground flag and your Labels. Every port's
+  edge counts as fed, so a wire end drawn onto a port's feed segment gets the
+  feed advice ("give the feed its own short edge and join … at one END of
+  that edge"; for a monopole fed on a ground plane the feed is its base
+  segment). On the forum case the note is word for word Run Solver's. The
+  two models are not always segmented alike, though: here every port's edge
+  gets an odd segment count and counts as fed whether or not it is Excited,
+  and there is no thin-wire cap. So a note's segment numbers and distances
+  can differ from Run Solver's for the same drawing, and occasionally one
+  tool notes an end the other's deck joins. Measured: with port 2 un-Excited
+  and a strap drawn from its centre, Run Solver's deck gives that edge 10
+  segments, puts the strap on a segment end and joins it (no note); the
+  matrix's decks give it 11, leave the strap free and say so. Each note
+  describes the deck it is printed beside. The junction notes come first,
+  then the ground-snap notes — Run Solver's order. They are in the matrix's
+  summary (the NOTE lines that end it), in the Report view once per run, and
+  in the result (`notes`, plus the records in a new `junctions` key for
+  scripts).
+* **The co-site dialog shows them.** After **From NEC2 matrix…**, the Report
+  tab opens with "Isolation from the NEC2 matrix — notes on the model it
+  solved:" and a NOTE line per note, for as long as that matrix is in use:
+  on every Analyze, above the optimizer's plan summary after Optimize, and
+  above "No transmitters to optimize." or a failure message. The status line
+  under the Isolation field says "— N NEC-2 model notes, see the Report tab".
+  Pressing the button again replaces them (none, if the new model has
+  none). Typing an isolation figure goes back to one value for all pairs and
+  takes the notes off the Report tab at once. This also brings the
+  ground-snap notes into the dialog, which until now reached only the Report
+  view.
+* **The Pro Array Designer** carries the same notes among its verify
+  warnings, once each and in the same order, after any element-direction
+  warning (taken from the Z-extraction's own result, not re-derived). Its
+  dialog's Verify builds separate side-by-side dipoles in a scratch
+  document, so from the dialog a junction note appears only when the
+  elements overlap — spacing under two wire radii, which the dialog's ranges
+  allow at the extremes (measured: 0.05 λ at 10 GHz is 1.5 mm, and with
+  1 mm wire each element's end lies inside its neighbour; four junction
+  records, two notes). Otherwise the note matters for `drive_array`
+  run from a script on your own document.
+* On Windows, nec2++ refuses outright any wire that ENDS part-way along
+  another wire's centre line ("WIRE #m INTERSECTS WIRE #n"), so a model like
+  the forum case never reaches the note there: EMStudio stops it before the
+  run, in words, in the Isolation Matrix exactly as in Run Solver (see
+  *nec2++'s intersection refusal* below). Measured on the VM: an end drawn
+  1.5 mm off a 1 mm wire's centre line — inside its drawn conductor, so
+  noted — solves there; 0.5 mm off is refused like an end on the line. The
+  Pro direction-finding manifold shows no junction note: its own decks are
+  judged by the connection check (since *the direction-finding manifold*
+  fix below), but Verify does not show the notes.
+
+### What can change for an existing document (the multi-port junction note)
+
+* **No deck changes by a byte** — it is a note. Nineteen multi-port decks
+  (16 Isolation Matrix and Array Designer drive decks and 3 array verify
+  decks, five documents) are frozen in the gate from the tree before this
+  change; the verify decks match to every byte but their EX voltages, which
+  come from the solve (they matched to every byte on the Linux measuring machine too). The
+  shipped co-site pair example and template give the same drive decks and
+  no note. The isolation numbers are unchanged, and were always those of the
+  unjoined wires.
+* A two-port model with a wire end drawn onto another wire now shows a note
+  in the Isolation Matrix summary, the co-site dialog's Report tab and the
+  Array Designer's warnings. A scripted caller of `isolation_matrix` gets a
+  new `junctions` key, and `notes` may now start with junction notes.
+* A co-site document whose isolation model has a base written onto the
+  ground plane — no junction at all — now shows those notes in the co-site
+  dialog too (the head of the Report tab and the status line); before, they
+  reached only the Report view.
+
+### Validation (the multi-port junction note)
+
+* Gate **`wire_junction_nec2`** grows a part 5 (14 new checks: 55 check
+  sites, 82 executed; 22 nec2c runs of its own plus 19 by the product):
+  the forum case beside a second dipole gets ONE note, word for word Run
+  Solver's for that document, with the FEED fix and the gate's own numbers
+  on the drive deck, the first of the summary's NOTE lines, and nec2c on
+  BOTH drive decks leaves the shield free carrying under 1e-6 of the driven
+  dipole's current (7.5e-11 and 1.3e-11 A against 0.011 A); over ground, a
+  strap from 40 mm up a whip gets the FEED fix and comes before the two
+  snapped bases' notes; a strap from an UNFED reflector's centre gets the
+  vertex fix with no feed named; with port 2 un-Excited, a strap from its
+  centre gets ONE note with the drive deck's own numbers and the FEED fix,
+  nec2c leaves it free in both drive decks, while Run Solver's writer gives
+  none and nec2c joins the strap in ITS deck; two clean dipoles get nothing;
+  each note reaches the Report view exactly once per run (counted: 6 from
+  the matrix over five documents, 4 from the Array Designer); the Array
+  Designer's warnings carry each note once, in order; 16 drive decks byte
+  for byte and 3 verify decks but for their solved voltages (which must be
+  the solve's own, written to nine figures). In the free tree the three
+  Array Designer checks do not run and a "...." line says so (measured on a
+  copy with `emstudio/system` removed: green, 79 executed).
+* **gui_smoke**'s co-site check now presses the dialog's own **From NEC2
+  matrix…** on a real two-port document — two whips 0.3 mm up a perfect
+  ground and a strap whose end sits 1.5 mm off whip A's centre line, inside
+  its drawn conductor, in its feed segment — and reads the three notes back
+  out of the dialog: the Report tab must OPEN with the header and the notes,
+  in order, after the import, a re-Analyze, an Optimize (above the plan),
+  an Optimize with no transmitter, and a failed Analyze and Optimize; a
+  second press on a clean document must leave none; a typed isolation
+  figure must take them off the tab at once. The slot's refusal boxes raise
+  inside the check, so a broken lookup FAILS by name instead of hanging
+  offscreen. No new check, so the gui_smoke count did not change.
+* **41 mutations** (the first round's 27 — 9 in the Isolation Matrix, 3 in
+  the Array Designer's warnings, 4 in the decks, 7 in the dialog, 4 in the
+  gate's own instruments — then the review round's 14 below): 39 caught by
+  named checks, none by a crash, and each new check failed by at least one.
+  The two that pass are explained: the dialog printing notes with no matrix
+  in use is masked by the scalar edit clearing them (the two together are
+  caught), and the gate's deck compare made blind lets a changed deck
+  through, which is what that probe shows. Record in
+  `build-logs/nec2-isolation-junction-note-2026-10-20/`.
+* **One adversarial review round, three reviewers** (engine and gate, gate
+  honesty, docs). Upheld and fixed: the new gui_smoke assertion solved a
+  strap ending ON whip A's centre line, a deck nec2++ refuses, so the co-site
+  check went red on native Windows (measured on the VM: "WIRE #1 INTERSECTS
+  WIRE #3"); the strap now ends 1.5 mm off the axis, which both engines
+  solve and which is still noted. Six gate gaps, each shown by a mutant that
+  passed or hung (and did so again on the tree as it was before the review): notes judged on Run
+  Solver's model instead of the drive decks; only port 1's edge counted as
+  fed (a seventh, written here: only Excited ports' edges); every note echoed
+  twice; the notes at the TAIL of the Report tab; a clean re-import keeping
+  the old notes; and a refusal box that hung gui_smoke offscreen. Three
+  dialog paths that dropped or misplaced the notes (after Optimize, with no
+  transmitter, after a failure) and one that kept them on the tab after a
+  typed isolation figure. And the docs' claims: "word for word Run
+  Solver's", "first" in the summary and the Array Designer's warnings, a
+  junction "cannot occur" from the Array Designer's dialog, a missing
+  What-can-change bullet for snap-only documents, the button's analysis
+  lookup, and "over a ground plane the feed is the base segment".
+* Run on Linux: the gate under FreeCAD 0.21.2 and 1.1.4 (82 checks each);
+  `nec2_connection_check`, `isolation_nec2`, `array_nec2`,
+  `lumped_load_nec2` unchanged and green; gui_smoke 46/46 under 0.21.2
+  offscreen. **On the Windows VM** (FreeCAD 1.1.3, EMStudio's nec2++ 2.3.4):
+  gui_smoke 46/46 through `tests/run_pro_freecad.py`, the co-site check
+  included, and `isolation_nec2` green; the pre-review tree's gui_smoke
+  fails there on the co-site check alone, with nec2++'s INTERSECTS refusal,
+  as the review measured. The check writes its header's em dash as an
+  escape: a runner that read gui_smoke.py with a plain `open()` — cp1252
+  inside FreeCAD on Windows, measured — turned a literal one into three
+  characters and failed a correct dialog. The wire-junction gate itself
+  runs nec2c and is not run on Windows.
+
+### Added — nec2++ (EMStudio's Windows engine): a wire ending on another, or crossing it, is refused before the run, in your names
+
+> nec2++ 2.3.4, the NEC-2 engine EMStudio's one-click install puts on
+> Windows, refuses any model in which a wire ENDS part-way along another
+> wire, crosses it or runs inside it — "GEOMETRY DATA ERROR -- WIRE #m (TAG
+> ID #m) INTERSECTS WIRE #n" in deck wire numbers, after the run had
+> started — even where nec2c runs the model: measured on the VM, 113 of the
+> connection-check decks nec2c runs, among them a T exactly onto a segment
+> boundary, which nec2c joins as a real junction. Until now this was only
+> documented. And a run the engine stopped lost its junction notes: they
+> were built only after a successful run.
+
+* **Refused before the run when the engine is EMStudio's nec2++** — the
+  same `ConnectionModelError` as the connection check, on every NEC-2 deck
+  path that check covers: Run Solver (its preflight shows it before any
+  dialog), the pattern pass, the Element and Matching Designers' verify
+  runs, the Antenna Isolation Matrix (and the co-site dialog's **From NEC2
+  matrix…**) and the Pro Array Designer — before any solver process starts.
+  The message names both edges by Label and the point in mm, says what
+  nec2++ objects to, and gives the fix: for an end on another wire, make
+  that point a vertex of the other wire (draw it as two edges meeting there,
+  both kept in its material) so the wires meet END to END, which nec2++ and
+  nec2c both join; for a crossing, a vertex of BOTH, or re-route so the
+  centre lines pass more than the two radii apart; for wires running inside
+  each other, meet only end to end. Where the other wire carries a feed or
+  a lumped load — anywhere along it, not only at the feed — splitting it in
+  two would MOVE the feed (a port feeds the middle of the edge it names), so
+  the message says to draw it as THREE edges instead, the middle one
+  carrying the port, centred where the feed is now and ending at the
+  junction (inside the feed's own segment: give the feed its own short
+  edge — the forum shield-wire case); on a whip fed at its base, keep the
+  port on the piece on the ground. An edge running into itself (coil turns
+  drawn touching) is told to re-route or take a thinner radius; an edge too
+  short for the deck's six figures — zero long in the deck, which makes
+  nec2++ refuse wires far from it — is named as the cause. Each line ends
+  with the message nec2++ gives for that pair in this deck (the first line's
+  is the one it stops on). A model with connection problems as well gets
+  both lists in one message.
+* **nec2++ 2.3.4's own rule, transcribed — and held to its verdicts.** Read
+  from nec2++ 2.3.4's source (upstream tag v2.3.4, the commit EMStudio's
+  Windows build is made from — the VM's build tree is at it) and
+  transcribed operation for operation: as each wire is read, the midpoint
+  of its first and last segment must not lie within an EARLIER wire's radius
+  of that wire (unless its end is within that radius of one of the earlier
+  wire's ends); then every pair, by the closest approach of the two centre
+  LINES — within the two radii added, at a point inside both wires (each
+  widened at its ends by the other's radius), an end of one on the interior
+  of the other, or two interiors, is refused. Two ends meeting pass. It
+  reproduces every one of 1,196 verdicts measured on nec2++ (below) — a
+  match on every deck tried, not a proof. So the clearances are not one
+  number: measured with 1 mm wires, an end stopping short of another's axis
+  along its own direction is refused within 1 mm (that wire's radius) and
+  passes at 1.1 mm; one beside the axis is refused within 2 mm (the radii
+  added) and passes at 2.1 mm; a crossing likewise at 1.9 / 2.1 mm; an end
+  oblique to the axis can be refused from further — up to 2.24 mm by the
+  rule, 2.17 mm measured (the message's "more than 4 mm", twice the radii
+  added, clears every case). It even reproduces nec2++ refusing a
+  wire 0.4 m from a zero-length one (nec2++ divides 0 by 0 there and
+  compares the NaN).
+* **Which engine: the nec2++ build EMStudio measured — by its executable's
+  SHA-256, not its name.** necpp's current master replaced 2.3.4's test on
+  2026-08-06 with a segment-level one (read from its source; not built or
+  run here) and still calls itself 2.3.4 — and EMStudio's own manual-build
+  hints for macOS and Windows clone master — so judging anything called
+  nec2++ by 2.3.4's rule would refuse models such a build runs. Any other
+  nec2++ (built from source, a distro package, a later release) and nec2c
+  keep nec2c's rules: if that engine refuses the model, its own message
+  arrives with the junction notes. A re-published Windows build gets the
+  refusal only once its verdicts are measured and its hash added
+  (`base.NEC2PP_MEASURED_BUILDS`); the gate goes red until then.
+* **A failed run now carries the junction notes** — "EMStudio's notes on
+  the model it was given (from the deck, before the run):" and each note,
+  after the engine's own words — when Run Solver's sweep or an Isolation
+  Matrix drive run (the Array Designer's Z-extraction is one) stops with an
+  engine error or at the time limit, for any engine. Not after Cancel. Not
+  added (each follows a run of the same model that succeeded): the pattern
+  pass, the Element Designer's LPDA / Yagi far-field runs and the Array
+  Designer's verify run.
+* Not changed: nec2c's verdicts. (The Pro direction-finding manifold's
+  generated decks get this check too, since *the direction-finding
+  manifold* fix below.)
+
+### What can change for an existing document (nec2++'s intersection refusal)
+
+* **With EMStudio's Windows nec2++ (the one-click install):** a model
+  nec2++ refused as intersecting now stops before the run with the message
+  above instead of nec2++'s GEOMETRY DATA ERROR in deck numbers. On nec2++'s
+  own verdicts for 1,196 decks the check refused all 372 it refused and
+  passed all 824 others (715 that ran, and 109 that failed for other
+  reasons: connection errors, crashes, loops). None of the 19 shipped
+  example and template decks is refused (checked: the 17 Run Solver decks
+  and the 2 Isolation Matrix models).
+* **With any other nec2++** (one built from source — EMStudio's macOS hint
+  suggests it — a distro package, a Windows manual build): nothing new is
+  refused; when that engine refuses a model itself, its error now ends with
+  the junction notes.
+* **With nec2c** (Linux; macOS where nec2c is installed): no deck changes by
+  a byte and nothing new is refused (the gate writes a T document for nec2c
+  and for no engine: the same bytes, and nec2c joins the T).
+* **Any engine:** a failed Run Solver sweep or Isolation Matrix drive run
+  gains the junction notes in its error text when the model had any.
+* Cost, only with EMStudio's nec2++: the check runs each time a deck is
+  built (Run Solver builds up to three: the preflight, the sweep, the
+  pattern pass). Measured on a coil of 100 chords per turn: 5,000 chords
+  0.14 s (10 mm pitch) to 0.66 s (turns touching, refused) on the Linux
+  box, 0.20 to 1.02 s on the Windows VM; 18,000 chords 0.50 to 2.18 s and
+  0.74 to 3.36 s — so up to about 10 s before the run on Windows for the
+  largest close-wound coil (`perf_coils.py` in the build-log).
+
+### Validation (nec2++'s intersection refusal)
+
+* **Against nec2++ itself, on the Windows VM** (EMStudio's one-click
+  nec2++.exe, SHA-256 `dbac0e68…de1c4`, checked on the VM): (1) the 726
+  decks of the connection-check record — the check predicts nec2++'s verdict
+  on every one, and for each of the 158 it refused as intersecting, nec2++'s
+  exact message (the same test, wire and tag numbers); (2) 437 NEW
+  near-case decks, written and PREDICTED before they were run (37 hand
+  cases, including each clearance edge from both sides, and 400 random ones
+  drawn across the edges, fixed seed): 437 of 437, 199 refusals with
+  nec2++'s exact message — first and last segment midpoints, unequal radii,
+  an end near another's END, the zero-length NaN case — and 238 runs; (3)
+  the review round's 33 decks, predicted before the run: the end-to-end
+  skip's radius from both sides (by the EARLIER wire's radius, in both deck
+  orders, and an end EXACTLY one radius away), the first and last segment
+  midpoints at 1.95 / 2.05 mm, the oblique corner the pruning must keep,
+  centre lines EXACTLY the two radii apart, and 12 decks found by search on
+  which a re-arrangement of the arithmetic (x1 for `parametrize(1.0)`,
+  `hypot` for Eigen's norm, |x1−x0|² for the point test's expanded
+  denominator) would flip the verdict: 33 of 33 — nec2++ sided with the
+  transcription on all 14 decks where only the arithmetic decides. For
+  int_solve's sum order no such deck was found in 100,000 tries; that one
+  rests on reading the source. (4) The PRODUCT path through FreeCAD 1.1.3
+  on the VM, the engine resolved as on a user's machine (named "nec2++" by
+  its hash): on 18 documents (a T on a segment end and mid-segment, ends
+  0.5 / 1.5 mm short of the axis and 1.5 / 2.1 mm beside it, a crossing on
+  and 2.1 mm off the axis, the fix, a collinear overlap, close-wound and
+  2.5 mm-pitch coils, a T on a ground-fed whip, T's onto a fed dipole off
+  its feed segment and on that segment's end, the three-edge fix, a
+  zero-length deck wire, a clean dipole) Run Solver's runner refused the 11
+  nec2++ refuses — its message ending in nec2++'s own, word for word — and
+  ran the 7 nec2++ runs; the Isolation Matrix and the Array Designer refused
+  a two-port T with no solver process started, and ran a clean pair; an
+  UNMEASURED copy of the same nec2++ (one byte appended) was not pre-empted
+  — nec2++ refused the 0.5 mm-short T itself and the error carried the
+  junction note. Smoke and gui_smoke there too (below).
+* Gate **`nec2_connection_check`** grows a part 4 (41 new check sites: 96
+  in all, 239 executed, 221 nec2c runs, ~32 s): (a) all three verdict sets
+  above, frozen in `tests/validation/data/nec2pp_intersections/`
+  (sha256-pinned), each reproduced exactly, with coverage floors per shape,
+  the tolerance edges by name and the 12 searched decks; the box pruning
+  in front of the rule agrees with ALL pairs on 1,596 decks (every corpus
+  deck and 400 seeded oblique near-misses, 35 of them refused with their
+  boxes more than 2 x the largest radius apart); the T message's clearance
+  is enough at every angle for three radius pairs; (b) the product with the
+  engine named from a binary (stand-ins: a `nec2++` that hands the deck to
+  nec2c, registered as a measured build; a byte-different one, unmeasured;
+  a `nec2c` that fails; one that sleeps past the time limit): `write_nec`,
+  `write_nec_farfield` and `build_wire_model` refuse a T by Label for
+  nec2++ (Labels that differ from the object names), no deck written; the
+  deck for nec2c and for no engine byte for byte the same, and nec2c joins
+  that T; `runner.run` refuses with no process started, runs it for nec2c
+  and for an unmeasured nec2++; Run Solver's preflight shows the refusal for
+  nec2++ and lets it through for nec2c; the fix runs; the shipped Windows
+  build's exe hash is a measured one; a crossing, an overlap, the forum
+  shield, a T onto a fed dipole off and on the feed segment's end (three
+  edges, never "two edges"), the three-edge fix (runs, the feed still at the
+  dipole's centre), a base-fed whip, a zero-length deck wire and an edge
+  running into itself in their own words; the Isolation Matrix and Array
+  Designer refuse before any drive run (an array_system that fails to import
+  is now a FAIL, not a skip); a failed run and one stopped by the time limit
+  (runner and Isolation Matrix) carry the junction note, a clean one does
+  not, an aborted one does not; `nec2_engine` on seven binaries plus the
+  stand-ins; the model judges the DECK's six figures, coordinates and radius
+  (an end drawn 2.055 mm beside a mast 10 m out, radii added 2.06 mm, is
+  written 2.1 mm beside it and passes — nec2++ on the VM runs that deck and
+  refuses the same geometry written to nine figures; wires drawn
+  0.99999996 mm crossing exactly 2 mm apart are refused, as written); a
+  model with both kinds of problem gets one message, the intersections
+  first.
+* **77 mutations: 75 caught by named checks, one by a crash (and by name
+  with parts 1-3 skipped), one explained survivor.** The implementation's 42
+  (35 in the product, 7 in the gate's own instruments; 40 by name, one by a
+  crash in part 3 and by name with parts 1-3 skipped, one explained
+  survivor — the pattern pass's far-field deck written for no engine, the
+  same model the sweep deck was refused for) and the review round's 35 (32
+  in the product — the fed-edge words, the zero-length and same-edge words,
+  the hint's number, notes after the time limit, the pruning pad, the
+  end-to-end skip's radius, rule and comparison, both midpoints, `>=` for
+  `>`, the three arithmetic re-arrangements, the radius at six figures, the
+  engine by name instead of hash, the shipped hash missing, the head naming
+  platforms, looser and tighter tolerances, an off-centre feed, an
+  array_system that fails to import — and 3 in the gate's own instruments:
+  the review corpus edited, the oblique sampler moved off the corner, the
+  stand-in not registered), all by named checks, none by a crash. Every one of the review round's 40 new or re-worded
+  executed checks fails under at least one (and every one of the
+  implementation's 51 did). Record in
+  `build-logs/nec2pp-tjoin-preempt-2026-10-20/`.
+* Run on Linux: the gate under FreeCAD 0.21.2 and 1.1.4 (239 checks each);
+  the rest of the FAST tier as before this change (`capability_counts`
+  holds CAPABILITIES' quoted count of this gate, updated with this entry);
+  smoke under python3 and 0.21.2 the same as before this change (run
+  outside a git checkout, where its release-tool check cannot run);
+  `wire_junction_nec2`, `isolation_nec2`, `array_nec2`, `array_taper_nec2`,
+  `lumped_load_nec2`, `dipole_nec2`, `monopole_nec2`, `pattern_sweep`
+  (89/89; its runner stand-in now carries the writer's `engine` argument
+  and SolverInfo's `version`), `curved_wire_nec2`, `system_match_nec2`,
+  `lpda_nec2`, `yagi_nec2` and `antenna_from_selection` green; gui_smoke
+  46/46 under 0.21.2 offscreen, and 46/46 on the VM through
+  `tests/run_pro_freecad.py` (FreeCAD 1.1.3, nec2++) — its co-site check's
+  **From NEC2 matrix…** document (an end 1.5 mm off a whip's axis) passes
+  the new check, as nec2++ runs it. The 19 shipped example and template
+  decks (the connection-check scan's 17 Run Solver decks and 2 Isolation
+  Matrix models) all pass it. On the VM, smoke the same as on Linux (outside
+  a git checkout).
+
+### Fixed — NEC-2: a wire drawn twice, or two wires overlapping, is refused before the run (it solved to a meaningless answer, often a near-short)
+
+> Found measuring nec2++'s load cards (2026-10-18): a deck with a wire in it
+> twice exits 0 in both NEC-2 engines with a finite, meaningless input
+> impedance — at 140 MHz, 21 segments, 6.1e-11 - j0.00019 ohm for a 1 m
+> dipole that reads 66.7 - j24.8 alone, with a 5,200 A feed current from
+> 1 V — and EMStudio plotted it as a near-short, with no word. One object
+> listed by two materials, a copy left on top of the original, or a line
+> drawn twice in a sketch all do it. Not covered by the NaN fix below: the
+> answer is finite.
+
+* **Refused before the run, in your names** — the same `ConnectionModelError`
+  as the connection check, for EVERY engine (nec2c and nec2++ both run these
+  decks; nec2++ never refuses an exact copy itself), on every NEC-2 deck path
+  that check covers: Run Solver (its preflight shows it before any dialog
+  and never offers to rebuild a solid for it), the pattern pass, the Element
+  and Matching Designers' verify runs, the Antenna Isolation Matrix (and the
+  co-site dialog's **From NEC2 matrix…**) and the Pro Array Designer — before
+  any solver process starts. One line per pair of edges, both by Label,
+  where and how long in mm, and the fix:
+  * an edge listed twice — "'Dipole' Edge1 is in the model twice:
+    materials 'PEC A' and 'PEC B' both list it" (or "material 'PEC A' lists
+    it twice": the whole object and its Edge1) — remove it from one;
+  * a copy left in place, or a line drawn twice — delete one, or remove it
+    from its material. A copied CURVE is one line ("942 mm along the
+    curve"), also when the copy is in another material with another radius
+    and so cut into other chords;
+  * two wires overlapping along a line — trim one so they meet END to END at
+    a shared vertex; a wire lying inside another (a copied piece of an arc
+    among them) — delete it, or move it so the centre lines are at least the
+    two radii ADDED apart (the conductors then touch; better, several
+    radii) — one radius, the refusal's limit, would leave them overlapping;
+  * one curved edge running along itself (a coil whose turns are closer
+    together, centre to centre, than the wire's radius — measured square to
+    the wire, so a pitch of exactly the radius is too close) — more pitch,
+    or a thinner radius; how much of it runs along itself, never more than
+    the coil;
+  * two wires drawn apart that the deck's six significant figures write in
+    one place (far from the origin — 1,234.567 m out a coordinate steps in
+    10 mm) — said as that, not as a copy to delete: move the model nearer
+    the origin.
+  When the model has connection problems or nec2++ intersections too, all
+  go in one message, this list first; more than six such places show six
+  and say how many more.
+* **More than one port and an edge listed twice:** refused before as well,
+  but in the raw key's words ("wire edge ('Line', 'Edge1') is referenced
+  more than once …") and as a plain wire-model error, so Run Solver's
+  preflight offered to rebuild a solid (when the analysis also referenced
+  one). Now the same refusal as one port. (With one port it was never
+  refused: the edge was written twice and solved.) The Isolation Matrix's
+  own builder writes an edge listed twice ONCE, as it always has, so there
+  only copies and overlaps are refused.
+* **What counts — measured, then a judgement** (nec2c 1.3.1 on Linux; the
+  same 863 decks on nec2++ 2.3.4, EMStudio's Windows engine, on the VM): one
+  wire's CENTRE LINE runs INSIDE the other's conductor — nearer than the
+  larger of the two radii to its centre line, inside its span — along a
+  stretch that ENDS AT WIRE ENDS on both sides (an end of either wire — a
+  vertex you drew — not a point where the two part), longer than that
+  radius; or the two are copies of each other, however short. A CURVE is
+  followed from chord to chord — the points where EMStudio cuts it are not
+  wire ends — and judged once per pair of edges; a polyline's links
+  (Antenna from Selection's, a Draft Wire's) are edges of their own, judged
+  link by link. Judged on the deck's six figures.
+  * Copies are meaningless on both engines whatever the copy's segment
+    count (1 to 63), radius (0.1 to 5 mm) or direction: |Zin| from 0.00014
+    to 1.2 ohm instead of 71.
+  * Not always near zero: a 2-element Yagi with its REFLECTOR drawn twice
+    reads a plausible 17.0 - j37.8 ohm instead of 20.0 - j6.0 (140 MHz, 21
+    segments). At 146 MHz it jumps with the segmentation — 37.4 + j47.0 /
+    20.8 + j35.4 / 50.9 - j10.4 at 11 / 21 / 41 segments, where the Yagi
+    alone reads 42.4 + j48.2 / 43.2 + j49.5 / 43.8 + j50.5 (within 2.4 %) —
+    and it can also SETTLE to a wrong answer: with the copy cut into two
+    more segments it settles near 63 - j14 (140 MHz), three times the right
+    resistance. No impedance check, and no settling test, could catch that;
+    the refusal is geometric.
+  * Overlaps give an answer that depends on where the segments fall, not on
+    the drawing: a 1 m copy shifted 250 mm along the dipole reads -32.0 -
+    j64.7, 0.034 - j3.29 and 0.0035 - j0.86 ohm at 11 / 21 / 41 segments
+    (146 MHz; the same wire extended end to end settles within 3.4 %). An
+    overlap of a fixed length moves with its fraction of a segment — within
+    3 % of the unconnected answer at a twentieth, within 7 % at a tenth,
+    18-52 % at a quarter, and beyond that it swings, by up to 137 % (six
+    segment counts, 11-121) — so it gets WORSE as the segments shrink and
+    never settles.
+  * Sideways the radius limit is a JUDGEMENT on a smooth curve, not a
+    settling point: a copy offset sideways and cut into two more segments
+    than the original spreads 1.78 / 0.58 / 0.28 at a tenth / 0.3 / half
+    the radius, 0.072 just inside one radius AND on it, 0.033 at 1.5 radii
+    and 0.025 at two (11 / 21 / 41 segments, 146 MHz). The limit sits at one
+    radius — where the centre line leaves the other conductor — not where
+    the solve is first measured to settle (nearer 1.5 radii; the conductors
+    overlap until two). With unequal radii the LARGER sets that scale (a
+    0.25 mm wire beside a 1 mm one: 0.27 at 0.25 mm, 0.06 at 0.5, 0.03 at
+    1 mm; a 4 mm one beside a 1 mm one: 0.18 at 1 mm, 0.08 at 2, 0.02 at
+    4 mm). Cut ALIKE the pair settles at every offset — into a line shorted
+    almost to nothing when fed (0.1 mm beside: -j0.047 ohm), or the single
+    wire's answer as a parasite: NEC-2 does not solve it as two conductors.
+* **Not refused**, and what was measured for each:
+  * wires that TOUCH — centre lines two radii apart, a close-wound coil's
+    turns: a parallel wire touching the dipole, cut into two more segments,
+    settles (spread 0.025);
+  * a centre line exactly on the other's surface (one radius) — the
+    judgement above: spread 0.072 there, as just inside it;
+  * wires that meet at a point and PART before either ends — a V, a fan, a
+    T, a crossing. V's settle from about 2 degrees (spread 0.047 at 2, 0.16
+    at 1, 0.67 at 0.1 degree); crossings were not measured for convergence.
+    Two ARCS leaving one vertex 1 to 5 degrees apart are not refused either
+    (they were, judged chord by chord, until the review): at 2 degrees they
+    settle as straight arms do (0.011 against 0.014);
+  * an end drawn up to one radius INTO another wire, overlapping its end
+    along its line — the junction note's case (NEC-2 leaves them
+    unconnected, and the run says so); it moves with the overlap's fraction
+    of a segment, by up to about 4 % at the thin-wire floor (0.83 mm at
+    8.26 mm segments: 3.6 %);
+  * a wire no longer than the radius lying inside another.
+* ⚠ **Refused although NEC-2 gives a steady answer:** a coil whose turns
+  are closer together, centre to centre, than the wire's radius (0.5 and
+  0.8 mm pitch, 1 mm wire: its turns are inside each other, and NEC-2 reads
+  them nearly shorted, -j7.5 ohm against -j295 for the same coil with its
+  turns touching; every coil measured drifts steadily with the chord count —
+  0.5 / 0.8 / 2 mm pitch 0.014 / 0.044 / 0.096 — so "steady" is by trend);
+  a short wire lying inside a long one, along its axis (2-20 mm inside a
+  dipole changed nothing, under 0.07 %; 100 mm swung it by 84 %); a copy
+  nudged sideways by less than the larger radius and cut alike (the
+  near-short or single-wire answer above).
+* ⚠ **Not caught:** two wires that lie inside each other for a long way and
+  then PART are not refused, however long the stretch — a V or a crossing
+  under about 2 degrees (refused only when it is so narrow that one wire
+  ENDS still inside the other: under radius / length, 0.057 degree for a
+  1 m arm of 1 mm wire), a curve that leaves along another wire and bends
+  away, and a NEAR-COPY that never meets the other wire: one end inside its
+  conductor, the other drifting out (0.5 mm off at one end and 1.2 mm at
+  the other, beside a 1 m dipole of 1 mm wire: -j0.72 to -j0.94 ohm, a
+  near-short like a copy's, spread 0.16 cut alike and 1.34 cut
+  differently). Only the junction note flags the near-copy, and its advice
+  is to join the end — if it is a stray copy, delete it instead. Refusing
+  all of these would refuse the fans and V's people draw. Two POLYLINES
+  leaving one vertex are judged link by link, so at up to about 2 degrees
+  (20 links of 23.6 mm, 1 mm wire) they are refused where the same arcs are
+  not; a polyline coil whose turns are inside each other gets one line per
+  pair of links ("…and 138 more such places" for 3 turns). The Pro
+  direction-finding manifold's generated decks are checked too, since *the
+  direction-finding manifold* fix below.
+
+### What can change for an existing document (a wire drawn twice)
+
+* A model with a wire in it twice, a copy on top of another, or wires
+  overlapping along a line, is now refused where it solved to a meaningless
+  answer — a near-short, or a plausible wrong impedance — on any engine.
+  With EMStudio's Windows nec2++ most overlaps were already refused (as
+  intersections, the entry above), the copies were not: of the 417
+  measurement decks this refuses, nec2++ ran 275 (62 of them reading under
+  0.01 ohm) and refused 142 itself; nec2c ran all 417.
+* Also refused, although NEC-2 gave a steady answer for it: a coil whose
+  turns are closer together than the wire's radius; a wire longer than the
+  radius lying inside another; a copy moved sideways by less than the
+  larger radius (cut alike — and EMStudio cuts equal unfed edges alike —
+  NEC-2 reads it nearly shorted when fed, or as the single wire when
+  parasitic).
+* A model with more than one port and an edge listed twice: the new words (a
+  `ConnectionModelError`) instead of "wire edge (…) is referenced more than
+  once" — still refused, and no longer offered the solid repair (it was,
+  when the analysis also referenced a solid).
+* Every other deck byte for byte: the 17 shipped Run Solver decks and the 2
+  Isolation Matrix models (every shipped example and template, written by
+  the tree before and after this change: all 28 scan entries the same), the
+  connection gate's frozen pre-feature decks, and the documents of the 16
+  NEC-2 gates that build decks through these paths (their check counts
+  unchanged).
+* Cost — the check runs on every NEC-2 deck build, for every engine: a coil
+  of 5,000 chords 0.06 s (10 mm pitch) and 0.18 s (turns touching), 18,000
+  chords 0.23 and 0.46 s on the Linux box; 0.09 / 0.27 s and 0.31 / 0.68 s
+  on the Windows VM. A coil it refuses (turns 0.5 mm apart) takes longer to
+  say so: 0.76 / 4.1 s on Linux for a curved edge, 1.0 / 4.8-5.5 s for the
+  same coil as a polyline (0.94 / 5.2 s and 0.96 / 5.3 s on the VM). Before the
+  review round's rewrite a refused coil took 0.65 / 3.3 s on Linux (4.5 s on
+  the VM): following the chords costs nothing on a coil it passes and up to
+  about 70 % more on one it refuses (the 18,000-link polyline: 3.2 s before,
+  4.8-5.5 s now).
+
+### Validation (a wire drawn twice)
+
+* **Measured first**, on both engines: 863 decks — copies (segment counts,
+  radii, reversed, three), a duplicated reflector, copies shifted along the
+  wire (a thousandth of a segment to 21.5 segments), short wires inside,
+  copies offset sideways (1 nm to 50 mm), copies turned about a shared end
+  and about the centre (1e-5 to 90 degrees), coils at 0.25-5 mm pitch, most
+  geometries at five segment counts with the copy cut alike and
+  differently. Where both ran (673 decks) nec2c and nec2++ agree to 0.18 %;
+  nec2++ refused 190 itself as intersections — every one with the earlier
+  entry's transcription's exact message (190 of 190; its verdict agrees on
+  all 863 — computed after the run, not predicted). The rule refuses 417 and
+  passes 446 (the same 417 after the review round's rewrite); nec2c runs
+  all 863. Record: `build-logs/nec2-duplicate-wire-refusal-2026-10-20/`
+  (`measure/`, `vm/`, `review-round/`).
+* Gate **`nec2_connection_check`** grows a part 5 (30 new check sites: 126
+  in all; 325 executed, 264 nec2c runs, ~40 s). (a) nec2c itself: a dipole
+  drawn twice, reversed, with a copy of 13 segments or of 2 mm radius, and
+  three times, each exit 0 under 0.01 ohm and refused; the duplicated
+  reflector's plausible answer jumping with the segmentation (spread 0.93,
+  the Yagi alone 0.024) and the 250 mm overlap's (21, the extension 0.034),
+  both refused; a parallel wire INSIDE the conductor, cut into two more
+  segments, jumping (1.78 at 0.1 mm, 0.58 at 0.3 mm — refused) where the
+  same wire touching settles (0.025 — not refused); cut alike, 0.1 mm
+  beside settling into a near-short and refused all the same; a 2-degree V
+  settling (0.026) and a 0.1-degree V neither refused nor settled (0.42);
+  two arcs leaving a feed's end 2 degrees apart, cut into other chord
+  counts, settling (0.011) and not refused, nor at 1 or 5 degrees (5 mm
+  wire). (b) The limits by name, from both sides: 0.999 / 1.0 / 1.001 mm
+  beside a 1 mm wire; unequal radii by the larger (0.25 and 4 mm); an
+  overlap of 1.001 / 0.999 mm and end to end; a copy shorter than the
+  radius; wires 0.5 and 1 mm long inside (not refused) and 20 mm (refused);
+  a wire leaving another's end at 0.1 / 0.01 degree and crossing it at 1 /
+  0.1 degree; a T; a 1.8 mm stub across a wire inside its conductor, and
+  beyond its end; a helix at 0.5 / 2 mm pitch, and at exactly 1 mm (refused:
+  0.99999 mm square to the wire) against 1.01 mm; a half arc copied with
+  other chords, a quarter of it copied, a hairpin doubling back from where
+  it was cut, two arcs 0.05 degree apart (never part: refused) and 0.5
+  degree (part: not); a curve whose last chord the six figures make
+  zero-long (it ends where its deck wires end); the deck's six figures
+  (drawn 0.97 mm beside a wire 10 m out, written 1 mm beside it: not
+  refused); a zero-length deck wire. (c) The words for every kind, by Label,
+  whole sentences, with the number of lines: one line for an arc copied
+  with other chords and for a piece of an arc; a coil's length its own
+  (565 mm of 565; 1,884 of 1,884 for ten turns at 0.25 mm pitch, the
+  nearest turn's 0.25 mm separation); two masts the six figures write in
+  one place 1,234.567 m out — "apart as drawn", no exponent, no "delete
+  one"; three copies three lines; seven, six lines and "...and 1 more such
+  place." (d) The product end to end: an edge listed by two materials and
+  by one material twice, a copy, a copied arc, an arc copied in another
+  material with a 2 mm radius — `write_nec` refuses each, one line each,
+  with no deck written; for the first, the deck it would have written runs
+  in nec2c, exit 0, at 6.9e-10 - j0.00049 ohm, and `write_nec_farfield`,
+  `build_wire_model`, `runner.run` (no solver process started) and Run
+  Solver's preflight — with a solid also in the analysis, so that the
+  solid repair COULD be offered — refuse it, no repair offered; the edge
+  listed twice and the copy for nec2++ too (`build_wire_model_multi` and
+  `runner.run` with a nec2++ the product takes for EMStudio's measured
+  build: these words, no intersection line, no process); two ports — the
+  new words, not the raw key; the earlier entry's overlap refused for no
+  engine, nec2c and nec2++, this list first; the Isolation Matrix builder,
+  `isolation_matrix` and the Array Designer refuse a copied antenna before
+  any process and build the clean pair; a touching pair, a V and a curved
+  fan written byte for byte as with the check switched off, and run.
+* **Mutation testing.** First record: 32 mutations, all caught (in the full
+  gate run, 29 of the 30 run there by named checks and one by a crash; the
+  other two, and re-runs of three, with gate parts 1-4 skipped, all by
+  name). Review round, on the rewritten product and the final gate: 51
+  mutations — 41 in the product (the first record's, re-aimed, and one for
+  each change the round made: chord cuts followed, runs joined, an edge's
+  first and last live wire, a coil's union and its nearest separation, the
+  drawn re-scan and its limit, no exponent, the six-line limit, the
+  two-radii fix, "along the curve", nec2++ copies, the preflight's solid
+  path, the limit moved to 2.5 radii) and 10 in the gate's instruments
+  (among them the inside-the-conductor anchor and the V cut alike — so their
+  physics half could not fail — a curve built without the chord-cut flags,
+  and an unmeasured nec2++ stand-in) — ALL caught: 48 of the 49 run in the
+  full gate by named checks, one by a crash there (and by name with parts
+  1-4 skipped, as were two more and an "every model refused" probe). Every
+  one of part 5's 86 executed checks fails under at least one. A negative
+  control — the preflight check without its solid stub, the product sending
+  connection refusals to the solid repair — passes, as the reviewer found
+  before this round: the stub is what gives that check its teeth. A first
+  run of the round had one survivor: a rule calling the point where one edge
+  meets itself at a chord cut an end changed no verdict (the two mirror
+  stretches are joined there anyway), so the rule was removed. Each mutation
+  was made on a copy of the final tree. Record:
+  `build-logs/nec2-duplicate-wire-refusal-2026-10-20/mutation/` and
+  `review-round/mutation/`.
+* **On the Windows VM** (FreeCAD 1.1.3, the final tree, the engine resolved
+  as on a user's machine — "nec2++", EMStudio's measured build, SHA-256
+  `dbac0e68…de1c4`): Run Solver refused the six duplicate documents (an edge
+  in two materials and in one material twice, a copy, an overlap, a copied
+  arc, an arc copied in another material — for that one, this refusal's
+  single line first, nec2++'s own intersection lines after it) with no
+  solver process started; the deck written without the check exits 0 in
+  nec2++ at 6.9e-10 - j0.00049 ohm (an edge in two materials, and in one
+  material twice), -0.0041 + j0.47 (a copy, cut differently) and 7.9e-13 -
+  j0.00008 (a copied arc), and nec2++ refuses the overlap and the arc cut
+  into other chords itself; it ran the touching pair, the V and the curved
+  fan (two arcs 2 degrees apart); the Isolation Matrix and the Array
+  Designer refused a copied antenna with no process started and ran the
+  clean pair. smoke the same as on Linux (outside a git checkout);
+  gui_smoke 46/46 on its second run — the first, on a
+  VM booted four minutes earlier, timed out waiting for the Cancel check's
+  stand-in solver to start beating (a 20 s wait; this change does not touch
+  that path, and the earlier record's VM run passed it).
+* Linux: the gate under FreeCAD 0.21.2 and 1.1.4 (325 checks each, 0 FAIL);
+  the rest of the FAST tier as before this change (`capability_counts`
+  holds CAPABILITIES' quoted count of this gate, updated with this entry);
+  smoke under python3 and 0.21.2 the same as before this change (run
+  outside a git checkout, where its release-tool check cannot run);
+  `wire_junction_nec2`,
+  `isolation_nec2`, `array_nec2`, `array_taper_nec2`, `lumped_load_nec2`,
+  `dipole_nec2`, `monopole_nec2`, `pattern_sweep`, `curved_wire_nec2`,
+  `system_match_nec2`, `lpda_nec2`, `yagi_nec2`, `antenna_from_selection`,
+  `nec2_parser_nonfinite`, `element_designer` (all 11 tiers, 224 checks) and
+  `material_loss` (its deck halves) green under FreeCAD 0.21.2 with their
+  counts unchanged; gui_smoke 46/46 under FreeCAD 0.21.2 offscreen.
+
+### Fixed — NEC-2: a model NEC cannot solve no longer reads as a dead short
+
+* When NEC-2 cannot solve a model it prints the input impedance as NaN ("not
+  a number") and exits normally. EMStudio's reader skipped that row and kept
+  looking, and the next line it accepted was the deck's `EN` card echo at the
+  end of the file — all zeros. **A sweep came back as ONE point, at the top
+  frequency, with Zin = 0 + j0** (a dead short, |S11| = 0 dB), the other
+  frequencies silently gone, no error. The multi-port reader the Pro array
+  chain uses read such a file the same way and invented a port numbered after
+  the `EN` card (no array-chain run ever got that far: the chain refuses
+  lumped loads before it writes a deck, and its currents read, below, came
+  first). Measured on nec2c 1.3.1 and nec2++ 2.3.4 alike (2026-10-18), from a
+  parallel load with R = L = C = 0 — refused at write time since the
+  lumped-load change — but any model NEC cannot solve prints the same row.
+  (A model with a wire in it TWICE prints a finite near-zero impedance
+  instead, which this does not catch; it is refused before the run — see
+  the entry above.)
+* Now Run Solver fails with *"NEC-2 could not solve the model at 140 MHz
+  (case.out, line 91): the input impedance of wire (tag) 1, NEC segment 11
+  (numbered over the whole model, not along the wire), is NaN (not a
+  number). No results were taken from this run …"*. An infinite, incomplete
+  or over-wide row, and an impedance table with no row at all, are refused
+  the same way: a frequency is never dropped from a sweep without saying so.
+  The rule (`parser._input_row`): a data row starts with the integer TAG and
+  SEG columns, the table ends at its first blank line, and the row holds
+  exactly nine values, all finite.
+* **The current-distribution reader had the same flaw, and now has the same
+  rule.** On a NaN solve it skipped every row and returned the `EN` echo as
+  a one-row current table (segment 5, tag 0, current 0, labelled with the
+  last frequency). Run Solver never showed it — the impedance read fails
+  first — but the Antenna Isolation Matrix and the Pro array chain read
+  currents first and stopped with *"wire tag 1 has 0 segments, need feed
+  segment 11"*, a geometry-style message that hid the real one. The reader
+  now raises the NaN error (naming the current's frequency, wire, NEC
+  segment and line), and a currents table ends at its first line that is
+  not a row.
+* **A sweep that starts (or stops) at or below 0 Hz is refused before NEC
+  runs**, naming `FrequencyStart` / `FrequencyStop`: NEC-2 has no solution
+  at DC. Such a sweep prints NaN at 0 Hz and finite numbers above it
+  (nec2c 1.3.1 on Linux; nec2c and nec2++ on macOS and Windows), so the NaN
+  fix above turned it into a whole-run failure that blamed the loads and
+  geometry; v1.14.0 showed the other points with the 0 Hz one silently
+  missing. A negative start is worse: nec2c 1.3.1 ran on with no output
+  until it was killed after 124 s, and nec2++ 2.3.4 was still running when
+  stopped at 30 s. In v1.14.0 nothing in EMStudio could stop it (no NEC-2
+  time limit ever fired, and Cancel did not stop the solver); without this
+  refusal, only the 4-hour limit or Cancel would end it now.
+  A NaN at 0 Hz in output from elsewhere gets 0 Hz advice, not loads and
+  geometry.
+* **Older Windows builds spell NaN differently; those spellings now count
+  as NaN.** The legacy Microsoft C
+  runtime (older MinGW builds, MSVC before 2015) prints `1.#QNAN0E+000`,
+  `-1.#IND00E+000` and `1.#INF00E+000`. The reader split the first two into
+  two numbers each and read the row as a FINITE Zin of 1 + j0 or −1 + j0 —
+  the same silent wrong number — because a row with MORE than nine values
+  was accepted. Both are fixed: those spellings are refused as NaN /
+  infinite, and a row must hold exactly as many values as NEC prints. Not
+  measured from a real binary: the one-click nec2++ prints `NAN`, but
+  EMStudio also runs a `nec2c` or `nec2` found on PATH, so a user's own
+  older Windows build would have been read.
+* **The segment in the message is NEC's own number**, counted over every
+  wire in the model, and the message now says so. It used to read "wire
+  (tag) 2, segment 32" for a NaN on the second of two 21-segment wires, a
+  segment that wire does not have.
+
+### What can change for an existing document (the NaN fix)
+
+* A run that used to show the wrong one-point sweep now stops with the
+  error above.
+* A sweep that starts or stops at or below 0 Hz is now refused before NEC-2
+  runs. v1.14.0 ran a sweep from 0 Hz and showed every point but 0 Hz,
+  without a word; from a negative start it ran on with nothing to stop it. No
+  shipped example or template sweeps from 0 Hz (all 19 examples checked;
+  the Analysis default is 100 MHz).
+* The Antenna Isolation Matrix and the Pro array chain, on a model NEC
+  cannot solve, stop with the NaN error instead of "wire tag 1 has 0
+  segments, need feed segment 11".
+* Unchanged for every model NEC can solve, measured: v1.14.0's reader and
+  this one were both run over every NEC output file on disk — 5,909
+  distinct files, 1,738 of them from nec2++ — through all four readers
+  (impedance, multi-port, currents at one frequency, currents at every
+  frequency). They agree on every file except the ten that hold a NaN.
+  Every impedance row in those files holds exactly nine values and every
+  currents row eight, so the exact-count rule refuses nothing real.
+
+### Validation (the NaN fix)
+
+* New FAST gate **`nec2_parser_nonfinite`** — real nec2c and nec2++ output as
+  fixtures (`tests/validation/data/nec2_parser_nonfinite/`, the decks beside
+  them), so it needs no solver and runs in CI. **82 checks.** Both impedance
+  readers refuse the six NaN files (one and two ports, both engines, a NaN
+  on the second wire, a sweep NaN at its 0 Hz start only) naming the first
+  bad frequency, the wire, NEC's segment, the line and the advice that fits;
+  a bad row is refused anywhere — at the middle frequency, on the second
+  port, infinite, short or over-wide, and in every NaN / infinity spelling of
+  glibc, the Windows UCRT and the legacy msvcrt (19); an empty table is
+  caught by each of its three guards; good files read exactly the printed
+  values (one port on both engines, two ports tag-keyed on both); card
+  echoes and headings are never rows; both currents readers refuse every NaN
+  file, read the good files the right way round, and give the feed
+  segment's current equal to the one the impedance table prints; and the
+  writer refuses a 0 Hz sweep first, before it reads anything else of the
+  model. The line-ending checks are in their own entry below.
+* **Mutation-tested twice.** 2026-10-18: 26 mutations (23 in the parser, 2 in
+  the fixtures, 1 in the gate), all caught by named checks (none by a
+  crash), and each of the 38 checks of that version failed by at least one.
+  That run found two holes in the first version, both fixed: a deleted row
+  let the reader run on into the currents table, whose rows also start with
+  two integers; and the next-frequency / end-of-file guards were unreachable
+  from real output until cut-off cases were added. Record in
+  `build-logs/nec2pp-lumped-load-2026-10-18/`. 2026-10-25, on the final
+  tree: 58 mutations (the parser, the writer, the exporter, the manifest,
+  `.gitattributes`, the gate's own reader and wiring, the fixtures, and
+  every break a reviewer had shown to pass the earlier gate) plus one in
+  gui_smoke — all 59 caught by named checks, none by a crash, and every
+  check this round added failed by at least one. Record in
+  `build-logs/nec2-nan-parser-review-2026-10-20/review-round/`.
+* **One adversarial review round, three reviewers** (the engine against
+  nec2c and nec2++ on Linux and macOS, gate honesty, docs). Upheld and fixed:
+  the currents reader's old shape, the 0 Hz sweep and its wrong advice, the
+  legacy-msvcrt NaN read as a finite number, and the segment named as the
+  wire's own (above); five gate gaps — every NaN the gate fed sat in the
+  first row of the first frequency, so readers that skipped a bad row after
+  the first port or the first frequency passed 42/42, a `.gitattributes`
+  deeper in the tree or a renamed fixture folder let git store the fixtures
+  as LF with the gate green, a `[rename]` of `.gitattributes` passed, and an
+  emptied fixture crashed the gate instead of failing a named check; the
+  exporter publishing `.gitattributes` without refusing a rule that names an
+  unpublished file; and overclaims in these notes (the array chain, the
+  "What can change" scope, the reader's controls). A reviewer's sweep of
+  7,118 NEC output files on disk found no file NEC solved that the readers
+  refuse.
+* FAST battery green (56 gates); all 12 NEC-2 solver gates green on nec2c
+  1.3.1 (224 checks, none skipped); smoke green under python3 and FreeCAD
+  0.21.2 (2026-10-18). The final check across the four NEC-2 / solver
+  changes (2026-10-19) then ran smoke under 1.1.4, and gui_smoke 46/46 on
+  0.21.2 and 1.1.4.
+* **After the review round** (2026-10-25, on the final tree):
+  * **Linux:** the gate 82/82 under python3, FreeCAD 0.21.2 and the 1.1.4
+    AppImage; the rest of the FAST battery as before this change; smoke
+    green under python3 and 0.21.2;
+    gui_smoke 48/48 on 0.21.2 (offscreen). The 14 SOLVER-tier NEC gates
+    on nec2c 1.3.1: 447 checks, 0 failures, identical gate by gate to the
+    same gates before the review round.
+  * **Windows** (the VM; Python 3.14, FreeCAD 1.1.3, nec2++ 2.3.4 from the
+    one-click install, its hash matching the pin), on a checkout made the
+    way the VM's clones are, so the nec2c files arrive with CRLF line
+    endings: the gate 82/82 under Python and under FreeCAD; smoke green.
+    nec2++ re-run live through EMStudio's own command line and readers: the
+    0 Hz deck prints NaN at 0 Hz only and is refused at 0 Hz by all three
+    readers; the second-wire deck is refused naming tag 2, NEC segment 32;
+    the two-port deck reads byte-identical to its fixture; the
+    negative-start deck was still running at 30 s. The 14 SOLVER-tier NEC
+    gates on nec2++, before and after the review round: identical gate by
+    gate. Eight pass (145 checks); six do not, the same way on both sides
+    and for reasons outside this change — three need `nec2c` by name, one
+    stops at nec2++'s refusal of a wire ending on another's interior,
+    `nec2_connection_check` expects nec2c's exit codes (23 of 143), and
+    `lumped_load_nec2`'s parallel 200 nH || 1 pF case is 24.4 ohm off,
+    6.26 times the gate's own tolerance for that case (a check tolerance,
+    not a component's): nec2++'s 14.55 ppm frequency offset, as predicted
+    on 2026-10-18 and now measured. Three of the six — `lumped_load_nec2`,
+    `wire_junction_nec2` and `nec2_connection_check` — pass on nec2++ since
+    *the three NEC-2 solver gates run, and pass, on nec2++* below.
+  * **Not run:** gui_smoke under 1.1.4 (it draws on the live display); the
+    FAST battery on the VM; the SOLVER tier beyond the NEC gates.
+  * **macOS** (the build host): the gate 82/82 under FreeCAD 1.1.4, in a
+    plain copy and in a git work tree (where check 6.2 asks git too).
+
+### Fixed — the public repository now stores the nec2++ test files as nec2++ wrote them
+
+* The NaN fix's gate (`nec2_parser_nonfinite`) reads real nec2++ output
+  captured on Windows (four files since its review round), and says they
+  are kept "CRLF as nec2++ writes it". `.gitattributes` marks them `-text`,
+  so git stores them byte for byte. But `.gitattributes` was not in the
+  free export's manifest. Measured on a scratch export stored the way the
+  public repo stores files (`core.autocrlf=input`): the export copied the
+  bytes exactly, then git turned the three files that existed then into LF on
+  `git add`, a checkout held the LF copies, and **the gate still passed,
+  38/38**, because it reads in text mode. The files are new since v1.14.0,
+  so no release carried them; v1.15.0 would have been the first.
+* `.gitattributes` is now exported. Measured the same way after the change,
+  the nec2++ files are stored with their CRLF and a checkout holds them byte
+  for byte. `.gitattributes` names only those public test files.
+* The export now refuses, and writes nothing, when `.gitattributes` is
+  tracked but would not be published, when the manifest renames it, when
+  another `.gitattributes` sits deeper in the tree (git lets it override
+  the root file for the files under it), or when one of its rules matches a
+  file the export does not publish, or no file at all (every line of it is
+  public).
+* The gate checks this itself, in five checks:
+  * the nec2++ files' bytes are CRLF on every line;
+  * `.gitattributes` keeps them out of line-ending conversion. A small
+    reader answers that, after first getting its 22 controls right: 16
+    answered as git does (`git check-attr` agrees on all 16), and 6 pattern
+    forms it does not parse, which it must refuse rather than guess. In a
+    git work tree — every clone, and the free repo's CI — `git check-attr`
+    is asked as well and must agree;
+  * no `.gitattributes` exists below the root;
+  * the export carries the file, as itself. In the private source tree,
+    the exporter's own check must refuse each of the problems above. In the
+    free tree the file must be there.
+
+### What can change for an existing document (the test files' line endings)
+
+Nothing. This entry changes how the free repository stores test files, the
+exporter's checks and the gate; no product code.
+
+### Validation (the test files' line endings)
+
+* **Before and after, on a scratch export** stored the way the public repo
+  stores files. Before: no `.gitattributes`, three "CRLF will be replaced
+  by LF" warnings, and an LF checkout on which the gate passed 38/38. After
+  (the final tree, 557 files exported): no warnings, the four nec2++ files
+  stored `-text` with CRLF, and the gate 82/82 inside that repo (asking git)
+  and in a plain checkout of it. The same result came from staging the
+  files before `.gitattributes`. Given the old manifest, the exporter now
+  refuses and writes nothing.
+* **Windows (the VM).** The repository was stored and checked out the way
+  the VM's clones are (`core.autocrlf=true`, from git's system config
+  there). The four nec2++ files arrived byte-identical; the nec2c files and
+  the decks were checked out with CRLF, a variant Linux never reads; `git
+  check-attr` said `unset` for all four. The gate passed 82/82 there under
+  Windows Python 3.14 and under FreeCAD 1.1.3. (Before the review round the
+  gate as it stood then passed 38/38 and 42/42 on the same kind of
+  checkout, 2026-10-21.)
+* **macOS** (the build host): 82/82 under FreeCAD 1.1.4, in a plain copy
+  and in a git work tree. (2026-10-21, before the review round: the four
+  line-ending checks also passed under the system Python 3.9.6, which has
+  no `tomllib`, so the exporter's fallback manifest reader was used.)
+* **Linux:** see the NaN fix's Validation above.
+* **Mutations:** the 33 of 2026-10-21 on these checks (7 in the product, 17
+  in the gate's reader and byte counter, 3 in its wiring, 3 in the files'
+  bytes, 3 inside free-tree checkouts), all caught by named checks; turning
+  one nec2++ file into LF failed only the byte check — the 38 checks that
+  existed before cannot see it. The review round's 58 on the final tree
+  re-ran 14 of them and added the reviewers' breaks (a nested
+  `.gitattributes`, a renamed fixture folder, a `[rename]`, a deleted
+  manifest, an emptied fixture), all caught.
+
+### Fixed — the three NEC-2 solver gates run, and pass, on nec2++ (the Windows engine)
+
+> On Windows `find_backend("nec2")` gives the NEC-2 gates nec2++ 2.3.4,
+> EMStudio's one-click engine, and none of the three gates written for this
+> release could pass there. Measured on the Windows VM under FreeCAD 1.1.3,
+> before this fix: `lumped_load_nec2` stopped with `ValueError:
+> int('ITAG')` after 30 checks (its loading-table reader could not read
+> nec2++'s layout), one of them already failed (the lossless L ‖ C load,
+> 24.4 Ω off, 6.26 times its tolerance); `wire_junction_nec2` stopped on its
+> first deck (nec2++ refuses a wire that ends on another wire's interior,
+> which is what that gate is about) with no check run; and
+> `nec2_connection_check` failed 23 checks and then stopped with a
+> traceback. None of this showed, because the Windows release check runs
+> smoke and the FAST tier, and these are SOLVER gates. Nothing in the
+> product changed: the gates were wrong about the engine, not the product.
+
+* **nec2++ solves the same model 14.55 ppm higher in frequency.** It takes
+  the wavelength from c = 299,795,638 m/s where nec2c uses NEC-2's
+  299.8e6, and both keep NEC-2's 2π × 299.8e6 for the load reactance — so
+  nec2++'s whole result at f is nec2c's at f × 1.00001455, structure and
+  loads alike. Measured: nec2c run at that scaled frequency reproduces
+  nec2++'s printed input impedance exactly on all 25 decks of the 10-18
+  load probe kit that give a finite answer, bare dipoles included (at f
+  itself the two differ by up to 0.28 %). Every resonance — the antenna's
+  and a trap's — sits about 15 ppm lower on nec2++ (about 100 Hz at
+  7 MHz), and nothing moves relative to anything else. The 2026-10-18
+  record called it an offset in the LOADS; that was the only place the
+  lumped gate could see it.
+* **`lumped_load_nec2`** reads both engines and allows for that shift
+  without widening any tolerance:
+  * the loading-table reader finds the header and the first row by their
+    content (nec2++ prints a blank line after the banner and another after
+    the headers), and cuts nec2++'s "LOADED TWICE - IMPEDANCES ADDED" off
+    the end of the row it appends it to (nec2c prints it on a line of its
+    own), keeping the note either way;
+  * its identity subtracts the same engine's bare run, which removes the
+    structure's share of the shift and leaves the load's: on nec2++ jωL and
+    1/(jωC) come out 14.55 ppm high. The gate evaluates the circuit formula
+    at the engine's own ω (×1.00001455 on nec2++), and a check FITS the
+    offset from the lossless trap's own residuals on every run: −0.01 ppm
+    on nec2c, +14.81 ppm on nec2++ (within 1 ppm of each engine's figure);
+    with the other engine's figure the identity misses by 6.2–6.3 times its
+    tolerance. A wider tolerance would have passed a wrong L or C too. The
+    nec2++ figure is measured for EMStudio's build only; any other nec2++ is
+    held to it, and the fit check says so by name if it differs;
+  * its own Zin reader (`zin_rows`) takes the rule the product's parser got
+    on 2026-10-18, written separately on purpose: a row starts with the
+    integer tag and segment, the table ends at its first blank line, and a
+    NaN or infinite value is an error naming the frequency. It used to skip
+    a NaN row and read the deck's `EN` card echo as Zin = 0 + j0;
+  * seven checks read both engines' REAL output files (fixtures, no solver),
+    so the layout the machine's engine does not print is read on every run
+    too: Zin at three frequencies exactly as printed, a NaN row refused, a
+    table with its row cut out NOT read on into the currents table below
+    it, and the loading table — one load, two loads on one segment, wire
+    conductivity plus a load — with the note where each engine prints it.
+    The first of them proves each file IS that engine's output, unchanged:
+    its banner names the engine its file name claims, its layout marks are
+    that engine's, and its SHA-256 (CRLF read as LF) is pinned. Added in the
+    review round: the values those checks pin are the same on both engines,
+    so with nec2c's files copied over nec2++'s, a reader that could not read
+    nec2++'s appended note passed every one of them (measured);
+  * the engine check now also requires the product's own naming of the
+    binary (`base.nec2_engine`) to agree with the banner, as the other two
+    gates did.
+* **`wire_junction_nec2`** and **`nec2_connection_check`** decide per check
+  what it means on nec2++, and say so:
+  * a deck nec2++ refuses as intersecting (any wire that ends on another's
+    interior or crosses it — a T onto a segment boundary included, which
+    nec2c joins) is CHECKED as that refusal, against the message the
+    product's own nec2++ rule predicts for that very deck;
+  * what reads nec2c's tables off such a deck is SKIPPED, each line saying
+    why — 17 checks in the junction gate, 1 in the connection check (the
+    300-wire deck's table) — and the number of skips is pinned, so a check
+    that quietly turns into a skip fails the gate;
+  * so the two engines run DIFFERENT checks, not only different counts.
+    Compared by name (engine names and numbers masked): the connection
+    check runs 327 on both, but on nec2++ 23 of them make nec2++'s own
+    claim in place of nec2c's — 12 refused hand decks accept any nec2++
+    failure (or its predicted refusal) where nec2c must fail its own way;
+    the T, the two booms and the 300-wire deck are nec2++'s refusal where
+    nec2c runs them; three Run Solver checks are the refusal before any
+    process and the nec2c stand-in; the random sweeps use nec2++'s rule
+    and floors; the 250 mm overlap's "answer jumps with the segmentation"
+    and the two arcs' "settle" are nec2++'s refusals. The junction gate
+    shares 56 checks between the engines; 37 of nec2c's have no
+    counterpart on nec2++ — 17 said as skips, the other 20 replaced by 26
+    of nec2++'s own;
+  * the product path on such a model is checked per engine: for EMStudio's
+    measured nec2++ build, Run Solver, the Isolation Matrix and the Pro
+    Array Designer refuse it before any solver process, ending in nec2++'s
+    own message. In the review round the Array Designer check was found
+    blind to the Array Designer's OWN solver job — it imports the job class
+    inside the function, so the counter never saw it — and checked less
+    than the Isolation Matrix's (no nec2++ message). Both fixed: a product
+    mutation that sets up a job before the refusal now fails it (the old
+    check stayed green — measured), and so does one that drops nec2++'s
+    message;
+  * on nec2++ the deck comparisons cover only the decks it can run: 4 of
+    the 16 drive decks and 1 of the 3 array verify decks. That verify
+    deck's EX voltages are held to the frozen (nec2c) ones at 1e-3, not
+    nec2c's 1e-4 — WIDER, because nec2++ solves the model 14.55 ppm away
+    (measured 2.3e-4) — and to nec2++'s own solve exactly;
+  * the connection check tells each engine's failures by their own words
+    (nec2c exits 255 with its reason only in the .out file; nec2++ exits 1
+    with it on stderr), and knows two outcomes of nec2++'s own: its
+    intersection refusal, and an access-violation crash (0xC0000005) on
+    some decks where nec2c loops — 10 decks measured on 10-18; in this
+    gate, one hand deck and 4 over-ground sweep decks. On others nec2++
+    loops as nec2c does (one hand deck and one random-sweep deck here)
+    and only the 30 s timeout stops it: Windows has no memory cap to set.
+    Measured on the VM in the review round: each deck nec2++ crashes on
+    commits 16.8 GiB (13.4 GiB resident) in about 19 s first, each it never
+    finishes 4.9 GiB by the timeout, and every other run stays under 2 MiB —
+    so as written the gate needs about 17 GiB of commit (RAM plus page file)
+    on Windows. With less, nec2++ stops with its own "Out of Memory" (exit
+    1; under a 512 MiB per-process cap, in about 3 s), which the gate now
+    reads as "never", as it reads nec2c's memory cap on Linux: under a 3 GiB
+    per-process cap (a smaller host, simulated with a Windows Job Object)
+    the whole gate stays green, in 57 s instead of about 170 s, and with
+    that rule removed it fails by name.
+    Its random-deck sweeps judge the product against the engine that ran
+    (on nec2++: of the 120 random decks, some of them over ground, 77 run,
+    24 refused as intersecting, 18 connection errors, 1 never finishing; of
+    the 60 over-ground decks, 28 run, 15 intersecting, 8 connection errors,
+    5 geometry errors (below or in the ground), 4 crashes), each with
+    floors measured on that engine.
+    A second, nec2++-only copy of the geometry-error rule was removed in
+    the review round: redundant, and it hid a mutation (nec2++'s failures
+    read with nec2c's exit code left every "(geometry)" line green);
+  * where a check needs nec2c ITSELF and none exists (Windows), the
+    product's half is checked through a stand-in named nec2c instead of
+    being skipped: Run Solver does not refuse the T for an engine named
+    nec2c (a process starts). Windows stand-ins are `.cmd` files;
+  * the frozen pre-feature decks are compared byte for byte except a number
+    under 1e-12 m on BOTH sides: the helix decks frozen on Linux differ
+    under FreeCAD 1.1.3 on Windows in seven near-zero coordinates
+    (1.10134e-16 m against 5.32907e-17 m), nothing else but the first
+    point the ground snap is meant to move, and the check line says how many
+    such numbers it allowed. Which layer makes the difference (the maths
+    library, the OCC build, the compiler) was not isolated; Linux under
+    FreeCAD 1.1.4 writes the frozen bytes. A chord vertex really moved is
+    still caught (a mutation that let the ground snap pull a curve's chord
+    vertex onto the plane failed two deck checks).
+* **Each gate pins the size of its own run**, per engine (`EXPECTED_EXECUTED`
+  and `EXPECTED_NEC_RUNS` in all three; `EXPECTED_SKIPPED`, and for the free
+  tree the Pro checks that become skips, in the junction and connection
+  gates), and checks it at the end: a part that stops early, a check added
+  without its count or a check turned into a skip goes red. The counts
+  then (the line-end loads and the load read-out, above, grow
+  `lumped_load_nec2` to 127 executed and 213 runs on both engines):
+
+  | gate | nec2c (Linux) | nec2++ (Windows) |
+  |---|---|---|
+  | `lumped_load_nec2` | 84 executed, 173 runs | the same |
+  | `wire_junction_nec2` | 93 executed, 23 runs | 82 executed + 17 skipped, 23 runs |
+  | `nec2_connection_check` | 327 executed, 265 runs | 327 executed + 1 skipped, 263 runs |
+
+  (In the free tree three Array Designer checks of each of the last two are
+  skipped, with that reason: 90 + 3 and 324 + 3 on nec2c, 79 + 20 and
+  324 + 4 on nec2++.)
+* **`capability_counts` now holds CAPABILITIES to those numbers**: for the
+  three gates it reads the executed / skipped / run counts the doc quotes
+  and compares them with the constants in each gate file (as text, no
+  FreeCAD needed) — the run proves the constant, this proves the doc. A
+  claim not in the parsed shape, or a constant it cannot read, fails it.
+  The handoff docs' counts and the mutation counts stay dated records, not
+  gated.
+* **Not done:**
+  * no product code changed. The 14.55 ppm shift is nec2++'s and stays
+    (documented). It is not a load bug: reproducing nec2c on nec2++ would
+    mean scaling the FR frequency, not L and C — compensating L and C alone
+    would put the loads out of step with the antenna;
+  * the junction gate's Report-view echo check and the checks that read
+    nec2c's tables are not run on nec2++ — nec2++ runs none of those models
+    — and say so;
+  * a nec2++ build EMStudio has NOT measured goes down a branch of each
+    check of its own (no refusal before the run; nec2++'s own refusal must
+    carry the junction notes). It has run only with the measured binary
+    under an unregistered hash — which gates the PRODUCT's no-pre-emption
+    path (the review round's mutation that drops the notes fails it) — and
+    never with a genuinely different nec2++. EMStudio's macOS hint offers a
+    necpp build from source: these gates hold its refusal text to 2.3.4's,
+    and a POSIX nec2++'s crash (exit 11) or allocation failure (exit 1)
+    would read as "other" — expect them red there, not green (not
+    measured; no Mac was used);
+  * only these three NEC-2 SOLVER gates have been run on nec2++. The others
+    that resolve `find_backend("nec2")` — `array_nec2`, `array_taper_nec2`,
+    `curved_wire_nec2`, `lpda_nec2`, `pattern_sweep`, `solver_progress`,
+    `yagi_nec2` (and the older `dipole_nec2`, `isolation_nec2`,
+    `monopole_nec2`) — have not, and nothing here says how they fare on
+    Windows, where Run Solver now refuses a T for nec2++ (`rfdf_nec2` has
+    since: see *the direction-finding manifold*);
+  * on the VM the gates ran by hand through `tests/run_pro_freecad.py`
+    with `tests/run_gate.py`, NOT through `run_battery.py --all` (which
+    runs them with `freecadcmd` from PATH in the user's own FreeCAD
+    home).
+
+### What can change for an existing document (the NEC-2 gates on nec2++)
+
+* **Nothing.** Only test files changed: `tests/validation/lumped_load_nec2.py`,
+  `wire_junction_nec2.py`, `nec2_connection_check.py`,
+  `capability_counts.py`, comments in `run_battery.py`, a `.gitattributes`
+  line keeping the nec2++ fixtures' CRLF (that file is exported, so the
+  public repository keeps them byte for byte too), and seven new files in `tests/validation/data/lumped_load_nec2/` (a README and three
+  decks' worth of real nec2c and nec2++ output). No deck, result or message
+  of the product changed.
+* A Windows user who runs these three gates by hand (`python
+  tests/run_pro_freecad.py tests/run_gate.py tests/validation/<gate>.py`)
+  now gets them green on nec2++ where they crashed or failed before. The
+  SOLVER tier through `run_battery.py --all` was not run on Windows.
+* `capability_counts` (FAST, Pro-only) now also holds CAPABILITIES' quoted
+  run counts for these three gates (updated with this entry).
+
+### Validation (the NEC-2 gates on nec2++)
+
+* **Green on both engines, the same tree.** Linux, nec2c 1.3.1: FreeCAD
+  0.21.2 (freecadcmd) and 1.1.4 (the AppImage, console), the counts above,
+  identical under both. Windows VM, nec2++ 2.3.4 (EMStudio's one-click
+  build, SHA-256 dbac0e68…de1c4) under FreeCAD 1.1.3: the counts above. Both
+  engines also in a free-like tree (`emstudio/system` removed; FreeCAD 0.21.2
+  on Linux, 1.1.3 on the VM). Every run in an empty, isolated FreeCAD user
+  directory, each gate printing the tree it imported.
+* **The 14.55 ppm, measured whole-model**: nec2c 1.3.1 on the 27 decks of
+  the 10-18 probe kit at f × 299.8e6 / 299,795,638 gives nec2++'s printed
+  Zin exactly on all 25 with a finite row (relative difference 0; at f
+  itself up to 2.8e-3), bare dipoles included.
+* **Mutation-tested: 61 mutations, 60 caught by named checks.**
+  First pass 49 (30 on Linux — nec2c, both engines' fixtures,
+  `capability_counts`, two in a free-like tree — and 19 on the Windows VM),
+  48 caught, 10 of them in the PRODUCT: nec2++'s refusal applied to an
+  engine named nec2c; its message naming the wires the other way round, or
+  the wrong end's midpoint; Run Solver, the Isolation Matrix (and so the
+  Array Designer) judging the model for no engine; the shipped build
+  unregistered; a nec2++ known only by its name pre-empted; every chord
+  point taken for a drawn vertex (the frozen-deck comparison catches it,
+  float-noise allowance and all). The one survivor is explained: the random
+  sweep with every end exactly at its hub still refuses and loops (ends of
+  mixed segment lengths meeting at one point are the one-sided case
+  itself). That pass found two weaknesses in the gates, both fixed:
+  `capability_counts` read a skip count it could not parse as zero, and the
+  connection check died on a StopIteration, before any named check, when a
+  refusal was read as a run.
+  The review round added 12, all caught by named checks: on Linux,
+  nec2c's fixtures copied over nec2++'s, the same with a reader that
+  cannot read nec2++'s note
+  (green before this round — re-run on the old tree to show it), one
+  unread digit edited in a fixture, and the product naming nec2c an
+  unmeasured nec2++; on the VM, the Array Designer setting up a job before
+  its refusal (green on the old tree — re-run to show it) or dropping
+  nec2++'s message, both gates' I- / I+ columns swapped, nec2++'s failures
+  read with nec2c's exit code (now failing the "(geometry)" lines too), a
+  timeout read as a finished run, the unmeasured branch with its junction
+  notes dropped (both gates), and — the whole connection check under a
+  3 GiB per-process cap — the "Out of Memory" rule removed. Every new
+  check, and the engine-specific checks named in the record's coverage
+  table, failed
+  under at least one mutation; checks not in that table were not each
+  shown to fail. The branch for a nec2++ EMStudio has NOT measured was also
+  run green with the shipped build's hash unregistered (the connection
+  check then fails only the one check that must fail: the shipped build is
+  a measured one). Record: `build-logs/nec2-gates-on-nec2pp-2026-10-20/`
+  (`mutations/mutation-table.md`, `review/`).
+* FAST tier as before this change, but for `capability_counts`' 3 new
+  checks (the run-count claims), which pass with this entry's CAPABILITIES
+  counts (10 of 10 claims, 3 of 3 run-count claims); smoke under python3
+  and freecadcmd 0.21.2 the same as before this change (run outside a git
+  checkout, where its release-tool check cannot run).
+* gui_smoke was not run: no GUI code changed.
+* One adversarial review round, three reviewers (engine, gate, docs): every
+  finding and what was done with it is in the record's README.
+
+### Fixed — Pro RF Direction Finding: the live manifold's decks get the NEC-2 pre-run checks
+
+* The correlative manifold — **RF Direction Finding ▸ Verify**, and
+  `rfdf.manifold_from_nec2` from a script — writes its own NEC-2 decks, one
+  per element, and nothing judged them. Two elements in the same place, or
+  closer together than the wire radius, ran without an error on nec2c 1.3.1
+  and on nec2++ 2.3.4 alike (exit 0), and the manifold was built from the
+  result. Element 1's input impedance read **7.2e-11 - j0.00016 ohm** with two
+  elements at one point and **0.017 - j2.5 ohm** with two 0.3 mm apart,
+  where the same 300 MHz 5-element ring, well spaced, reads 59.2 + j58.4
+  (measured on both engines, 2026-10-20).
+* **The dialog could do it too.** Its wire radius is a fixed 0.5 mm whatever
+  the frequency, so a ring sized in wavelengths closes in on it as the
+  frequency rises. Its 16 elements at R = 0.05 lambda are less than one radius
+  apart from **11.70 GHz** up (5 elements from 35.2 GHz, 3 from 51.9 GHz;
+  larger rings proportionally higher). At 15 GHz element 1 read
+  1.2e-05 + j0.23 ohm, and the manifold came back with a "well-conditioned"
+  verdict and nothing to warn. Its numbers did not give it away: it decoded
+  the ideal steering vector to within 0.16 degrees at the four bearings
+  probed, where a valid 16-element ring at 300 MHz is within 0.08. What was
+  wrong is the solve under it, which is outside NEC-2's thin-wire model.
+  Measured through the call Verify makes, with Verify's arguments; the
+  dialog itself was not clicked.
+* Now the manifold goes through the checks every other NEC-2 deck the
+  product writes gets (`writer.check_connections`): wires in the same place,
+  nec2c's connection rule and — when the engine is EMStudio's Windows nec2++
+  — its intersection rule. A ring they refuse stops **before any run** with a
+  `ConnectionModelError` (a ValueError). Its first paragraph says what an
+  element is (E1 to En, in the order the positions are given; in the dialog
+  E1 is the element at bearing 0), names the closest two and their spacing,
+  and gives the fix that applies: for elements inside the wire radius, the
+  radius in wavelengths and a larger ring radius, fewer elements or, from a
+  script, a thinner `wire_radius_m`; for elements NEC-2 would join (below),
+  its join tolerance; for a ring whose deck figures put elements on top of
+  each other far from the origin, move it nearer the origin. The detail
+  follows, naming the elements. Nothing is written, and a `workdir` handed in
+  is no longer wiped by a refused call (the directory is now made after the
+  checks).
+* **Elements NEC-2 joins into one conductor are refused too** (found in
+  review; scripts only). NEC-2 connects two segment ends that lie within
+  1/1000 of a segment's length of each other (|dx| + |dy| + |dz|). Two
+  elements closer than that, but further apart than the wire radius, are
+  joined at every segment boundary. Every one of those junctions closes, so
+  the shared checks pass them: in a document that can mean two wires bonded
+  along their length. Both engines ran them, exit 0, as one shorted
+  conductor. At 3 MHz, with the second of five elements 2 mm from the first
+  (the tolerance is 2.27 mm with 21 segments), element 1 read
+  **9.1e-09 - j0.0016 ohm** on nec2c 1.3.1 and on nec2++ 2.3.4; 3 mm apart
+  it read 3.58 - j28.8 on both. The manifold now refuses any join between two
+  of its elements, whatever the engine. The dialog cannot reach it: its
+  closest spacing, 0.0195 lambda, is far outside the tolerance
+  (2.3e-5 lambda).
+* **On nec2++ only:** two elements exactly one wire radius apart run on
+  nec2c, but nec2++ stops on them part-way: "GEOMETRY DATA ERROR -- FIRST
+  SEGMENT MIDPOINT OF WIRE #2 (TAG ID #2) INTERSECTS WIRE #1", exit 1 (measured
+  on the VM). That is now refused before the run, in the elements' names.
+* Inputs the checks and the deck depend on are now refused in words (a
+  ValueError) before the engine is looked up: a NaN or infinite position (the
+  check would otherwise die inside its own arithmetic: "cannot convert float
+  NaN to integer", or "OverflowError: cannot convert float infinity to
+  integer"); a zero, negative, NaN or infinite wire radius (with no radius
+  there is no conductor to be inside, so two elements at one point passed the
+  same-place rule — measured); a NaN or infinite frequency or half-length (an
+  infinite half-length used to leave nec2c spinning on "inf" GW cards; an
+  infinite frequency wrote "FR … inf" on every deck); and a segment count
+  that is not a whole number of at least 1. A count of 0 or -3 wrote GW
+  cards with no segments, which nec2c failed on after the workdir was made
+  (exit 8 or 252) and which the new checks could not judge — two elements
+  at one point passed them; 2.7 was quietly cut to 2.
+* The ground snap is called too, as the Isolation Matrix calls it, but it
+  changes nothing: the manifold is always in free space (GE 0, no GN card).
+* Not changed, and open (see NEXT_SESSION):
+  * Elements between one and two wire radii apart are not refused. Their
+    conductors overlap, but neither centre line is inside the other
+    conductor. At 0.8 mm apart element 1 reads 0.28 - j10.5 ohm on both
+    engines. In the dialog this covers the 16-ring at 0.05 lambda from 5.85
+    to 11.70 GHz. The shared junction report does detect this band
+    (measured: 0.8 and 0.99 mm apart give a note, 1.2 mm none), but its
+    words are about wire ends that should join, and Verify does not show
+    junction notes.
+  * With its 21 segments, the dialog's fixed 0.5 mm radius leaves NEC-2's
+    thin-wire guideline (segments at least 8 radii long) above about
+    **1.71 GHz**, for every ring. That is computed from the deck, not
+    measured against a reference.
+  * Verify asks you to approve its N solves first; the refusal comes after
+    that prompt, in the "EMStudio — failed" message box (about 3,200
+    characters for the dialog's 15 GHz ring).
+
+### What can change for an existing document (the direction-finding manifold)
+
+No document is involved: the manifold is built from the dialog's (or a
+script's) numbers. What changes:
+
+* New refusals, before any run: two elements in one place or within one wire
+  radius (the dialog reaches it, above); elements NEC-2 would join (scripts);
+  elements the deck's six figures write on top of each other far from the
+  origin (scripts; seen from 1.1 km out in a review fuzz of 1,500 random
+  element sets); and, on EMStudio's measured nec2++, elements exactly one
+  radius apart.
+* A different exception for a script that catches one: a NaN position and
+  a zero, negative or NaN wire radius used to fail as a `SolverError`
+  (nec2c exit 255, measured), an infinite half-length left nec2c spinning,
+  and a segment count of 0 or -3 failed as a `SolverError` once the run
+  started (exit 8 or 252, measured with two elements at one point); each is
+  now a `ValueError` raised before the engine is looked up. On nec2++ the
+  one-radius ring used to fail as a
+  `SolverError` after the run started; it is now a `ConnectionModelError`
+  before it, so `except SolverError` no longer catches it. A segment count
+  of 2.7 used to run as 2; it is now refused.
+* A refused call leaves the caller's `workdir` alone.
+
+Nothing else changes. The decks the checks pass are byte for byte the
+pre-change ones. The FAST gate holds that for 47 frozen rings under nec2c's
+rules and nec2++'s (94 comparisons, every run). A one-off probe compared them
+on real engines as well: every ring both trees built — the live gate's three,
+the dialog's N 3-16 at R = 0.05 / 0.25 / 3.0 lambda at 300 MHz, and two edge
+cases (0.5 and 0.8 mm apart) — 47 on nec2c (Linux) and 46 on nec2++ (the
+VM, where the one-radius ring is refused before and after). The live gate's
+twelve existing checks print the same numbers they printed before.
+
+### Validation (the direction-finding manifold)
+
+* `system_rfdf` (FAST, runs in CI): **11 new checks, 40 → 51**, with no
+  solver. The backend lookup, the engine's name and the solver are stubbed,
+  so CI can gate the refusal. The checks:
+  * **47 frozen rings** (the live gate's three; the dialog's N 3-16 at three
+    radii; a 0.25-degree grid at 1 GHz; the 16-ring at 10 GHz, 0.585 mm
+    apart) write the pre-change decks, under nec2c's rules AND nec2++'s — 94
+    of 94 compared. The frozen digests come from the pre-change tree, through
+    an independent harness that agrees on all 47. They are taken over the
+    deck TEXT: on Windows the decks are written CRLF, so every raw digest
+    differed from Linux's on the VM while the text did not.
+  * the dialog's 15 GHz ring is refused on both engines' rules, with the
+    real `make_workdir` in place and no workdir made, no solver job started;
+  * the message's words AND numbers (9.55 mm elements; 0.025 wavelengths at
+    15000 MHz);
+  * the message's fix follows what is wrong: a ring 654 km out is told to
+    move nearer the origin, a 3 MHz pair 2 mm apart to spread beyond the
+    2.27 mm join tolerance — neither to thin the wire;
+  * the threshold is the caller's wire radius: the 16-ring at 0.05 lambda
+    passes at 11.6 GHz (0.504 mm apart) and is refused at 11.8 GHz
+    (0.496 mm) — measured first refusal 11.6973 GHz, where the chord equals
+    the radius; the 15 GHz ring passes with a 0.1 mm wire, and a well-spaced
+    300 MHz ring is refused with a 0.5 m one;
+  * a coincident pair is refused, and a workdir holding a file survives the
+    refusal;
+  * joined elements: 2 mm apart at 3 MHz and 20 mm at 300 kHz are refused,
+    3 and 30 mm are built, on both engines' rules — and the shared checks
+    alone pass the 2 mm ring;
+  * a bad pair anywhere in the list (E5 on E2, E5 on E4, E5 2 mm from E3) is
+    found and named;
+  * one radius apart: passes on nec2c's rules, refused on nec2++'s, so the
+    engine's name provably reaches the check;
+  * NaN and infinite positions, and zero, negative, NaN and infinite wire
+    radii, refused in words;
+  * infinite or NaN frequency and half-length, and segment counts 0, -3,
+    2.7 and NaN, refused in words; `nseg = 21.0` still writes the frozen
+    decks.
+* `rfdf_nec2` (SOLVER, live): **new tier C, 5 new checks, 12 → 17**, green
+  on nec2c 1.3.1 (Linux) and on nec2++ 2.3.4 (the VM):
+  * the decks the gate's three manifolds RAN match the frozen digests;
+  * the dialog's 15 GHz ring, written by the shipped deck writer, runs on
+    this engine (exit 0) into a near-short element 1 (|Zin| < 1 ohm), and
+    `manifold_from_nec2` refuses it with no workdir made;
+  * two elements 2 mm apart at 3 MHz run on this engine (exit 0) into a
+    near-short element 1 (9.14e-09 - j0.0016 ohm on nec2c, 9.15e-09 -
+    j0.0016 on nec2++), 3 mm apart do not (3.58 - j28.8 on both), and
+    `manifold_from_nec2` refuses the 2 mm ring as joined;
+  * one radius apart, the product does what this engine's rule says, with
+    three outcomes on each side (ran / refused / failed; built / refused
+    first / stopped by the engine): on nec2c the deck runs and the manifold
+    is built; on EMStudio's measured nec2++ the engine refuses (INTERSECTS)
+    and the check refuses first; on an unmeasured nec2++ the product is not
+    pre-empted, by design, and is stopped in the engine's own words. A nec2c
+    that fails the deck for another reason is a named FAIL (shown with a
+    stand-in engine; before the review round it printed "ok").
+* **This is also the first run of `rfdf_nec2` on nec2++.** Unchanged, it
+  passed **12/12** on the VM (reciprocity worst 0.0007 deg, coupling cost
+  1.784 deg worst); with this fix it passes 17/17.
+* **Mutations: 39.** The first 18 (13 in the product, 5 in the gates'
+  instruments), run on Linux and on the VM: **17 caught by named checks**
+  on both; the 18th — deleting the ground-snap call — cannot be caught,
+  because the snap does nothing in free space; it is recorded, not hidden.
+  The review round's 21 (19 in the product, 2 in the gates), all run on
+  Linux (nec2c) and 7 of them again on the VM (nec2++): **21 caught**, each
+  by the check aimed at it — among them the check run over only part of the
+  element list, a check judged at a fixed 0.5 mm radius, guards weakened to
+  NaN-only, wrong numbers in the message, and the element-join rule
+  removed. Every new check fails under at least one mutant. The live
+  engine-agreement check's measured-nec2++ branch can only fail on nec2++,
+  and did on the VM (engine not passed to the check). Two stand-in engines
+  (shell wrappers round the real nec2c, Linux) exercise its other
+  branches: one that fails the deck for another reason now FAILS the check
+  (it printed "ok" before), one named nec2++ that refuses it in nec2++'s
+  words now PASSES (it failed before).
+* FAST tier as before this change, but for `system_rfdf`'s 11 new checks;
+  smoke under python3 and FreeCAD 0.21.2 the same as before this change
+  (run outside a git checkout, where its release-tool check cannot run).
+  gui_smoke under 0.21.2 (offscreen) passed; it builds the RFDF dialog, but
+  does not press Verify.
+* **Not run:** smoke or gui_smoke under 1.1.4, macOS, `run_battery --all`.
+* ⚠ Reading the log: a grep of `rfdf_nec2`'s output for "FAIL" matches the
+  passing check named "FAILURE MODE: …" (the degenerate 4-ring's failure
+  mode, pinned). The verdict is the first column ("ok" / "FAIL") and the
+  closing line; grep for `^  FAIL`. The gate now says so beside that check.
+  Record in `build-logs/rfdf-connection-guard-2026-10-20/`.
+
+### Fixed — a solver's time limit now fires when the solver prints nothing, and Cancel stops the solver
+
+* **No NEC-2 time limit had ever fired.** A run's limit was checked only when
+  the solver printed a line, and nec2c and nec2++ print nothing (their results
+  go to the output file). So none of the NEC-2 limits — Run Solver's sweep and
+  pattern runs, the Element Designer's, the Antenna Isolation Matrix's, RFDF's
+  and the Pro Array Designer's — could stop a run. That mattered on
+  2026-10-18, when a run that never ends turned up: nec2c 1.3.1 loops forever,
+  its memory growing without limit (4 GB in 8.8 s, measured under a cap), on
+  a wire end that misses a segment boundary part-way along another wire by
+  less than its OWN segment's join tolerance but more than that segment's. Solvers that do print (Elmer,
+  Palace, gmsh, FastHenry, openEMS, the source builds) stopped only at the
+  first line they printed after the limit. Now the limit is checked on the
+  clock: at the limit the solver is terminated, then killed if it is still
+  running 5 s later (since the tree-stop entry below: the solver and every
+  process below it, and on Windows all at once). The error says
+  "nec2c timed out after N s and was stopped".
+* **Every NEC-2 run's limit is now 4 hours** (one constant,
+  `NEC2_TIMEOUT_S`), replacing figures of 300 to 1200 s that had never been
+  enforced. Making those real would have stopped sweeps that finish today:
+  measured with nec2c at one frequency, 1000 segments take 0.62 s and 2000
+  take 6.0 s, so a 201-point sweep at 2000 segments takes about 20 minutes on
+  the reference box and longer on a laptop. ⚠ No limit protects memory from
+  the near-miss hang above, which fills RAM long before any limit. Refusing
+  that geometry before nec2c starts is the NEC-2 connection check's job (its
+  own entry); for anything else that hangs, Cancel (next item) is what stops
+  it.
+* **Cancel now stops the solver.** Since the first release, the Run Solver
+  progress dialog's Cancel (and the one the designers' runs use) closed the
+  dialog and printed "canceled by user" while the solver kept running —
+  under the box before every solve that says "Cancel stops it". Cancel now
+  stops the running solver process, and the run's next step never starts
+  (NEC-2's pattern pass after its sweep, the next frequency of an Elmer or
+  FastHenry sweep), and the dialog closes for good: it used to come back on
+  the next progress tick and sit there until a second Cancel (and a tick
+  reaching 100 % could even lose the Cancel). That includes the Elmer 3-D
+  path's gmsh meshing step, which ran outside this machinery until its own
+  entry below ("Cancel now reaches the Elmer 3-D meshing step"). (A stop
+  now also reaches the processes below the solver, such as
+  Palace's MPI ranks — see the next entry.)
+* **nec2c's own error now reaches the message.** nec2c reports a fatal
+  geometry error only in its output file and exits 255, so the user read
+  "nec2c exited with code 255" above an empty output tail. A failed or
+  timed-out NEC-2 run now quotes the last lines of its `.out` (for example
+  "SBF - SEGMENT CONNECTION ERROR FOR SEGMENT 5"), and an empty output tail
+  says "(the solver printed nothing)".
+
+### What can change for an existing document (the time-limit fix)
+
+* A NEC-2 run longer than 4 hours is now stopped. Before, nothing could stop
+  one.
+* A solver that prints is now stopped AT its limit, not at its first line
+  after it (Elmer and Palace solves 1 h, FastHenry 1 h, openEMS and the
+  source builds 4 h, ElmerGrid and gmsh meshing 10–15 min). A run that
+  crossed its limit in a final silent stretch and then finished used to
+  succeed; it is now stopped. (The Elmer 3-D path's gmsh call, 15 min, ran
+  outside this machinery and always stopped on time; it now runs inside it,
+  see its own entry below.)
+* A solver that exits while a child it started still holds its output now
+  returns its own exit code after a 2 s drain. It used to wait for the child.
+* The limit counts monotonic time: a laptop's sleep or a clock change is not
+  solver time.
+* Cancel stops the run. A cancelled run's result was never shown, so nothing
+  else changes.
+* Failure messages gain "(the solver printed nothing)" and, for NEC-2, the
+  last lines of the `.out`.
+
+### Validation (the time-limit fix)
+
+* New FAST gate **`solver_timeout`** (no solver needed, so it runs in CI).
+  Stand-in python processes play the solver: one silent from the start, one
+  that prints a line and then nothing, one that ignores SIGTERM, one that
+  closes its output and runs on, and one that writes its reason only to a
+  report file. Checked: the limit fires on time; the process is really gone
+  afterwards; every line reaches the callback, in order, on the caller's
+  thread; abort works from another thread and from inside the callback; a
+  cancel stops the job in its own scope, refuses the next one, reaches a
+  thread pool, and stops nothing outside its scope; and every NEC-2 run and
+  every thread pool in the product is wired, read from the source (for the
+  pools, until the "five gaps in the tests" fix below, only in modules that
+  also named SolverJob). "Gone" is
+  an absence test, so each stand-in writes a heartbeat file and the gate
+  first requires that heartbeat to be SEEN. Also checked since the review
+  round: a solver that exits while its child holds the output returns its
+  own code, the output reader stops once the run returns, and a 5 h
+  wall-clock jump is not solver time. **32 mutations (29 in the product, 3
+  in the gate's own instruments), all caught by named checks on Linux, and
+  each of the gate's 64 checks failed by at least one.** The first version
+  missed three mutations and had one check that could not fail; all four
+  were fixed. The first 29 mutations were also run on macOS (29 caught) and
+  Windows (26: the other three need a stand-in that ignores terminate,
+  which Windows cannot make, so the gate cannot exercise them there; one
+  check is POSIX-only for the same reason).
+* **Live, on nec2c 1.3.1:** the real near-miss hang, run through the job
+  with a 3 s limit, was stopped at 3.16 s (nec2c exits 15 on SIGTERM) with
+  the end of its `.out` in the message. The reverse near-miss's message ends
+  with the "SEGMENT CONNECTION ERROR" line.
+* `gui_smoke`: new check that presses Cancel in both progress dialogs over a
+  silent stand-in. The process stops and the run's next step never starts.
+  The stand-in reports progress as real backends do, and the dialog must
+  stay closed. It fails with the old `run_gui.py` restored, with the old
+  poll order (progress before Cancel), with the generic dialog's Cancel not
+  calling it, and with the worker outside the scope.
+* **One review round (three reviewers), every upheld finding fixed:** the
+  dialog coming back after Cancel; an exited solver whose child held its
+  output reported as "timed out"; the output reader queueing a surviving
+  child's lines for nobody (6 million in 6 s); the deadline on the wall
+  clock; no clean-up for a failure between launch and the read loop; a
+  Python 3.8 race in abort; and five doc claims (the hang's geometry, which
+  dialog called the hook, the Windows mutations, the gmsh 3-D step, the
+  `.out` file's name). The Elmer 3-D gmsh step is fixed in this release:
+  see its own entry below.
+* `pattern_sweep`'s stand-in for `SolverJob` takes the new `report_file`
+  argument (it mirrors the real signature, so the battery caught it).
+* On this change's own content (a clean clone, nothing else in it): FAST
+  battery 57/0/0, smoke green under python3 and FreeCAD 1.1.4. On the shared
+  working tree: smoke green under FreeCAD 0.21.2 too, and gui_smoke green
+  under 0.21.2 (offscreen). **Not run:** gui_smoke under 1.1.4 (it draws on
+  the live display), the SOLVER tier. Record
+  `build-logs/solver-timeout-2026-10-18/` and `-2026-10-19-tree/`.
+
+### Fixed — a designer's Cancel no longer closes the verify document under the stopped run; NEC-2's pattern pass honours a Cancel
+
+* **What was wrong (measured on FreeCAD 0.21.2, with the real designers
+  and nec2c).** The Element Designer and the Pro Array Designer build
+  their Verify model in a scratch document, and they closed that document
+  the moment Cancel was pressed, while the stopped run could still be
+  working on it.
+  * In 1.14.0, Cancel did not stop the run at all. 10 Cancels on a
+    15-element Yagi verify, on the 1.14.0 code: every run went on to its
+    end (1.7 to 7.7 s after the click), read the closed document, and
+    ended with `ReferenceError: Cannot access attribute 'Label' of deleted
+    object`. Nothing showed, because a cancelled run's error is never
+    reported.
+  * With the time-limit fix above, the same 10 Cancels closed the document
+    0.003 to 0.145 s after the click, and the run ended 0.29 to 0.46 s
+    after it. In all 10 the stop ended the run before it read the document
+    again (each ended "solver run aborted"), so none of them did harm.
+  * A Cancel at the start of NEC-2's pattern pass still did. Holding the
+    run at that point until the Cancel had been handled, then letting it
+    go, the Yagi verify read the closed document twice. First NEC-2's own
+    pattern deck: that read failed, and the NEC-2 runner filed the failure
+    away as "no pattern" and returned the finished sweep as if nothing had
+    happened. Then the Element Designer's own pattern deck, which it
+    writes only because the runner returned. Both reads failed with
+    `ReferenceError: Cannot access attribute 'FrequencyStart' of deleted
+    object`. The Array Designer's verify read it once, re-reading the model
+    after its impedance runs (`ReferenceError: … 'Group' of deleted
+    object`).
+
+  No crash was seen, because FreeCAD raised an error on each read of the
+  closed document. A close that lands DURING a read, rather than before
+  it, was not reproduced.
+* **The verify document now closes only once the run has ended.**
+  `run_gui.run_generic_gui` gains `on_cancel_done`, called once a cancelled
+  run has actually returned. Both designers now close their document from
+  it, instead of at the click. The wait does not depend on the designer
+  window: it carries on if that window is destroyed. Measured the same
+  way, 10 Cancels on the same Yagi: the document now closes 0.46 to 0.58 s
+  after the click, each time after the run has ended (0.36 to 0.56 s).
+* **While a cancelled run winds down, nothing you keep goes into its
+  document.** The document now outlives the click, and for that half
+  second the designer is usable again, so:
+  * Pressing Verify again, or closing the Element Designer, leaves the
+    stopped run's document for the run's end to close. Each run closes only
+    its own document. It is found by FreeCAD's document id, not its name,
+    because FreeCAD gives a closed document's name straight to the next
+    new one.
+  * The Array Designer now hands FreeCAD's active document back to yours
+    as soon as its verify model is built, as the Element Designer always
+    has. Before, it did so only when it closed the scratch.
+  * *Show in 3-D* in both designers, and the Element Designer's *Accept &
+    Generate*, never build into a verify document a run still holds. With
+    no other document open, they make a new one, as they already did with
+    no document open at all.
+
+  Review measured why, on a first version of this fix that moved the
+  close, and the Array Designer's hand-back with it, to the run's end:
+  *Show pattern in 3-D view* pressed during the wind-down built the array
+  and its pattern into `emstudio_array_verify`, said so, and lost them a
+  moment later when the scratch closed. The Element Designer's *Show in
+  3-D* did the same with no other document open, and its *Accept &
+  Generate* could reach a stopped run's document once Verify had been
+  pressed again (shown by the new gui_smoke check with the old test put
+  back).
+* **NEC-2's pattern pass honours a Cancel.** A Cancel that lands in the
+  pattern pass before its solver has finished (at the pattern deck, or
+  while the solver runs) now ends the run with "solver run aborted",
+  whatever the pass failed with. The runner no longer returns the sweep
+  with the abort as its far-field error. So a Yagi or LPDA verify
+  cancelled there no longer goes on to the Element Designer's own pattern
+  deck. A Cancel that lands after the pattern's solver has finished (while
+  its output is read: about 60 ms on a 15-element Yagi, measured in review)
+  still returns the whole result. The designer then writes its own deck,
+  and that deck's run is refused. This is harmless now, because the
+  document stays open until the run ends (measured on the Yagi; the LPDA
+  branch has the same code and was not run). A time limit in the pattern
+  pass does not end the run: the finished sweep is still returned without
+  its pattern, as before.
+
+### What can change for an existing document (designer Cancel)
+
+* Nothing in any document, deck or result.
+* After a Cancel in the Element or Array Designer, the scratch verify
+  document (`ElementVerify`, `emstudio_array_verify`) stays open until the
+  stopped run has ended, then closes. It used to close at once. For a NEC-2
+  verify that is about half a second after the click or less: 0.46 to
+  0.58 s on the Element Designer's 15-element Yagi (10 Cancels), 0.15 to
+  0.37 s on the Array Designer's 4-element verify (4 Cancels; that whole
+  verify takes 0.4 s, so a Cancel there mostly reaches a run that has
+  already finished). A run whose solver ignores the polite stop
+  takes up to the 5 s grace. One stuck in Python is never pulled out from
+  under it, and its document stays open until it ends.
+* During an Array Designer verify, FreeCAD's active document is now yours,
+  not the scratch (with no document of yours open, the scratch is still
+  the active one). When the scratch closes, your document is re-activated
+  only if the scratch was still the active one.
+* *Show in 3-D* (both designers) and *Accept & Generate* (Element Designer)
+  make a new document rather than use a verify document a run still holds.
+* A Run Solver NEC-2 run cancelled during its pattern pass is no longer
+  added to the solve-time history behind the pre-solve estimate. Its sweep
+  had finished, so that was one real data point; it is now dropped, like
+  every other cancelled run's.
+* A script that runs `nec2.run` inside its own `CancelScope` and cancels
+  it during the pattern pass now gets `SolverError("solver run aborted")`
+  instead of the sweep. A script with no scope is unchanged.
+* `run_generic_gui`'s `on_cancel` still runs at the click. The assistant
+  uses it to un-grey its input, because Cancel cannot stop an LLM call.
+
+### Validation (designer Cancel)
+
+* `solver_timeout` (FAST) gains 9 checks, on every platform: 146 on Linux,
+  145 on macOS (the build host, under FreeCAD 1.1.4), and 130 on Windows
+  (121 + 9, worked out, not run: none of the new checks is POSIX-only; the
+  VM run under "five gaps in the tests" below measured it: 135 with that
+  fix's 5).
+  A new section runs the NEC-2 runner itself, with stand-ins only at its
+  edges: the solver's command line, the deck writer and the sweep's
+  parse. Checked:
+  * a Cancel after the sweep, a Cancel while the pattern's solver runs,
+    and a Cancel whose pass then fails another way (a read of a deleted
+    document object) each end the run with "solver run aborted";
+  * the pattern's solver is never started after a Cancel, and one stopped
+    while running is gone afterwards;
+  * without a Cancel, with no scope or with a scope not cancelled, a
+    failing pattern pass still returns the sweep with its reason.
+
+  One more check holds the section to its count of 6. A runner that checks
+  the Cancel before the pattern pass even starts, the other honest design,
+  passes too (shown with a mutant). ⚠ This section needs numpy (the NEC-2
+  runner imports it), unlike the rest of the gate. A python without numpy
+  now gets two plain FAILs ("numpy is importable here …" and the count),
+  never a pass. The FAST battery's python has numpy (CI installs it), and
+  so does FreeCAD. The macOS build host's system python3 has none, so the
+  gate runs there through `tests/run_pro_freecad.sh tests/run_gate.py`. On
+  the old runner, 3 of the 9 fail, on Linux and on macOS (the three Cancel
+  cases).
+* `gui_smoke` +1 (47). The real Element Designer (Yagi) and Array
+  Designer run their real Verify with nec2c. Each run is held where it
+  next reads its document and Cancel is pressed. In the three cases that
+  test the wait, the run is let go only 6 s later: past the 5 s grace, so
+  a close on a timer cannot pass for one that waits for the run. Every
+  close is recorded with whether the run had returned by then. While the
+  stopped run is held, the check does what a user could do:
+  * Element Designer: *Show in 3-D* with the verify document active,
+    Verify again (a second run, itself held), and *Accept & Generate* with
+    the first run's document active;
+  * Element Designer, a fresh one: you close the verify document, then
+    press Verify again, so the new document gets the old one's name;
+  * Element Designer, a fresh one: closed and destroyed;
+  * Array Designer: *Show in 3-D* with your document active, and again
+    with the scratch made active; the designer closed and destroyed; and
+    the closed-document case above.
+
+  Required:
+  * every document a run reads is open when read (except the one closed
+    by hand);
+  * each closes exactly once, only after its own run has returned, and
+    neither run's end closes the other's;
+  * the first Yagi run writes no pattern deck of its own after the Cancel;
+  * a stopped run ends "solver run aborted", and the second run succeeds;
+  * no document is still held once every run has ended;
+  * your document is the active one during the Array run, and closing the
+    scratch does not pull it back from where you moved it;
+  * nothing *Show in 3-D* or *Accept & Generate* builds lands in a verify
+    document;
+  * a Yagi verify that succeeds and one that fails each close their
+    document (those callbacks changed too).
+
+  The Array part stands down only where `array_dialog.py` is absent (the
+  free export), never on an import error. It fails on the old code.
+* **Mutation testing: 43 mutations, all caught on Linux** (40 in the
+  product, 3 in the gates' own instruments): the 26 of this fix's first
+  pass, re-run on the final gates, and 17 added in review. Only each
+  mutant's first failure is recorded, so a requirement no mutant reaches
+  first is not shown failing on its own: the reads-open check, the
+  abort's message and the second run's success are among them. A runner that
+  checks the Cancel before the pattern pass even starts, the other honest
+  design, is accepted by both gates (146/146). Cutting the 6 s hold back to
+  0.5 s lets a close 4.5 s after the Cancel through, so the hold length is
+  what catches a timer. One mutation was caught
+  by a crash rather than an assertion: the old `run_gui.py` under the new
+  dialogs (`unexpected keyword argument 'on_cancel_done'`). The mutations
+  include:
+  * the runner raising under any scope, always, only for a `SolverError`,
+    or with the pass's own error;
+  * `on_cancel_done` called at the click, never, on every poll, or on the
+    first poll after the Cancel without waiting for the run;
+  * a close on a timer instead of the run's end: after 1.5 s or 4.5 s, or
+    the run's end OR a 2 s watchdog;
+  * the wait not surviving the designer's window;
+  * each dialog's old `on_cancel` wiring;
+  * the Element Designer forgetting a running verify's document, closing it
+    when Verify is pressed again, closing the current document instead of
+    its own when a run ends, keeping a finished run's document "held", and
+    closing by name alone;
+  * its success and error paths leaving the document open;
+  * *Show in 3-D* and *Accept & Generate* allowed into a verify document;
+  * the Array Designer not handing your document back, re-activating the
+    old document whatever you moved to, closing by name alone, and failing
+    to import.
+* On this fix's final code and docs, the rest of the FAST battery gave the
+  same results as before it; only `solver_timeout`'s count moved (137 →
+  146).
+  * smoke green under python3, FreeCAD 0.21.2 and 1.1.4;
+  * `gui_smoke` under FreeCAD 0.21.2 (offscreen) 47/47. The new check
+    takes about 36 s on its own, most of it the three 6 s holds;
+  * under FreeCAD 0.21.2 with nec2c: `solver_timeout`, `dipole_nec2`,
+    `yagi_nec2`, `lpda_nec2`, `monopole_nec2`, `element_designer` (224),
+    `wire_junction_nec2`, `pattern_sweep` (89), `solver_progress`,
+    `isolation_nec2`, `array_nec2` and `system_match_nec2` all green;
+  * `solver_timeout` on macOS (the build host, FreeCAD 1.1.4) 145/145;
+  * FreeCAD 1.1.4 on Linux and macOS gives every document a Uid and
+    reuses a closed document's name, as 0.21.2 does (probed).
+
+  **Not run:** gui_smoke under 1.1.4 (it draws on the live display);
+  Windows; an exported free tree; the patch/IFA/PIFA verify (openEMS),
+  which gets the same close-after-the-run wiring. Its runner was read, not
+  run: it has no `except` around its solver runs, so it does not swallow an
+  abort. Record `build-logs/designer-cancel-doc-close-2026-10-20/`.
+
+### Fixed — a stop now ends the solver's whole process tree (Palace's MPI ranks included)
+
+* **What was wrong (measured on Linux, macOS and Windows).** Cancel, a time
+  limit and an abort stopped only the process EMStudio started. Palace's
+  `palace -np N` is a bash script that does not `exec`: it starts mpirun,
+  which starts the ranks. Stopping the script left mpirun and every rank
+  computing after the stop: a tree printing nothing ran to the end of the
+  solve; one that prints died at its next output after EMStudio had closed
+  the pipe (3-6 s in a test with ranks printing every 50 ms). Measured with
+  stand-in ranks, not a real Palace solve. The same was true of any launcher
+  that starts the real program as a child — Solver Setup's source builds
+  run every step as `bash -c`, so Abort left make, cmake or git running.
+* **Now** the stop lists the solver and every process below it before
+  sending anything — once a launcher dies, its children are re-parented and
+  can no longer be found from it — asks them all to stop (SIGTERM), waits up
+  to 5 s for the WHOLE tree to exit, and ends whatever is left (SIGKILL). The
+  tree is read again every 0.1 s while it waits, so a child started during
+  the stop by a process still running is caught too. Linux reads `/proc`;
+  macOS asks `ps`; Windows runs `taskkill /F /T`, which ends the tree at
+  once.
+* **Why not a process group (the obvious design), measured:** Open MPI puts
+  EVERY RANK IN A PROCESS GROUP OF ITS OWN (4.1.6 on Linux, 5.0.9 on macOS),
+  so a group kill reaches the script and mpirun but no rank. The ranks then
+  die only if mpirun lives long enough to stop them itself (about 1 s on
+  Linux); a kill in that second leaves them running.
+* **Why the solver is not moved into a session of its own** (which would
+  catch them): FreeCAD dies outright on Ctrl-C, on `timeout`'s SIGTERM and
+  when its terminal closes, running no clean-up at all (measured: freecadcmd
+  0.21.2 and the 1.1.4 AppImage's `--console`). Today those signals reach
+  the solver too on Linux and macOS, because it shares FreeCAD's process
+  group; in a session of its own it would run on. The launch is unchanged
+  (AJ's call).
+* On Windows `taskkill /T` follows parent ids, which Windows recycles; it
+  checks creation times and left an unrelated process alone in a test made
+  to trap it (2 of 2).
+* **Solver Setup:** closing the setup wizard during a source build (it also
+  closes when FreeCAD quits) and answering "abort it?" with Yes now waits
+  for the build to stop — up to 7 s — instead of returning at once. Abort
+  only asks the build's worker thread to stop the tree, and a FreeCAD that
+  quit within 0.2 s of the Yes took that thread with it before it had sent
+  anything (found by the review round; 2 of 2 before the wait, 0 of 2
+  after).
+* What a stop still cannot reach: a process whose parent exits before the
+  stop has read it — on Linux and macOS it is re-parented away; on Windows
+  `taskkill /T` no longer finds it below the solver. That includes, narrowly,
+  a child forked during the ~40 ms table read by a launcher that then dies
+  of the SIGTERM (reproduced by timing a fork into the read; 0 of 28 real
+  bash → mpirun trees). And a program that detaches itself (a double fork).
+  The OpenFOAM runner stops its steps by its own route; its related gap is
+  fixed in its own entry below.
+
+### What can change for an existing document (the tree stop)
+
+* A stopped Palace run's MPI ranks now stop with it, instead of running on
+  after the stop (see above).
+* A stopped Palace run returns a little later — mpirun finishes stopping
+  its ranks first (a real `mpirun -n 2` with a 4 s limit returned at
+  5.13 s) — and up to 5 s later when anything below the solver ignores
+  SIGTERM (it used to wait only for the solver itself).
+* Solver Setup's Abort build, and a build step's 4 h limit, stop the step's
+  whole tree (make, cmake, git and the compilers below them).
+* Cancel and abort send their first signal up to 0.25 s later: they now ask
+  the run loop to stop the tree rather than signalling the solver from the
+  button. Signalling it first is what made the children unreachable.
+* Unchanged: how a solver starts; a run that finishes by itself (anything it
+  leaves behind is not touched); and, on Linux and macOS, Ctrl-C in the
+  terminal FreeCAD was started from, which still reaches the solver directly
+  (not on Windows, where solvers run without a console, and not an OpenFOAM
+  step, which runs in a session of its own).
+
+### Validation (the tree stop)
+
+* `solver_timeout` grows from 64 to **94 checks on Linux (93 macOS, 82
+  Windows)**. A stand-in shaped like Palace's tree — a launcher that dies at
+  once on SIGTERM; a "mpirun" that ignores it and starts a child when it
+  arrives; three "ranks" in process groups of their own, one plain, one
+  ignoring SIGTERM, one exiting cleanly 0.4 s after it — must be entirely
+  gone after the time limit, abort and Cancel, within the grace + 1 s of
+  the stop. The clean-exit rank must be given the time to exit; a process
+  BESIDE every solver run in the gate must survive. The walk's parts are
+  checked on made-up data (descendants at any depth, a zombie and a
+  recycled pid never counted as ours, both table parsers including a
+  command name holding ") "), and the REAL stop is run against scripted
+  process tables (POSIX): a recycled pid, a reaped solver whose pid is
+  recycled with a child, a zombie — none signalled — and a grace that ends
+  as soon as the tree has gone.
+* **Mutations: 30, all caught where they can run** — Linux 28 of 28 (the
+  other two change only the Windows branch), macOS 27 of 28 (the one left
+  changes only the Linux `/proc` branch), Windows 13 of 13 (the rest change
+  only the POSIX stop), and each of the 30 new checks failed by at least one.
+  Among them, the design first proposed — the solver in a session of its
+  own, stopped by a process-group kill — passes every older check and fails
+  exactly the tree checks: the ranks run on.
+* **Gate green** on Linux (python3, FreeCAD 0.21.2 and 1.1.4: 94/94),
+  macOS (python 3.9, FreeCAD 1.1.4, and 0.21.2 whose Python 3.8 ran the
+  stop: 93/93) and the Windows VM (python 3.14, FreeCAD 1.1.3: 82/82). FAST
+  battery 57/0/0, 2,527 checks; smoke green under python3, 0.21.2 and
+  1.1.4. **Not run:** gui_smoke (it runs Elmer, held for an Elmer update).
+  The VM found a gate bug first: an em-dash in the stand-in script, written
+  in Windows' default encoding, made every stand-in a SyntaxError; the
+  script is ASCII-only now, asserted, and written as UTF-8.
+* **The one review round (three reviewers), every upheld finding fixed:**
+  five single edits to the stop passed every live check (now caught by the
+  scripted-table checks); no upper bound on a tree stop; the bystander
+  started too late for its label; a possible Windows heartbeat race; the
+  setup wizard's abort-then-quit; two comments; and doc claims (the
+  OpenFOAM runner, Ctrl-C on Windows, the "before" for a tree that prints,
+  missing "what can change" items, evidence the record did not hold). The
+  first scripted-table version itself HUNG under one mutation instead of
+  failing; it runs on a bounded helper thread now, like every other case.
+  Not fixed, documented: the fork-during-the-table-read race above.
+* **Live:** a real Open MPI 4.1.6 `mpirun -n 2` under a bash launcher, run
+  through `SolverJob` and stopped by abort, by a time limit and by Cancel:
+  both ranks gone every time. Record `build-logs/solver-tree-kill-2026-10-19/`.
+
+### Fixed — OpenFOAM: Cancel and the time limit stop a parallel step's MPI ranks by design, and leave nothing behind
+
+* **What was wrong (measured).** The OpenFOAM runner stopped a step by
+  sending SIGTERM to its process group (the bash that sources OpenFOAM, and
+  mpirun), waiting for bash, then SIGKILLing the group. Open MPI starts every
+  rank in a process group of its own, so no rank was ever signalled, and
+  bash dies at once, so the SIGKILL caught mpirun inside the second it
+  spends stopping its ranks. A rank that was not printing then ran on
+  (Linux, every trial). Real OpenFOAM ranks did stop, but by accident (Linux,
+  8 cancels of a parallel cavity): rank 0 when its next line of output hit
+  mpirun's closed pipe, rank 1 when Open MPI noticed mpirun had gone (about
+  1 s) — the two causes read from the exit codes of 2 of those cancels. On
+  Linux each cancel also left an Open MPI session directory in `/tmp` and
+  two shared-memory files in `/dev/shm` (the second kind stay until deleted
+  or the machine restarts). On macOS (Open MPI 5) a silent stand-in's ranks
+  were stopped by mpirun before the SIGKILL arrived; real OpenFOAM ranks
+  there died the same accidental way as on Linux.
+* **Now** the stop sends SIGTERM once to every process in the step's
+  session — bash, mpirun and each rank, which all keep the session the step
+  was started in — waits up to 3 s for the session to empty, and then
+  SIGKILLs whatever is left, together with the step's whole process group
+  in one call (so a process born at the last moment is caught too).
+  Measured on Linux: the ranks are gone within 0.2 s, the step returns once
+  mpirun has finished its own clean-up (0.2 s, or about 1.1 s when mpirun
+  lingers), and nothing is left in `/tmp` or `/dev/shm`. Linux reads
+  `/proc`; macOS asks `ps`. If the process list cannot be read, or reads
+  empty while the step is plainly still running, the old group stop is used
+  — which still stops a serial solver, but not an MPI step's ranks.
+* **One SIGTERM, on purpose.** Open MPI 4.1.6's mpirun, sent one, stopped
+  ranks that ignore SIGTERM itself (2.2 s); sent a second, it quit within
+  half a second and left them running.
+* **Who could hit it:** no dialog runs OpenFOAM in parallel yet — every CFD
+  case runs on one core — so this reached only a direct
+  `run_chain(ranks=N)` call. It is ready for the day a dialog offers ranks.
+* **Windows unchanged:** `taskkill /T` natively. On the WSL route the step
+  is still also stopped with `pkill -f <first word of the step>` inside the
+  distro — for a parallel step `mpirun`, which matches any command line
+  there that mentions mpirun, the step's own bash included. It sends
+  SIGTERM only, so mpirun's own clean-up should stop the ranks; not measured
+  on WSL.
+
+### What can change for an existing document (the OpenFOAM stop)
+
+* Nothing a dialog does today. A parallel step's Cancel or time limit can
+  return up to about 1 s later than before, because it now lets mpirun
+  finish its own clean-up instead of killing it mid-way; ranks that ignore
+  SIGTERM are stopped by mpirun at about 2 s, or by the SIGKILL at 3 s.
+* A serial step's solver now gets up to 3 s to exit after SIGTERM, where it
+  was SIGKILLed almost at once. OpenFOAM's solvers do not catch SIGTERM, so
+  they exit at once, as before.
+
+### Validation (the OpenFOAM stop)
+
+* `openfoam_runner_cancel` grows from 8 to **34 checks on Linux (31 on
+  macOS; three are about the Linux-only `/proc` reader)**, about 28 s. The
+  Windows run still reports "not run" (exit 3), as before. The new legs
+  drive the real parallel path (`decomposePar` → `mpirun -np 2 fakeFoam
+  -parallel` → `reconstructPar`) against a stand-in shaped like Open MPI —
+  every rank in a process group of its own inside the step's session, and a
+  launcher that takes 0.5 s over its clean-up and starts a helper process
+  when it is told to stop — so they run where no MPI is installed. They
+  require: no rank left running after Cancel or the time limit; ranks
+  abandoned by their launcher stopped by the stop's OWN SIGTERM, inside the
+  grace; abandoned ranks that ignore SIGTERM SIGKILLed; exactly one SIGTERM
+  to mpirun; the helper born during the stop stopped too; a step still
+  forking at the deadline leaving nothing in its session; the group stop
+  used when the process list cannot be read, or reads empty while the step
+  runs (serial steps — the fallback cannot reach ranks); the last list
+  SIGKILLed at once when the process list is lost half-way; no zombie
+  counted as running; and the `/proc` and `ps` readers agreeing. Positive
+  controls prove the stand-in really has Open MPI's layout, that its ranks
+  were running when the stop came, and that the ignoring ranks and the
+  forking step really outlived SIGTERM. Where a real `mpirun` is on the PATH
+  it gets a leg of its own (Open MPI 4.1.6 here, 5.0.9 on the Mac); where
+  none is, the gate says so, and ranks that started but were not seen
+  running are a failure, not "not run".
+* **27 mutations, all caught on Linux; each of the 26 new checks fails under
+  at least one of them.** The `_kill_job` from before this fix, as a
+  mutation, fails 10 checks on Linux. On macOS 24 of the 27 are caught; the
+  other three cannot fail there: two break the `/proc` reader, which macOS
+  does not have, and the third removes the zombie filter from the `ps`
+  reader — on macOS `getsid` already refuses a zombie (on Linux it does
+  not, and there that mutation is caught).
+* **The one review round (three reviewers)** upheld, and this entry fixes:
+  the final SIGKILL missed children forked after the last read of the
+  process list (now the group too); an empty read was believed while the
+  step's bash was still running, so nothing was signalled (now the group
+  stop); no check proved the ranks get the stop's own SIGTERM (a mutant
+  signalling only bash's group passed); the real-mpirun leg mistook
+  MPICH-style ranks for "not run"; one check never confirmed its patched
+  scan was used; and several claims in this entry and the code comments
+  went further than the measurements.
+* Green, on the final code: Linux python3, the FAST battery (57/0/0, 2,545
+  checks on the shared tree), and FreeCAD 1.1.4 through `run_gate`
+  (stand-ins under the system python with the AppImage's environment
+  cleaned); macOS python 3.9 with real Open MPI 5.0.9 (twice). Smoke green
+  under python3, FreeCAD 0.21.2 and 1.1.4. Not run: the gate under FreeCAD
+  on the Mac, Windows (unchanged), gui_smoke (no dialog changed).
+* **Live, real solver, shipped code:** a parallel ESI v2512 cavity
+  cancelled 6 times — 4 through `run_chain(ranks=2)`, counted for `/tmp`
+  session directories (none left), and 2 started through the runner's own
+  command line with each rank wrapped to watch it, counted for `/dev/shm`
+  files (none left; each stop 0.17 s). No rank was left running in any of
+  the 6. Record `build-logs/openfoam-rank-kill-2026-10-19/`.
+
+### Fixed — OpenFOAM: a solve no longer outlives the FreeCAD that started it
+
+* **What was wrong (measured on Linux and macOS).** Each OpenFOAM step runs
+  in a session of its own — that is what lets Cancel reach MPI ranks — so
+  nothing that ended FreeCAD reached the step. Ctrl-C or `timeout` in the
+  terminal FreeCAD was started from, closing that terminal, a `kill -9` or a
+  crash: the step ran on in all 40 cases measured (FreeCAD 0.21.2 and 1.1.4,
+  serial and MPI, both OSes), and a CFD solve would have run for hours with
+  nobody left to read its answer. Ctrl-C under `freecadcmd` was a second
+  gap: FreeCAD's Python raised KeyboardInterrupt inside the runner's wait,
+  and the runner let it through without stopping the step.
+* **Now**, two things. Any exception leaving the runner's wait — Ctrl-C's
+  included — stops the step first and then carries on unchanged. And each
+  step's shell watches FreeCAD through a pipe that only FreeCAD holds open:
+  however FreeCAD ends, the system closes it, and the step's watcher stops
+  the step at once (SIGTERM to its process group, which mpirun answers by
+  stopping its own ranks; SIGKILL 10 s later for anything in that group
+  that ignored it — MPI ranks sit in groups of their own, so for them it
+  rests on mpirun).
+  The watcher is one idle shell and one `cat` waiting on that pipe — no
+  polling. (`cat`, not the shell's own `read`: hardened machines give every
+  login shell a read timeout, `TMOUT`, which would have made the watcher
+  kill a healthy solve at the timeout.)
+  Measured with the shipped code, FreeCAD run as `freecadcmd`: the step was
+  gone 4 s after FreeCAD died in 20 of 20 cases on Linux and 20 of 20 on
+  macOS. In the GUI the solve runs on a background thread, where Ctrl-C
+  raises nothing; there the watcher is what stops it when FreeCAD goes —
+  the same pipe, not measured in the GUI.
+* **Windows unchanged** (native and WSL): no watcher — the step's script is
+  byte for byte what it was — and the exception clean-up is Linux and macOS
+  only, so on Windows an exception leaving the wait behaves as before. Not
+  measured there; the gate does not run on Windows.
+* After a Ctrl-C mid-solve, `freecadcmd` itself was still running 15 s
+  later, before this fix and after it (a script that simply raises the same
+  interrupt exits at once); the solve is already stopped by then.
+  FreeCAD's own behaviour — not investigated further.
+
+### What can change for an existing document (FreeCAD stopping mid-solve)
+
+* A CFD solve now stops when FreeCAD stops, however that happens; it used to
+  run to its end with nothing to read its results. A solve cannot be left
+  running on purpose after closing FreeCAD.
+* Each step runs one more tiny shell process, idle until FreeCAD goes away.
+
+### Validation (FreeCAD stopping mid-solve)
+
+* `openfoam_runner_cancel` grows from 34 to **48 checks on Linux (45 on
+  macOS)**, about 45 s. A plain-python parent runs the chain and is
+  SIGKILLed mid-step — a serial step, an MPI step, and a step that ignores
+  SIGTERM (its watcher's SIGKILL gap shortened to 2 s) — and the step must
+  be gone within seconds; a Ctrl-C raised inside the wait must stop the
+  step and its ranks (their launcher abandons them, so only the runner's
+  own stop can reach them) and still reach the caller — for SystemExit as
+  well as KeyboardInterrupt, and for an interrupt landing inside the launch
+  itself; a finished step must leave nothing behind, its watcher included,
+  and no file descriptor open; a failing step must still read as failed; a
+  shell with `readonly TMOUT=1` must still run a step to its end; a process
+  started with stdin, stdout and stderr closed must still run one; running
+  out of file descriptors must come back as a failed step, not an
+  exception; a watcher whose `cat` is killed by a signal must do nothing;
+  and the shipped SIGTERM-to-SIGKILL gap must outlast mpirun's clean-up.
+  The two fallback checks now use a child that ignores SIGTERM and require
+  the stop to be prompt — without that, the watcher's later clean-up hid a
+  fallback that did nothing.
+* **The one review round (three reviewers)** upheld, and this entry fixes:
+  the shell's read timeout (`TMOUT`) killing healthy solves; a process
+  started with its standard streams closed having every step stopped at
+  once (the pipe landed on fds 0-2); an interrupt inside the launch itself
+  leaving the step running and the pipe open, and running out of file
+  descriptors raising instead of failing the step; the clean-up reaching
+  Windows, unmeasured, against this change's scope; and five gate gaps —
+  the shipped SIGKILL gap never tested, the fallback's SIGKILL half never
+  tested, no check that the pipe is closed, SystemExit never raised, and
+  the CHANGELOG's own Windows and SIGKILL wording.
+* **52 mutations of the runner and the gate, all caught on Linux; each new
+  check fails under at least one of them.** On macOS 49 of the 52 are
+  caught; the three left cannot fail there — two break the Linux-only
+  `/proc` reader, and one removes a filter macOS makes redundant. Earlier
+  runs let four through, each answered with a sharper check: the fallback
+  stop disabled, an empty process list believed and the exception clean-up
+  removed (all three hidden by the watcher's own later clean-up), and a
+  fallback child that quietly stopped ignoring SIGTERM.
+* Green on the final code: the FAST battery (57/0/0, 2,585 checks), smoke
+  under python3, FreeCAD 0.21.2 and 1.1.4, the gate under FreeCAD 1.1.4
+  through `run_gate`, and twice on macOS. Not run: Windows (unchanged).
+* Live, real FreeCAD: `build-logs/openfoam-step-outlives-freecad-2026-10-19/`
+  (before: 40 of 40 ran on; after, with the final code: 20 of 20 stopped on
+  each OS).
+
+### Fixed — Cancel now reaches the Elmer 3-D meshing step
+
+* The Elmer 3-D path ran its gmsh meshing outside `SolverJob`, unlike
+  ElmerGrid and ElmerSolver in the same run and the other gmsh meshers, so
+  the Cancel fix above could not reach it: a Cancel during "Meshing (gmsh)"
+  closed the dialog while gmsh ran on to its end (up to 15 minutes), and
+  only then did the run stop. gmsh now runs through `SolverJob`: Cancel
+  stops it, with anything below it, as it stops every other step. Its
+  15-minute limit, which always fired, now stops it the same way and is
+  reported like every other step's.
+* gmsh's lines reach the Report view as gmsh prints them. They used to
+  arrive all at once when it finished.
+
+### What can change for an existing document (the meshing step)
+
+* Nothing in the mesh, the `.geo` or the gmsh command, except that the
+  paths in the command are now absolute (gmsh now runs in the run's folder,
+  so a relative path to gmsh itself is made absolute too; an absolute one
+  is used exactly as written).
+* A gmsh failure reads as before: "gmsh failed (exit N):" and what gmsh
+  wrote besides its Info lines: its Error and Warning lines and, if it
+  crashed, the runtime's last words (such as "std::bad_alloc"). gmsh prints
+  its Error line where it happens (near the top, for a model it rejects),
+  meshes on, still writes the `.msh`, and exits 1; the message is picked
+  out of the run's output so the Info lines after it cannot push it out,
+  and a long one is cut in the middle, keeping its head (the Error line)
+  and its tail (a crash's last words). On Windows, the colour codes gmsh
+  adds when TERM is set are removed.
+* A meshing step that reaches 15 minutes now says it "timed out after
+  900 s and was stopped", with gmsh's last lines, as every other solver
+  step does, instead of Python's "Command '[…]' timed out after 900
+  seconds". A gmsh that cannot be started says "could not start <gmsh>: …"
+  instead of a bare "No such file or directory".
+
+### Validation (the meshing step)
+
+* `solver_timeout` (FAST) gains 22 checks, on every platform: 116 on Linux,
+  115 on macOS, 104 on Windows. A stand-in plays gmsh. Checked: a Cancel
+  from another thread stops the meshing step promptly, as "solver run
+  aborted", although the stopped stand-in exits 1 (as every stopped
+  process does on Windows, and as a failed gmsh does; the run's abort flag
+  tells them apart), and the stand-in is gone; gmsh's lines reach the
+  caller while it runs; the limit fires on time on a silent gmsh; a
+  failure shaped like real gmsh's (its Error line, 100 lines after it, the
+  `.msh` written anyway, exit 1) is a `Mesh3DError` quoting the Error line
+  alone; a crash (a coloured Error line, 40 warnings, then
+  "std::bad_alloc") quotes both ends, colour codes removed; a gmsh that
+  cannot start is "could not start"; a good run returns its `.msh` with
+  gmsh's command unchanged but for absolute paths (gmsh found by a
+  relative path included); the limit is still 15 min; and no module under
+  `emstudio/meshing/` starts a process outside `SolverJob` (read from the
+  source: the subprocess module in any spelling, the os and asyncio calls
+  that start processes, multiprocessing, pty). **28 mutations (26 in the
+  product, 2 in the gate's own stand-in), all caught on Linux on the final
+  code (this change on top of the tree stop), and each of the 22 new checks
+  failed by at least one.**
+* Measured on gmsh 4.12.1 first: its stderr holds exactly its Error and
+  Warning lines; a `.geo` `Error()` + `Abort` still writes the `.msh` and
+  exits 1; the first line arrives 0.04 s after launch; gmsh stops on
+  SIGTERM.
+* **On Elmer 202610171348 (the build recorded 10-18), before AJ's Elmer
+  update:** the five Elmer 3-D gates that mesh through this step, 5/0, 88
+  checks, every count as recorded (`coil_inductance_elmer` 13,
+  `open_coil_elmer` 48, `solenoid3d_elmer` 7, `team7_elmer` 10,
+  `whitney3d_elmer` 10), and `gui_smoke` under FreeCAD 0.21.2 (offscreen)
+  green, its Elmer 3-D solenoid solve included. These ran on the first
+  version; the review round's fixes (below) change only failure messages
+  and a relative gmsh path. **Re-run on the final code
+  after AJ's Elmer update (202610182004):** the five gates 5/0, 88 checks,
+  every count again as recorded. `gui_smoke` under FreeCAD 0.21.2
+  (offscreen) 46/46 on the final code and the new Elmer, its 3-D solenoid
+  solve included; then FAST 57/0/0 (2,555 checks) and smoke green under
+  python3, FreeCAD 0.21.2 and 1.1.4.
+* Before the review fixes: FAST 57/0/0 (2,545 checks); smoke had one red,
+  from another change's work in progress (`openfoam/runner.py`), fixed
+  there since (the final smoke above is green). The gate on the final code,
+  on every platform:
+  116/116 on Linux, 115/115 on macOS (the build host, python 3.9.6),
+  104/104 on Windows (the VM, python 3.14.3, twice).
+* **One review round (three reviewers), every upheld finding fixed:** on
+  Windows with TERM set gmsh colours its Error line, which the first
+  version's prefix test missed; a crash's own last words (not a gmsh
+  message) were dropped; a long quote's cut could drop the top Error line;
+  a relative path to gmsh broke once gmsh ran in the work folder; the
+  cannot-start path, and a stop told by its exit code on Linux and macOS,
+  were untested; the substitution passed other commands through; the
+  source scan was narrower than its label; and doc claims (the time limit
+  had always fired; "the one" process outside `SolverJob` was not; a line
+  count). Record `build-logs/gmsh3d-solverjob-2026-10-19/`.
+
+### Fixed — a solver found by a relative path could not start (Elmer, and every other solver EMStudio finds by path)
+
+* **Solver Setup listed the solver as found, with its version, and every run
+  then failed at once** with "could not start elmbin/ElmerGrid: [Errno 2] No
+  such file or directory". It happened whenever the solver had been found by a
+  RELATIVE path, one that does not start at the top of the disk: an
+  `EMSTUDIO_ELMER` (or `EMSTUDIO_NEC2`, `EMSTUDIO_GMSH`, ...) such as
+  `elmbin/ElmerSolver`; the solver's path preference written the same way (a
+  FreeCAD parameter under `BaseApp/Preferences/Mod/EMStudio`, key `elmer`,
+  `nec2`, ..., set in **Tools ▸ Edit parameters**; Solver Setup's new
+  **Browse…**, *the path field* below, saves the path its file dialog
+  returns, a full one); or a `PATH` entry such as `bin`. Every solver but
+  OpenFOAM is started in its run's own folder, and on Linux and macOS a
+  relative path is then looked up from that folder, where nothing is. The
+  search's file check and Solver Setup's version check both look from the
+  folder FreeCAD was started from (its working folder), which is why Solver
+  Setup showed the solver as found. Measured on Linux:
+  * with `EMSTUDIO_ELMER=elmbin/ElmerSolver` (a folder of links to the
+    installed Elmer), the Elmer 3-D and axisymmetric pipelines both stopped
+    at ElmerGrid;
+  * the real nec2c, found through a relative `EMSTUDIO_NEC2`, a relative
+    `PATH` entry or an empty one (a leading `:`, which means "here"), failed
+    to start;
+  * a stand-in program for each of the six solvers found this way (openEMS,
+    NEC-2, FastHenry, Elmer, Palace, gmsh), ElmerGrid found through its own
+    `PATH` fallback, and a relative `EMSTUDIO_OPENEMS_PYTHON` (a link to
+    Python) each failed to start when started the way every runner starts it,
+    from another folder.
+
+  Until now only the Elmer 3-D meshing step made its path absolute (gmsh,
+  the change above).
+* **Every path the solver search finds is now made absolute**, once, where the
+  search is done, so it names the same file from any folder: the preference,
+  the `EMSTUDIO_<SOLVER>` variable, a `PATH` hit and the probed install
+  folders, for every solver except OpenFOAM (its bashrc is found by its own
+  module); and ElmerGrid's `PATH` fallback and `EMSTUDIO_OPENEMS_PYTHON`. On
+  Linux and macOS the working folder is joined on as text, with nothing
+  tidied, so a path that climbs out of a folder that is a symbolic link
+  (`link/../bin/nec2c`) still names the file the search found. (A first
+  draft of this fix tidied it, and Solver Setup then showed a file that does
+  not exist as found; measured with nec2c.) On Windows the path is completed
+  the way Windows itself completes it. With the same relative
+  `EMSTUDIO_ELMER` both Elmer pipelines now run to the end, with the same
+  numbers as the old code given the absolute path (a coarse 3-D solenoid,
+  peak on-axis Bz 5.56864 mT, 5.1 s; an axisymmetric billet at 1 kHz,
+  9.62644 mW, 2.4 s). Every nec2c case above now runs and writes the same
+  8,132-byte output. The version Solver Setup shows is now read from the same
+  absolute path the runs start.
+* A bare name with no folder part (`EMSTUDIO_NEC2=nec2c`, the file in the
+  folder FreeCAD was started from) is made absolute too. Left bare, a run
+  searched `PATH` for that name instead, so it started whichever program of
+  that name `PATH` held, or none.
+* **The Elmer 3-D meshing step no longer rewrites an absolute gmsh path.**
+  Since the change above it tidied gmsh's path with Python's `abspath`, an
+  ABSOLUTE one included, so `EMSTUDIO_GMSH=/opt/x/link/../bin/gmsh` (with
+  `link` a symbolic link) became a file that does not exist, and every Elmer
+  3-D mesh failed with "could not start" (measured with the real gmsh 4.12.1;
+  v1.14.0 ran it as given, and this was never in a release). It now uses the
+  search's own rule, so the mesh is made (measured).
+
+### What can change for an existing document (relative solver paths)
+
+* Nothing in any document, deck, mesh or result. A solver found by an
+  absolute path (every install that apt, brew, the guided installers and the
+  Build… buttons make, and every `PATH` entry that starts at the top of the
+  disk) is returned exactly as before, character for character, with no
+  tidying of `.` or `..`. It starts the same program, and Solver Setup shows
+  the same text. The Elmer 3-D meshing step again starts gmsh by exactly that
+  path, as v1.14.0 did.
+* A solver found by a relative path now starts on Linux and macOS instead of
+  failing, and Solver Setup shows its full path: the working folder with the
+  relative path joined on as typed, any `..` included.
+* On Windows, Python's `PATH` search looks in the folder FreeCAD was started
+  from FIRST, and answers with a relative `.\name.exe` even when every `PATH`
+  entry is absolute. Python 3.11, the one FreeCAD 1.x bundles, always does
+  this (read in its source, not run on Windows). A solver found that way,
+  such as FreeCAD's own gmsh when FreeCAD is started from its bin folder, is
+  now shown by its full path. The program started should be the same one,
+  since Windows finds a relative program from FreeCAD's folder and not from
+  the run's. That was not measured: Windows was not run for this fix, and
+  whether a relative path started there before is unmeasured too.
+* If the folder FreeCAD was started from has since been deleted, a relative
+  path given from it is returned as given, as before, so its runs still fail
+  with "could not start", and the other solvers are detected as usual. (A
+  first draft of this fix raised an error there, which Solver Setup would
+  have shown in place of every solver.)
+* Not changed: OpenFOAM is found by its own module (`EMSTUDIO_OPENFOAM` and
+  its preference name a bashrc). Its runs are not started in the case
+  folder: the command reads the bashrc from FreeCAD's working folder and then
+  changes into the case, so a relative bashrc is not exposed the same way.
+  That is from reading the code, not from a run. Two Windows-only paths of
+  the same kind are also unchanged and unmeasured: `EMSTUDIO_OPENEMS_DLL_DIR`,
+  which the generated openEMS deck reads in the run's folder (a relative
+  value is looked for there and silently skipped), and the FastHenry source
+  build's compiler search (`gcc` and `make` from Python's `PATH` search, which
+  can answer `.\gcc.exe`).
+
+### Validation (relative solver paths)
+
+* `solver_timeout` (FAST) gains 21 checks: 137 on Linux, 136 on macOS (the
+  build host, python 3.9.6; both measured), 121 on Windows (worked out from
+  the measured 104 before this fix, not run: four of the new checks are
+  POSIX-only; the gate has since run on the VM, see "five gaps in the
+  tests" below). A new section of 19 checks puts a stand-in solver at a
+  RELATIVE path, from a folder of the gate's own:
+  * the preference, `EMSTUDIO_<SOLVER>` for each of the six solvers the
+    common search handles, a relative `PATH` entry, a relative probe folder
+    and a bare name must each come back as exactly the working folder joined
+    on, naming the same file, and each route's version check must be handed
+    that path;
+  * an absolute path must come back unchanged, character for character,
+    through the variable, the preference, `PATH`, a probe folder and
+    ElmerGrid's fallback. It is spelled with `.` and, on Linux and macOS,
+    with `link/..` after a symbolic link, and the gate first checks that
+    tidying it would name a different place;
+  * Elmer's two resolvers (ElmerSolver, a symbolic link into a folder with no
+    ElmerGrid on Linux and macOS, and ElmerGrid beside the link) must come
+    back the same way. So must ElmerGrid's `PATH` fallback through a
+    relative, an absolute and an empty entry, and `EMSTUDIO_OPENEMS_PYTHON`;
+  * on Linux and macOS also: a relative path that climbs out of a symbolic
+    link, a relative path given from a deleted working folder (it must raise
+    nothing), and ElmerGrid and ElmerSolver started through `SolverJob` from
+    another folder, which must run in it.
+
+  One more check holds that section to its count of 19, so a section that is
+  skipped or cut short goes red. Without it, a gate with the whole section
+  removed had stayed green at 116. The Elmer 3-D meshing section gains one:
+  an absolute gmsh path reaches its job exactly as given. On the old code 15
+  of the 21 fail, on Linux and on macOS. The 6 that hold are the four
+  absolute-path checks, the deleted-folder one and the count check. On this
+  fix's first draft 3 fail: the symbolic-link climb, the deleted folder and
+  the meshing step's gmsh path.
+  **34 mutations on the final code, on Linux: 33 caught (25 in the product,
+  8 in the gate's own instrument), and each of the 21 new checks failed under
+  at least one.** The 33 include the six the review round found surviving on
+  the first draft (canonicalising instead of completing, tidying an absolute
+  `PATH` hit, ElmerGrid's fallback tidying or leaving a bare name bare, a
+  version check handed the relative path, and the section not running at
+  all). The 34th, which dropped the absolute-path guard, survives on Linux
+  and macOS by construction: there the join hands an absolute path back
+  unchanged anyway. The guard matters on Windows only, which was not run.
+* Measured before the fix, on Linux, with real solvers: the two Elmer
+  pipelines with a relative `EMSTUDIO_ELMER`, and nec2c with a relative
+  variable, a relative `PATH` entry and an empty one, all gave "could not
+  start". So did the Elmer 3-D meshing step with an absolute or a relative
+  gmsh path through a symbolic link, and nec2c through a relative
+  symbolic-link climb. After: all of them run. The two Elmer runs give the
+  old code's absolute-path numbers to every printed digit.
+* FAST tier on the final code: all 57 gates pass; only `solver_timeout`'s
+  count moved (116 → 137). smoke was green under python3, FreeCAD 0.21.2
+  and 1.1.4.
+  `gui_smoke` under FreeCAD 0.21.2 (offscreen) 46/46, with its Elmer
+  induction, 3-D solenoid and WPT solves. Elmer and NEC-2 gates, real
+  solvers, FreeCAD 0.21.2: `induction_elmer` 19, `solenoid3d_elmer` 7,
+  `heat_sigma_elmer` 19, `coil_inductance_elmer` 13, `dipole_nec2` 10, all
+  green. Record `build-logs/elmer-abs-paths-2026-10-20/`.
+
+### Fixed — openEMS in /opt/openEMS is found, and Solver Setup has a path field for each solver
+
+> Reported in a GitHub issue on EMStudioFree (2026-10-21): openEMS installed
+> in the default location `/opt/openEMS`, and "the setup does not detect
+> that. Can you add a field, where you can add the path to the installation?"
+
+* **`/opt/openEMS/bin` is searched** (Linux and macOS), after the per-user
+  `~/opt/openEMS/bin`, so a box that has both keeps the one it found before.
+  It was never searched. Measured with the Linux measuring machine's real openEMS v0.37.0-rc1
+  install (built for `~/opt/openEMS`) mounted at `/opt/openEMS` in a private
+  namespace, the per-user copy hidden: before, openEMS MISSING and no python;
+  after, found at `/opt/openEMS/bin/openEMS` with its python at
+  `/opt/openEMS/venv/bin/python`. That is the venv `update_openEMS.sh
+  /opt/openEMS --python` makes when no other venv is active during the build;
+  upstream's default (`--python-venv-mode auto`) otherwise installs the modules
+  into the active venv, and then the openEMS Python row's Browse… (below) is
+  the way to point EMStudio at it. No other system folder was added: none has
+  been reported or measured.
+* **Each Solver Setup row now says where its solver was found.** The Status
+  column reads *found via* your saved path, the `EMSTUDIO_<KEY>` variable,
+  PATH or a standard folder (the openEMS Python row can also read *venv beside
+  openEMS*; an OpenFOAM row on Windows *WSL distro <name>* or *native install*).
+  **Every row except OpenFOAM on Windows has Browse… and Clear.** Browse… opens
+  Qt's own file dialog, raised in front (the native one can open behind
+  FreeCAD's window on Linux), with a Programs (`*.exe *.bat *.cmd`) filter on
+  Windows and the solver's own program names on Linux and macOS. It never
+  starts inside FreeCAD's AppImage.
+* **A pick is checked before anything is saved, and a refused pick saves
+  nothing.** It must be a file that can run (execute bit; `.exe`/`.bat`/`.cmd`
+  on Windows), not inside FreeCAD's AppImage (its bundled gmsh lives in a
+  folder that changes every launch — until the review round such a pick was
+  ACCEPTED, measured with the 1.1.4 AppImage's gmsh; saved, it would have been
+  gone from the next launch on, the row saying so in every session until
+  Clear), and carry a **name Detect itself looks for** (`openEMS`,
+  `nec2c`, `ElmerSolver`, …). Then the solver's own version probe runs it — the
+  same call Detect makes (`--help` for openEMS, never `--version`, which
+  aborts): it must start, answer within 10 s, not crash, not fail to load, and
+  its answer must name the solver once the file's own path is cut out of it —
+  or, for gmsh only, whose answer never names itself, be a bare version number
+  (until the review round any backend got that escape, so a script called
+  `openEMS` that printed `1.0` was accepted as openEMS v1.0). The name rule is
+  what refuses openEMS's own `sar_calc` (its `--help` prints "SAR calculation
+  for openEMS"), `nf2ff` and `ElmerGrid`, before anything runs; its cost is
+  that a renamed copy of a real solver (`openEMS-0.37`) is refused too — the
+  `EMSTUDIO_<KEY>` variable still takes it. A refusal is said in a message box
+  and in the log, in words ("EMStudio runs openEMS (FDTD) as openEMS or
+  openEMS.sh or openems, and this file is called sar_calc. Choose the openEMS
+  program itself.  Nothing was saved; openEMS (FDTD) is still not found." — or
+  "is still found as before" when the row had found one). Checks run off the
+  GUI thread.
+* **Clear** removes the saved path and searches again.
+* **openEMS's Python has its own row** under openEMS, with its own Browse… and
+  Clear (saved as the preference `openems_python`). It is checked by running
+  the deck's own first lines — the Windows DLL wiring, then numpy, CSXCAD and
+  openEMS — under the environment a run gets (a host `PYTHONHOME` removed),
+  within 60 s, and only a file named like a python is run at all: the openEMS
+  program picked there aborted on `-c` with a core dump (measured). A Windows
+  "DLL load failed" refusal now says where a run looks for openEMS's DLLs
+  (three folders above that python, or `EMSTUDIO_OPENEMS_DLL_DIR`). Order: the saved
+  python, then the `EMSTUDIO_OPENEMS_PYTHON` variable, then a venv beside
+  openEMS — the same rule as every row (a saved path beats its variable;
+  AJ's call, 2026-10-25).
+* **A saved path that is not being used is said on its row** ("Your saved path
+  … is not being used: it no longer exists. Clear it, or Browse… to another.").
+  Every resolver skips such a path silently and searches on; the dialog used to
+  show the other path with no word about the saved one. (On Windows a stray
+  `openfoam` entry is named with the way to remove it by hand — Tools ▸ Edit
+  parameters… — because that row has no buttons.)
+* **OpenFOAM:** on Linux and macOS the field takes the install's `etc/bashrc`
+  and saves it only if OpenFOAM's own discovery calls it usable (ESI fork,
+  required tools present, a function object that runs) — because a saved
+  bashrc replaces the search, a Foundation or defective one would hide a working
+  install. **A saved bashrc now also outranks the `EMSTUDIO_OPENFOAM`
+  variable**, the order every other solver already had (AJ's call,
+  2026-10-25). Until the review round the two competed and the newer won,
+  so a pick that passed its check and was
+  saved could be ignored in favour of the variable's install while the row said
+  "OpenFOAM's own check did not accept it" (measured with a v2412 pick and a
+  v2512 variable). On Windows there is no field ("set by its installer"):
+  OpenFOAM is found where EMStudio's native or WSL2 installer put it, and the
+  resolver reads no bashrc path there; the probe-failed note there now says to
+  reinstall with the row's Install… button instead of pointing at the
+  `openfoam` preference, which Windows does not read.
+* Fixed on the way: a macOS `OpenFOAM-vXXXX.app` bashrc named by the `openfoam`
+  preference **or the `EMSTUDIO_OPENFOAM` variable** could never be used (its
+  shim carries no version, so it was read as an unknown fork and never probed);
+  it now takes the version from the app's name, as discovery's own app search
+  always did. The OpenFOAM status note read "is the an unidentified fork"; it
+  now reads "is an unidentified fork".
+* Solver Setup opens at up to 1400 × 760 (was 760 × 620), the table taller than
+  the log, **clamped to the usable area of the screen it opens on** (less
+  40 × 60 px for the window frame) — at 1400 × 760 unclamped it would open
+  partly off a 1366 × 768 laptop screen, or 1920 × 1080 at Windows' 150 %, with
+  the Close button out of reach. A path too long for its cell keeps both ends,
+  the full text in its tooltip.
+* Detection still never saves a path (an AppImage's bundled tools live under a
+  mount point that changes every launch); only a checked Browse… pick is saved.
+  That is gated with a solver planted on PATH, so it holds on a box with no
+  solvers installed (the CI runner) too.
+* **The openEMS run's own "python environment not found" error names the
+  field now**, before the variable: "(or choose it in Setup ▸ Detect /
+  Install Solvers, row 'openEMS Python' ▸ Browse…, or set
+  EMSTUDIO_OPENEMS_PYTHON to a python with the openEMS module)". It named
+  only the variable.
+
+### What can change for an existing document (the path field)
+
+* **Nothing in any document.** Detection changes in three cases only:
+  1. a box whose openEMS sits in `/opt/openEMS/bin` and is not found earlier
+     (saved path, `EMSTUDIO_OPENEMS`, PATH, `~/opt/openEMS/bin`) now finds it,
+     and its venv's python with it;
+  2. a box with BOTH an `openfoam` preference naming a bashrc AND an
+     `EMSTUDIO_OPENFOAM` variable now uses the preference (before: the newer,
+     or more complete, of the two);
+  3. a macOS `OpenFOAM-vXXXX.app` bashrc named by the `openfoam` preference or
+     `EMSTUDIO_OPENFOAM` now resolves as that app's ESI version and is probed
+     (before: no version, unknown fork, never usable).
+  Nobody has an `openems_python` preference yet, so the openEMS python resolves
+  as before until someone uses the field.
+* The Status column reads "found via …" instead of "found". On Windows, an
+  OpenFOAM install that fails its runtime probe is now told to reinstall with
+  the row's Install… button.
+
+### Validation (the path field)
+
+* `solver_versions` (FAST): **49 new checks** (22 → 71 on Linux, under python3
+  and under FreeCAD 0.21.2's freecadcmd; the review round's 47 also pass on
+  macOS, and the 43 of them that apply on Windows pass there — seven are
+  Linux/macOS only: the three `/opt/openEMS` checks, exit 127, the execute
+  bit, a signal, an AppImage mount; three are Windows only: 0xC0000135,
+  0xC0000005, a file without `.exe`/`.bat`/`.cmd`).
+  They cover the `/opt/openEMS` install found with its venv (stand-in files, no
+  root); the saved path outranking the variable, PATH and the search; every
+  route named for what it is ("your saved path" only for a saved one); a stale
+  saved path falling through AND being said; the python preference and its
+  order; every refusal rule on stand-in programs that keep the real programs'
+  argument contract (the openEMS stand-in answers `--help` and dies on anything
+  else, gmsh's answers `--version`): a sibling tool, an impostor, a bare number
+  from anything but gmsh, a program inside an AppImage mount, an answer naming
+  the solver only by echoing its own path (also in another case on a case-blind
+  file system), a loader failure, a crash, a timeout, no execute bit, a folder,
+  a missing file; the python check (accepted in the runner's environment; the
+  import's own error on a refusal; the DLL remedy on a Windows DLL failure; a
+  "python" that exits 0 without the imports; one that never finishes importing;
+  the openEMS program refused WITHOUT being run); its deck lines equal to
+  writer.py's **in order and in full**; the Windows OpenFOAM row's note; and the
+  preference writes (only a passing check is saved, under exactly the key
+  find_backend reads; Clear removes it; detection writes nothing **with a
+  planted solver found**).
+* `openfoam_setup` (FAST): **12 new checks** (66 → 78 on Linux; all 12 pass
+  on macOS, the 9 that apply on Windows pass there) — a healthy ESI bashrc
+  accepted without touching discovery's cache; the sha1 build, missing tools, the Foundation fork and a non-bashrc refused in
+  status_note's words; the macOS app bashrc, through the field's check and
+  through `find_openfoam` itself; a saved bashrc outranking `EMSTUDIO_OPENFOAM`
+  (and the variable still used when nothing is saved); the probe-failed advice
+  per platform.
+* **The openEMS python order, after AJ's ruling of 2026-10-25** (the saved
+  python first): two checks — the variable first, and the row saying so —
+  became four: the saved python outranks `EMSTUDIO_OPENEMS_PYTHON` and the
+  row then has no "not being used" note; a saved python that is gone falls
+  through to the variable, and the row says it is not used, and why. Three
+  mutations aimed at the change (the variable first again, the variable
+  never read, the note silenced) are each caught by a named check (Linux;
+  the order checks were not run on macOS or Windows).
+* **The gate under FreeCAD's own interpreters** (found at the final check):
+  under freecadcmd 0.21.2 it failed 6 of the new checks and then stopped on
+  an exception, and under the 1.1.4 AppImage it failed 9, because its
+  stand-in programs ran on `sys.executable` — FreeCAD itself there — and
+  under the AppImage a host Python inherited the AppImage's `PYTHONHOME`
+  and died before its first line. The stand-ins now run on a real Python
+  with `-E` (Python's own environment variables ignored): 71/71 under
+  python3 and under freecadcmd 0.21.2. Under the 1.1.4 AppImage, before the
+  python-order change, 68 passed and one failed: the live gmsh check, which
+  fails there before this change too (the AppImage's own gmsh 4.15.0
+  against the reference table's 4.12.1; the live table is one machine's by
+  AJ's earlier ruling, and the battery runs this gate under python3).
+  Record `build-logs/solver-path-field-2026-10-20/gate-interp-fix-2026-10-25/`.
+* `gui_smoke` **+1** (`_solver_setup_path_field`, the real dialog on the real
+  parameter store): it **presses the Browse… and Clear buttons**; a valid pick
+  saved and shown, two bad picks refused with a message (found / not-found
+  wording) and nothing saved, Clear, the python field, nothing saved by opening
+  the dialog with a solver planted on PATH (and that row worded "found via
+  PATH"), the opening size inside the screen, Browse… not starting in an
+  AppImage mount, and the real Qt file dialog run once (offscreen) — raised,
+  activated and returning the pick. 49/49 on FreeCAD 0.21.2 offscreen (Linux),
+  and green again after the python-order change.
+* **89 mutations, all caught by named checks**: the first round's 49 (39
+  against the FAST gates, 10 against the dialog) — re-run against the revised
+  gates in the review round, two re-targeted because the fixes rewrote their
+  lines, all still caught — and 37 new in the review round (19 FAST + 13 dialog
+  on Linux, 5 on the Windows VM — among them the NTSTATUS and program-suffix
+  rules behind the three Windows-only checks, which no mutant had reached
+  before), and the 3 for the python order (above). Each of the 49 + 3 + 12
+  new FAST checks is failed by at least one mutant; the gui check by all 23 aimed at it.
+* **Measured on real files (Linux)** — 27 picks as expected: 19 real files on
+  the Linux measuring machine (openEMS, `openEMS.sh`, nec2c, ElmerSolver, gmsh, palace, FastHenry,
+  the OpenFOAM v2512 bashrc and the openEMS venv python accepted; `sar_calc`,
+  `nf2ff`, `ls`, `ElmerGrid`, `palace-x86_64.bin`, `python3` as gmsh,
+  `/usr/bin/python3` without CSXCAD, `true` and the openEMS program as the
+  python, `/etc/hostname` as a bashrc refused) and 8 synthetic picks (six
+  stand-ins — impostor, loader 127, timeout, SIGTERM, no execute bit, a python
+  that skips the imports — a folder and a missing path). And the real FreeCAD
+  1.1.4 AppImage's bundled gmsh, mounted: refused.
+* **Windows** (the VM, FreeCAD 1.1.3): the guided openEMS install copied to a
+  folder with a space in its name — its `openEMS.exe` and venv python pass their
+  checks for real; saved, they are what detection uses (source: saved path);
+  `openEMS.exe` alone without its DLLs is refused (exit 0xC0000135); Clear goes
+  back to the guided install; the two Solver Setup gui_smoke checks pass under
+  1.1.3 offscreen with the `.exe` filter. That run found the one product bug the
+  Linux runs could not: the path cut was case-sensitive (now case-blind on
+  Windows and macOS). A reviewer also ran the real `nec2++.exe` 2.3.4 and
+  `ElmerSolver.exe` 26.2 through the check there: accepted.
+  In the review round (same VM, python 3.14 + FreeCAD 1.1.3): 43 of 43 new
+  `solver_versions` checks pass (the one FAIL with the live cross-check
+  enforced is the box's known nec2++ 2.3.4 drift), `openfoam_setup` passes,
+  both Solver Setup gui checks pass offscreen (the planted `nec2c.bat` found
+  via PATH), and five mutants — the NTSTATUS rule, the program-suffix rule,
+  `--version` as the probe, detection saving paths, no python timeout — are
+  each caught by a named check. That run also found a gate defect: one new
+  check printed a "▸" that a default Windows console (cp1252) cannot encode,
+  and the gate died there with every later check unrun; it now prints that
+  text through `ascii()`, and both gates pass with a cp1252 console here too.
+* **macOS** (the M1 host, python 3.9): all 47 new `solver_versions` checks and
+  all 12 new `openfoam_setup` checks pass (with the live cross-check enforced,
+  the only FAILs are the box's known gmsh / nec2 / OpenFOAM drifts); both
+  Solver Setup gui checks pass under FreeCAD 1.1.4 offscreen. The REAL
+  `/Applications/OpenFOAM-v2606.app` bashrc passes the field's check (v2606,
+  function objects working), `find_openfoam` uses it when it is the saved
+  preference, and it outranks an `EMSTUDIO_OPENFOAM` naming a newer (stand-in
+  v9999) install — the app fix had been shown only on stand-in app trees.
+* ⚠ **Not done:** the dialog was looked at only as an offscreen render (Linux
+  0.21.2; the Windows offscreen render has no fonts); no run on a live display.
+  A renamed solver binary (say `openEMS-0.37`) is refused — the
+  `EMSTUDIO_<KEY>` variable still takes it. On Windows the OpenFOAM WSL distro
+  preference (`openfoam_wsl_distro`) is not given a field. On Windows a python
+  kept anywhere but a venv inside the openEMS folder needs
+  `EMSTUDIO_OPENEMS_DLL_DIR` (the refusal now says so; a saved `openEMS.exe`
+  folder is not used as the DLL folder).
+
+### Fixed — converting a convection field for the 3-D view no longer freezes FreeCAD, and Cancel stops it
+
+* **Show Convection Field in 3-D View**, and the *Show field* buttons of the
+  Solid Convection and CHT dialogs, converted the solved case to VTK
+  (`foamToVTK`) on FreeCAD's own thread: the window froze for the whole
+  conversion, with no way to stop it — about 4 s on a 360k-cell case, about
+  36 s on a 2.9-million-cell one (measured twice, OpenFOAM v2512). The
+  conversion now runs behind the usual progress dialog (it takes the
+  window's input until it closes, but FreeCAD keeps drawing), and Cancel
+  stops the converter and the shell that started it. On Windows' WSL route
+  the converter runs inside the distro, out of reach of a process-tree
+  stop, so it is also stopped there by name, as every OpenFOAM step is —
+  not measured. Loading the converted field into the 3-D view is document
+  work and still runs on FreeCAD's thread afterwards (untimed; a large
+  field still pauses FreeCAD briefly).
+
+### What can change for an existing document (the field conversion)
+
+* A progress dialog appears while the case converts; the converter's
+  output now reaches the Report view (it was discarded).
+* A conversion failure now shows a message box (as every background run's
+  does); the menu command no longer adds a second box with the same text,
+  and the dialogs still add their note. A failure to LOAD the converted
+  field is reported as before.
+* After a Cancel nothing is loaded, and the case's `VTK/` folder may hold a
+  partial conversion; the next conversion writes over it.
+* The time limit is still 15 minutes; reaching it now stops the converter's
+  whole process tree (before, only the shell was killed and foamToVTK ran
+  on). A converter that wrote `internal.vtu` and then exited non-zero still
+  counts as a success (unless, on Linux or macOS, a stop signal ended it,
+  or on WSL a stop by name went in while it ran: see the next entry), and
+  output the Windows locale cannot decode (an accented user name in the
+  case path) is read as UTF-8 with replacement, both as before.
+
+### Validation (the field conversion)
+
+* `foam_vtk_export` (FAST) gains 22 checks (21 → 43), with a stand-in
+  playing foamToVTK — under a shell that stays its parent on Linux and
+  macOS, the real command's shape, so a stop that ended only the process
+  it started would be seen. Checked: a Cancel from another thread stops a
+  RUNNING conversion within 2 s of it, as "solver run aborted", and the
+  stand-in is gone; the converter's line reaches the caller while it runs;
+  the time limit fires on a silent converter; a stop of a LAUNCHED
+  converter calls the WSL stop, with the run's install, and a Cancel before
+  the launch or an ordinary exit does not; written-then-exit-1 is a success
+  (its exit code checked) and written-nothing a failure quoting its own
+  output; undecodable output does not end the run; the WSL stop command is
+  `pkill -f foamToVTK` inside the distro, on that route only; and every
+  `vtk_export.convert` call under `emstudio/` (however imported) sits in a
+  function handed to the progress runner and not also called directly
+  (read from the source; the scan shown to find all three callers).
+  **27 mutations (23 in the product, 4 in the gate's own stand-in and
+  harness), all caught by named checks, and each new check failed by at
+  least one.** Measured: 43/43 on Linux, on macOS (FreeCAD 1.1.4's python)
+  and on Windows (the VM, python 3.14.3, twice).
+* `solve_confirm_coverage` allowlists the three launches, with the reason:
+  a conversion of an already-solved case is not a solve, and needs no
+  pre-solve estimate.
+* **Live, on OpenFOAM v2512** (`live_runs.log` in the record): the
+  360k-cell case converts through the new path in 3.9 s, its first line
+  0.31 s in; a Cancel sent from a script (`CancelScope.cancel()` from
+  another thread, as the dialog's Cancel calls it — not the button itself)
+  2 s into the 2.9-million-cell conversion returned in 0.39 s and left no
+  foamToVTK running. The WSL stop is not measured (no OpenFOAM distro on
+  the test VM).
+* **One review round (three reviewers), every upheld finding fixed:** a
+  strict, locale-dependent decode that would have stopped the conversion
+  for an accented Windows user name; a second error box from the menu
+  command; a WSL stop sent after a Cancel that came before the launch; the
+  stand-in not shaped like the real command; a cleanup kill that could hit
+  a reused pid; a source scan that matched by name only; checks that could
+  pass with nothing launched; and doc claims (the time limit had always
+  fired; "responsive"; the WSL stop stated as measured; unlogged numbers).
+  Known then, fixed since within one FreeCAD (see the next entry): on WSL,
+  a second conversion started within a second or two of a Cancel could be
+  caught by the first one's stop by name.
+* On the final code (shared working tree): FAST 57/0/0 (2,585 checks),
+  smoke green under python3, FreeCAD 0.21.2 and 1.1.4, and `gui_smoke`
+  46/46 under 0.21.2 offscreen (it did not drive these three paths then;
+  the scan and the stand-in checks did. It does now: see "five gaps in the
+  tests" below). Record `build-logs/foamtovtk-cancel-2026-10-19/`.
+
+### Fixed — on Windows' WSL route, a conversion started just after a Cancel is no longer killed by that Cancel's stop, and a cut-short field is no longer shown
+
+* On the WSL route, Cancel (or the time limit) stops foamToVTK BY NAME
+  inside the distro (`pkill -f foamToVTK`), and that name matches every
+  converter running there. The progress dialog closes at the Cancel, but
+  the stop lands later. A conversion started in that gap (*Show Convection
+  Field* clicked again) was killed by it. Because a converter that wrote
+  `internal.vtu` and then exited non-zero counts as a success, its
+  half-written `internal.vtu` then came back as the field.
+  * Reproduced with the WSL route simulated on Linux. The real `convert()`
+    ran; only the platform answer was faked, and the stop's `wsl.exe` call
+    was replaced by a 1 s wait (a round trip the harness chose; the real
+    one is not measured) and then a kill of every running converter.
+  * In that simulation the stop went in 0.37–0.38 s after the Cancel
+    reached the conversion. A re-click 0, 0.3, 0.6 or 1.2 s after it was
+    killed and reported a success on a cut-short file, whether the killed
+    converter exited 1 or 143 (8 of 8). At 2.0 s it was not (the stop had
+    already landed).
+  * Two conversions running at once failed the same way (2 of 2). The GUI
+    cannot start two at once (every conversion runs behind a modal progress
+    box), so that one takes a macro.
+* Now, within one FreeCAD, a stop and the next launch on that route no
+  longer overlap:
+  * A conversion waits while another's stop is on its way. That runs from
+    the moment the Cancel reaches the other conversion (the progress dialog
+    passes it on at its next poll, within 200 ms of the click) or its time
+    limit fires, until the stop by name has returned. The Report view says
+    so ("waiting for an earlier conversion's stop to finish inside WSL");
+    the progress dialog keeps its "Converting …" bar. Cancel ends the wait.
+  * If the stop's own `wsl.exe` call times out (15 s), its pkill may still
+    land later, so conversions are held 15 s more. That length is an
+    assumption, not measured: a pkill landing later than that is not
+    covered.
+  * After 30 s of waiting, the new conversion refuses to start rather than
+    start into the stop ("… did not finish within 30 s … Try again in a
+    moment"). A stop that is slow but does finish can be refused too:
+    before its 15 s call, ending the `wsl.exe` relay on Windows can take
+    up to 35 s.
+  * A conversion during whose run one of this FreeCAD's stops by name was
+    sent is reported as failed ("foamToVTK may have been stopped before it
+    finished … run the conversion again"), even if it finished first and
+    whatever its exit code. Nothing tells which converters such a stop
+    reached, and what `wsl.exe` reports for a killed Linux process is not
+    measured. From the GUI this is a re-click inside the 200 ms before the
+    dialog passes a Cancel on.
+* On Linux and macOS, a converter ended by a stop signal from outside is now
+  a failure that names the signal ("foamToVTK was stopped by SIGKILL (exit
+  137) before it finished; …"). Before, it got a success on the
+  `internal.vtu` it left. The signals are SIGHUP, SIGINT, SIGKILL and
+  SIGTERM: the out-of-memory killer, a Ctrl-C in the terminal FreeCAD was
+  started from, a `pkill`. They are read from the exit code (128 + the
+  signal when the shell above it reports, minus the signal when the
+  process itself is killed). Every other non-zero exit, a crash included,
+  is still judged by what the converter wrote, as before.
+  * Measured with real foamToVTK (OpenFOAM v2512, a 2.05-million-cell
+    cavity whose whole `internal.vtu` is 223 MB), stopped from outside at
+    about 40 MB. Before, SIGTERM, SIGKILL and SIGINT each returned a
+    success on a 44.7–45.9 MB cut-short file. Now each fails naming the
+    signal (exit -15, -9, -2: bash had exec'd the converter), and an
+    unstopped run still succeeds with the whole file.
+* Not covered:
+  * A stop by name from outside this FreeCAD (a second FreeCAD converting
+    in the same distro, or your own `pkill`) still reaches a conversion
+    here, and nothing here counts it. If `wsl.exe` reports the killed
+    converter's exit as a plain code, its cut-short file is still loaded.
+  * On Windows' native route, a converter killed from outside exits with
+    its killer's code (`taskkill /F` gives 1: Windows' documented
+    behaviour, not measured here), not a signal, so it is still
+    judged by what it wrote. On the WSL route the signal rule works only if
+    `wsl.exe` passes the Linux code on, which is not measured.
+* Not run on Windows or WSL: everything here was run on a simulated route,
+  on Linux and macOS.
+
+### What can change for an existing document (the WSL stop)
+
+* Nothing in a case, its files or the converter's command.
+* Windows' WSL route only:
+  * A conversion started while another's stop is on its way now starts
+    once that stop has returned. In the simulation (its 1 s round trip
+    assumed) that was 1.37–1.38 s after the Cancel reached the other
+    conversion. On Windows it is however long ending the relay and the
+    `wsl.exe` call take (not measured), and at most 30 s before it refuses
+    with a message.
+  * After a stop whose `wsl.exe` call timed out, conversions wait up to
+    15 s more.
+  * A conversion during which one of this FreeCAD's stops went in (a
+    re-click within 200 ms of a Cancel, or two at once from a macro) now
+    fails with "may have been stopped", instead of showing a field that may
+    be cut short. Run it again.
+* Linux and macOS: a conversion ended from outside by one of those four
+  signals now fails, naming the signal, instead of loading what it left.
+* Kept: a converter that wrote `internal.vtu` and then exited 1, or
+  crashed, still counts as a success. So a failed re-conversion can still
+  return an older `internal.vtu`; that rule is not changed here.
+* The WSL route is now decided the way the command builder decides it: a
+  native Windows install first, then a distro. No install that Solver Setup
+  finds names both, so nothing found there changes.
+
+### Validation (the WSL stop)
+
+* `foam_vtk_export` (FAST) gains 24 checks, 43 → 67 on Linux and macOS
+  (Windows works out at 65, because the real-SIGKILL check and the exit-0
+  variant below are Linux/macOS only; Windows was not run). One check is
+  widened.
+  * **The simulated WSL route.** Only the platform answer is faked. The real
+    `convert()`, `SolverJob`, `CancelScope` and stop bookkeeping run. The
+    stop's one `wsl.exe` call becomes 0.5 s, then a kill of every running
+    stand-in converter, then 0.15 s; for the timeout case, a timeout after
+    0.2 s with the kill landing 0.5 s later.
+  * **Checked on that route:**
+    * A re-click at the very instant a Cancel reaches the other conversion
+      launches only after that stop has returned, and converts to its end
+      with nothing of it killed. It says why it waited, on its line
+      callback (FreeCAD's Report view), and a launch with nothing pending
+      says nothing of the kind.
+    * A Cancel that reaches a finished conversion leaves no stop pending.
+    * A re-click cancelled while it waits returns within 0.3 s and never
+      launches. Cancelled at 8 phases of its 0.1 s look-out for that
+      Cancel, every one answered within 0.17 s (slowest 0.09 s on Linux,
+      0.11 s on macOS).
+    * Another conversion's stop cuts this one short (a half-written file,
+      and a plain exit 1, so neither could tell), and it fails saying so.
+      The same with the killed converter exiting 0 (Linux/macOS).
+    * A converter whose exit says a stop signal ended it fails, naming it:
+      exit 143, and a real SIGKILL (exit 137, Linux/macOS).
+    * A stop that never finishes makes the launch refuse after its bound
+      (0.5 s in the gate). The shipped bounds are checked: the 30 s wait is
+      longer than the stop's own 15 s bound, which is what `stop_in_wsl`
+      really hands its call, and the 15 s hold is at least that long.
+    * The time limit's stop holds a launch back the same way.
+    * A stop whose `wsl.exe` call times out, with its kill landing 0.5 s
+      later: a re-click is held past that and converts to its end, and the
+      late kill does land (a conversion already running is killed by it and
+      fails).
+  * **Checked on the native route (Linux and macOS):** a converter cut off
+    mid-write with exit 143 fails naming SIGTERM, and one really killed
+    with SIGKILL under a real shell (exit 137) fails naming SIGKILL. The
+    signal rule reads both spellings of HUP, INT, KILL and TERM, and
+    nothing else: ordinary exits, bare signal numbers, crashes in either
+    spelling, and a Windows status are left alone. The route test answers
+    WSL only for a distro on Windows with no native install; that
+    native-install case is the widened check.
+  * **44 mutations (36 in the product, 8 in the gate's own stand-ins and
+    harness): 42 caught by named checks, and each new check failed by at
+    least one.** Two survive by design:
+    * A stop's end that does not wake a waiting launch. The wait looks for
+      its own Cancel every 0.1 s anyway, so that launch starts at most
+      0.1 s late.
+    * Marking a Cancel just after, rather than just before, the job is told
+      to stop. The count of stops sent still fails anything launched in
+      between.
+  * On the unfixed product the new gate fails 23 checks, on Linux and on
+    macOS.
+* **Gate runs.**
+  * Linux, all on the final code: 67/67 under python3, then 5 runs in a
+    row and 6 at once, all 67/67. Also 67/67 under FreeCAD 0.21.2 (with
+    emstudio shown imported from the tree) and 1.1.4.
+  * macOS (the build host, FreeCAD 1.1.4's python 3.11.14): 67/67, 3 runs.
+  * The gate now takes about 16.5 s; it took 4.7 s before this change.
+* **The reproduction** (12 timings): before, 10 of 12 reported a success
+  on a cut-short `internal.vtu`; after, 0 of 12 (re-run on the final code).
+  * Every re-click launched only once the simulated stop had returned, and
+    converted to its end.
+  * Both two-at-once runs failed with the new message.
+* **One review round (three reviewers), every upheld finding fixed:**
+  * A real bug: when the stop's `wsl.exe` call timed out, waiting
+    conversions were let go at once, though its pkill could still land. In
+    the simulation the next conversion was killed by it and came back as a
+    success on a cut-short file. Fixed with the 15 s hold above.
+  * Gate gaps: the fail-whatever-the-exit rule was checked only at exit 1;
+    the stop-signal rule never ran on the WSL route; the shipped bounds
+    were not read (a 2 s wait passed); the Cancel-while-waiting check
+    passed a 2.5× slower look-out; and nothing checked that the waiting
+    note is said ONLY when waiting.
+  * Doc claims: the waiting note said to be shown in the progress dialog;
+    "never" and "every system"; two conversions at once given as a GUI
+    case; simulation timings stated as facts of the WSL route; "marked at
+    the click" (it is the dialog's next poll); repeat runs of an earlier
+    version presented as runs of the final code; a FAST count given in a
+    form that could not be compared with the others.
+* **FAST tier:** all 57 gates pass on the final code; this change adds 24
+  checks (`foam_vtk_export` 43 → 67).
+* **Smoke** green under python3, FreeCAD 0.21.2 and 1.1.4, each run shown
+  importing emstudio from the changed code. `gui_smoke` not run (it drove
+  none of the conversion paths then; it does since "five gaps in the
+  tests" below). Record `build-logs/foamtovtk-wsl-lock-2026-10-20/`.
+
+### Fixed — the test runner could report a pass having run nothing
+
+* **`tests/run_pro_freecad.sh` given an ABSOLUTE script path ran nothing.** It
+  put the tree in front of every path, so `/path/to/tests/smoke.py` became
+  `<tree>//path/to/tests/smoke.py`, a file that does not exist, and FreeCAD
+  does not fail on a missing script: measured, every `freecadcmd` (0.21.2 and
+  1.1.4 on Linux and macOS, 1.1.3 on Windows) prints "Exception while
+  processing file" and **exits 0**. Both runners (`.sh`, and the Windows
+  `run_pro_freecad.py`, whose missing-script run also exited 0) now take a
+  relative path from the tree under test, accept an absolute path inside it,
+  and **refuse** a missing script or one from outside the tree before FreeCAD
+  starts, with a message and a non-zero exit.
+* **`tests/run_pro_freecad.sh tests/run_gate.py <gate>` exited 1 with no
+  output** under the Linux AppImage. That FreeCAD puts its own `--console`
+  into `sys.argv`, and `run_gate.py` took it for the gate's name; the refusal
+  was silent because FreeCAD prints no message for a `SystemExit`. FreeCAD
+  also runs every argument after the script as a file of its own. Now
+  arguments never reach FreeCAD's command line: the runners hand them to
+  `run_gate.py` in `EMSTUDIO_GATE_ARGS`, refuse them for any other script,
+  and `run_gate.py` takes only what follows its own path and prints its own
+  refusals. Under 1.1.4 a gate now runs through the runner **with its
+  transcript** (run directly it prints nothing but an exit code): the dipole
+  gate's 11 checks, the lumped-load gate's 54, the same counts as 0.21.2.
+* New smoke check **"test runner runs the script it is given, or refuses out
+  loud"**: both runners driven against a stand-in FreeCAD that reproduces
+  the measured behaviours, 10 cases each, no FreeCAD needed (CI runs it).
+  22 mutations, including the old runner and the old `run_gate.py` restored,
+  all caught by named assertions on Linux and macOS, and all 14 that apply on
+  Windows caught there.
+
+### Fixed — five gaps in the tests (no change to what EMStudio does)
+
+> An audit of this release's work found checks that could not fail, and
+> paths no test ran. Each is closed below, and each new check was broken on
+> purpose to show it fails. Two reviews of these fixes followed. The first
+> found that two of the new checks still let some shapes through, and that
+> one assertion in a third could not fail at all; the second found more
+> shapes the same two checks let through. Those are closed too.
+
+* **The thread-pool check now reads every module, and every use of every
+  pool.** `solver_timeout` proves that every thread pool in the product
+  hands its work over inside the GUI's Cancel scope (`carry_cancel_scope`),
+  so a Cancel reaches a sweep's solvers. It used to read only modules that
+  named BOTH `ThreadPoolExecutor` and `SolverJob`, and only `.map`/`.submit`
+  on a variable named "pool". "Every pool is wired" was true only because
+  the product had just two pools, the Elmer and FastHenry sweeps. Measured
+  on 8 made-up pool shapes placed beside the two real ones: the old scan saw
+  none of them. Now every module under `emstudio/` (system included) and
+  `pro/` is parsed, and:
+  * a pool is any `ThreadPoolExecutor`, `ProcessPoolExecutor`, or
+    multiprocessing `Pool` or `ThreadPool`, found through the module's
+    imports, under any alias. `multiprocessing.dummy`'s `Pool` runs threads
+    and is treated as a thread pool; a class the module defines itself
+    under one of those names is not a pool;
+  * every dispatch must wrap its callable in `carry_cancel_scope` in the
+    function that dispatches it. A wrap that is overwritten before the
+    dispatch (in that function, or by a nested function through
+    `nonlocal`), written after it, or made only in a nested helper does not
+    count. A process pool is always refused, because a Cancel scope cannot
+    reach another process;
+  * every use of a pool must be one the check can read: a dispatch, or a
+    shutdown. A pool handed to another function, bound to a second name,
+    returned, or whose `submit` is taken without being called fails, even
+    when the same pool is also used properly. So does the pool class itself
+    passed along (`_Exec = ThreadPoolExecutor`), taken in as a parameter
+    spelled like it, or named in a string (`getattr(cf,
+    "ThreadPoolExecutor")`). A pool kept at module level (or through
+    `global`) is read wherever it is used: in its own module, in every
+    module that imports it by name, and through `module.POOL` anywhere.
+  Every pool is held to this, not only those that start a solver, because
+  whether a callable reaches a solver goes through runners the check cannot
+  follow, and the wrap costs nothing. On the 8 shapes above it flags 7: five
+  unwrapped, one process pool (wrapped, and refused all the same), and one
+  pool handed to a helper (flagged even though that helper wraps its work,
+  because the check cannot follow it there). It passes the one wrapped
+  where it is dispatched. Of 35 shapes with a known answer (those 8 among
+  them), the first version of this rewrite got 14 wrong: it missed 12 (a
+  pool used properly once and then handed on, re-bound or dispatched again
+  unwrapped; a wrap overwritten, misplaced or on one branch only; the class
+  bound to a second name beside a real pool) and refused 2 harmless ones
+  (`multiprocessing.dummy.Pool`, a class of the product's own named
+  `Pool`). The second review measured 7 more passing the reviewed version:
+  a pool kept at module level, used properly in its own module and
+  dispatched unwrapped from another (imported by name, under an alias, or
+  as `module.POOL`); a pool made through `global` in one function and
+  dispatched unwrapped from another; a wrap undone by a nested function's
+  `nonlocal`; and a pool class reached by `getattr` with its name written
+  out, or taken in as a parameter. It now gets all of them right. The
+  product today: 207 modules read (7 under `emstudio/system/`), 2 pools,
+  both wrapped. A grep finds the same two.
+  Three checks prove the check rather than the product: it read every
+  module (counted again by `glob`); a token count of the pool-class
+  references in each module's code (names, and strings spelling a class)
+  equals what the parse classified (`base.py` names a pool class only in a
+  docstring); and it is run on 26 made-up shapes with known answers (20 to
+  flag, 6 to pass), so its detectors are seen working on every run, not
+  only the product's clean result. Still not read: plain `threading.Thread`
+  workers (a grep finds 13; the two in `run_gui.py`, behind Run Solver and
+  the generic runner, set their own scope) and one `threading.Timer` (the
+  OpenFOAM installer's step runner, which kills an install step at its time
+  limit), asyncio's default executor (none in the product), a pool class
+  reached through `getattr` with a name built at run time, and a pool built
+  outside the product.
+* **`run_gui.py`'s description of Cancel** said "Cancel terminates the
+  solver process". Now: Cancel asks the run to stop; the run loop then ends
+  the solver's whole process tree, MPI ranks included, and the scope
+  refuses the pipeline's next launch. On Windows' WSL route the foamToVTK
+  conversion runs inside the distro, outside that tree, and the OpenFOAM
+  layer also stops it there by name; the docstring says so.
+* **A test now runs the three foamToVTK callers** (*Show Convection Field
+  in 3-D View* and the CHT and Solid Convection dialogs' *Show field*).
+  The fix above that moved their conversion off the GUI thread was gated by
+  a scan of the source only; `gui_smoke` did not run them. A new `gui_smoke`
+  check (FreeCAD 0.21.2, offscreen) drives each one for real, with
+  `vtk_export.convert` replaced by a stand-in that runs its own `SolverJob`
+  (no foamToVTK starts), and the field load replaced too. The real
+  `convert`'s own Cancel wiring, lock and WSL route are covered by
+  `foam_vtk_export`, not by this check. It checks:
+  * the conversion runs on a worker thread through `run_generic_gui`, once,
+    on the right case (region `gap` for CHT), and the field loads once, on
+    the GUI thread, into the caller's document under the caller's label.
+    A second document is made active while the conversion runs, so a load
+    into whichever document is active when the result arrives fails (in
+    the first version the caller's document was also the active one
+    throughout, and that mistake passed);
+  * a failed conversion shows exactly one error box and loads nothing; the
+    menu command says so in the Report view, and a dialog adds "could not
+    show the field" to its results;
+  * a failed load is one warning (the command) or one note (a dialog);
+  * Cancel pressed on the conversion's progress dialog while the stand-in's
+    process runs stops that process (its heartbeat stands still), and
+    nothing loads or shows;
+  * Cancel pressed as the conversion finishes, before the result is
+    delivered, loads nothing.
+  In both Cancel cases the dialog's poll is first seen handling the Cancel,
+  exactly once, before "nothing loaded" is read, so that absence cannot
+  pass just because the poll had not run yet.
+* **Two Elmer 3-D gates no longer read a failure as a skip.**
+  `team7_elmer` (the TEAM-7 measured benchmark) and `coil_inductance_elmer`
+  caught every exception from the live solve and printed "skip". With
+  Elmer and gmsh installed and the solve made to fail, both printed "skip
+  live tier — 3-D Elmer run unavailable", then "GATE PASSED" with exit 0,
+  on their deck checks alone (team7: 4 of 10 checks; coil_inductance: 8 of
+  13). The exception cannot tell the two cases apart: a missing
+  ElmerSolver and a failed solve both raise `SolverError`. So, as
+  `solenoid3d_elmer` and `whitney3d_elmer` already do, the gates now ask up
+  front whether Elmer and gmsh are installed. Only a missing one is a skip:
+  "GATE SKIPPED", exit 2, never the PASS line. Any other failure fails
+  with its traceback, exit 1.
+* **`solve_confirm_coverage` is now counted, reads every way a solve can be
+  launched, and checks the confirmation on the path to each launch.** It
+  printed a one-line summary and no per-check lines, so the battery counted
+  it as 0 checks. A clean FAST run on AJ's checkout reported "across 56
+  gate(s)" for 57, and the battery listed it as an exception to its
+  zero-check warning, so a run of it that checked nothing would never have
+  been warned about. Its summary also miscounted: "21 launch site(s) in 21
+  function(s)" printed the function count twice (Run Solver's command
+  holds two launches; there are 22). Now there is one counted check per
+  launching method: an acted-on confirmation before each launch, for each
+  of the 12 methods that solve; and, for each of the 9 allowlisted ones
+  (launches that are not solves), a check that it still launches, so a
+  stale entry fails. Five more say what the scan reached and that it
+  works: every module parses; it found launches at all; every reference to
+  `run_generic_gui` in the product's code is a launch the scan read in a
+  class method; Run Solver's two launches are each read after their own
+  confirmation (a known answer); and 19 made-up launch shapes get their
+  known verdict on every run (13 to flag, 6 to pass).
+  The reference count is taken from the code's tokens, not with the scan's
+  own matcher (in the first version it reused the matcher, which only knew
+  `run_gui.run_generic_gui(…)`, so an unguarded launch through `from …
+  import run_generic_gui`, under another name, through a name it was
+  assigned to, or through `functools.partial` passed, measured), and it
+  also counts a string spelling the launcher, so a launch through
+  `getattr(run_gui, "run_generic_gui")` fails (the second review measured
+  it passing). A name built at run time is still not seen.
+  The second review also found that "confirmed" was judged by line order,
+  by shape, and too generously for closures. Any confirmation on an
+  earlier line counted: with Run Solver's Palace confirmation deleted, the
+  Palace launch passed on the Elmer branch's, and so did the known answer
+  that claimed each launch had its own. `if confirm_solve(…): return`
+  (the answer inverted: a solve only when the user says No) passed, as did
+  a `return` only in the `else`. And a launch in a closure counted as
+  covered by its method's confirmation even when the closure was connected
+  to a button, so the question was asked once and every later click
+  solved. Each was measured passing. Now a confirmation counts only as
+  `if not confirm_solve…(…):` with a `return` in its own body, and only
+  when it runs before the launch on every path to it: an earlier statement
+  of a block holding the launch, or the launch in its `else`. A launch in
+  a closure is covered by the method's confirmation only when the method
+  calls that closure directly, each call itself confirmed; a closure handed
+  to anything else needs its own, and a launch in a lambda is never
+  covered. All 13 real solve launches pass this; every confirmation in the
+  product already has that shape. The battery's exception list is now
+  empty.
+* **`docs/VALIDATION.md`'s twelve pointers into `team7_elmer.py`** had
+  drifted 1 to 4 lines since the 2026-08-30 sweep, and the text this fix
+  adds to that file would have moved them 19 to 42 lines further, onto its
+  imports. They now point at the lines that hold what they quote (refreshed
+  in `docs/validation/anchors.json`, the page regenerated by
+  `tools/gen_validation.py`). No value or verdict changes.
+
+### What can change for an existing document (test gaps)
+
+* Nothing. No document, deck, result or message changes. The only product
+  file touched is a docstring.
+* Gates only: on a machine without Elmer or gmsh, `run_battery --all` now
+  lists `team7_elmer` and `coil_inductance_elmer` as failed (rc=2) with
+  their SKIPPED line, as it already does `solenoid3d_elmer` and
+  `whitney3d_elmer`. Before, it printed "ok" for runs in which no solver
+  started.
+* The battery's executed total gains `solve_confirm_coverage`'s 26 checks
+  and `solver_timeout`'s 5, and its "across M gate(s)" counts one more gate.
+* A string in the product's code that is exactly `run_generic_gui`, or
+  exactly the name of a pool class, now fails `solve_confirm_coverage` or
+  `solver_timeout` (that is how `getattr` reaches them). The product has
+  none.
+
+### Validation (test gaps)
+
+* `solver_timeout` (FAST) +5, on every platform (its pool section goes
+  from 2 checks to 7): **151 on Linux (python3, FreeCAD 0.21.2 and 1.1.4),
+  150 on macOS (the build host, FreeCAD 1.1.4), 135 on Windows (the VM,
+  python 3.14.3 and FreeCAD 1.1.3)**. It is the first Windows run since
+  sections 13 and 14 were added earlier in this release: until now their
+  Windows counts were worked out, not run (130 in all, before this fix).
+  Section 13 recorded the 15 checks it expects there, section 14 its 6.
+* `solve_confirm_coverage` (FAST): 0 counted checks → **26**, the same on
+  Linux (python3, FreeCAD 0.21.2 and 1.1.4), macOS (FreeCAD 1.1.4) and
+  Windows (python 3.14.3 and FreeCAD 1.1.3) (18 in the free export, which
+  has fewer launches and allowlist entries).
+* `gui_smoke` +1 (**48**), 48/48 under FreeCAD 0.21.2 offscreen.
+* `team7_elmer` 10/10 and `coil_inductance_elmer` 13/13 with real solves:
+  on Linux (Elmer 202610182004, gmsh 4.12.1; python3 and FreeCAD 0.21.2),
+  on macOS (FreeCAD 1.1.4) and on Windows (FreeCAD 1.1.3, the one-click
+  Elmer). With no Elmer or gmsh on the PATH, both print SKIPPED and exit 2
+  under FreeCAD 0.21.2, through `run_gate.py`.
+* **92 mutations, all as expected.** First pass, 34 (23 in the product, 11
+  in the checks' own instruments), all caught; 15 of the 23 product
+  mutations survived the gates that covered them before. They include:
+  * pools a check had to see (six of the 8 shapes above, the
+    multiprocessing `ThreadPool` one being covered by the probe set only,
+    and each real pool's wrap dropped);
+  * the menu command's second error box (the double-box shape the foamToVTK
+    review found), a missing tuple unpack, a dropped `on_error`, the
+    conversion back on the GUI thread, CHT's region dropped, a dialog's
+    note dropped, and the load into no document;
+  * the 3-D solve failing with Elmer installed (both gates);
+  * a launch in a module-level function, and a confirm removed or its
+    answer ignored;
+  * the scans reading nothing, the token scan blind, a mistyped allowlist
+    key, only one launch read per function, and a check line the battery
+    cannot count (smoke's count-format audit refuses it now the gate is no
+    longer exempt).
+  Two of those 23 (`run_generic_gui` running the worker
+  outside its Cancel scope, and its poll falling through to the result
+  after a Cancel), are caught by the new check but were already caught by
+  `gui_smoke`'s existing Cancel check; that is why 15 survived, not 17.
+  First review round, 29: 14 in the product, 13 in the instruments, all
+  caught, and 2 that must stay green (a guarded launch inside a closure,
+  and one through an imported name), which did. Against the first version
+  of these checks, 12 of the 14 product mutations survived: a real sweep's
+  pool handed on, re-bound, or joined by a second pool through a class
+  alias; a wrap overwritten or made only in a nested helper; a launch
+  through an imported name, an alias or an assigned name; the field loaded
+  into the active document (each of the three callers); and a Cancel
+  handled again every 200 ms. The closure launch failed there, falsely.
+  Second review round, 29: 11 in the product, 18 in the instruments, all
+  caught; all 11 product mutations survived the version the second review
+  read: a module-level sweep pool in the FastHenry runner dispatched
+  unwrapped from `emstudio/system/` (imported by name, or as
+  `runner.SWEEP_POOL`), a `global` pool dispatched unwrapped from a second
+  function, the Elmer sweep's wrap undone through `nonlocal`, a pool class
+  reached by `getattr` or taken in as a parameter; Run Solver's Palace
+  confirmation deleted, its Elmer confirmation inverted, the RFDF verify's
+  confirmation removed and its launch written through `getattr`, and a
+  launch in a closure connected to a button or in a lambda handed to a
+  timer after a confirmation asked once. Four of the 18 instrument
+  mutations stand in for earlier ones whose target code this round
+  replaced. The earlier rounds' 43 mutations of these two gates were run
+  again on the final checks: the 37 whose target still exists all still
+  do what they must (35 fail their gate, 2 controls stay green); the other
+  6 edit code a review replaced, and have stand-ins.
+* On the final code: the FAST battery counts one more gate
+  (`solve_confirm_coverage`, now counted) and 31 more checks (its 26 and
+  `solver_timeout`'s 5); every other gate's result was unchanged.
+  Smoke green under python3, FreeCAD 0.21.2 and 1.1.4; `gui_smoke` 48/48
+  under 0.21.2 offscreen; `solver_timeout` 151 and
+  `solve_confirm_coverage` 26 under FreeCAD 0.21.2 and 1.1.4;
+  `foam_vtk_export` 67/67. Every one of these ran on the final bytes
+  (their hashes were recorded before and after the runs, and match).
+* **Not run:** `gui_smoke` under 1.1.4 (it draws on the live display), on
+  Windows and on macOS; the new check replaces foamToVTK with a stand-in,
+  so no OpenFOAM ran. The FAST battery as a whole ran on Linux only.
+  Record `build-logs/test-gaps-2026-10-20/`.
+
+### Fixed — the published validation record quoted absolute file paths; it now quotes them relative to the repository
+
+* `docs/VALIDATION.md` and `docs/validation/anchors.json` record every
+  reference value the gates are checked against, traced to its source. They
+  quoted the repository by its ABSOLUTE path on the machine where they were
+  made: "DBD_OFFSET = 2.15 at /home/<user>/PycharmProjects/EMStudioPro/
+  emstudio/antenna/wire_elements.py:54". That put a home-directory path on
+  26 lines (29 paths) of `VALIDATION.md` and 27 lines (30 paths) of
+  `anchors.json`, both of which the public EMStudioFree repo carries
+  verbatim. The path was also on one line of the site's validation page
+  and in the site's deploy zip. The tracing
+  agents wrote the paths, `tools/gen_validation.py` copied them through, and
+  nothing scanned what the export published.
+* Each path now names the file relative to the repository: "DBD_OFFSET =
+  2.15 at emstudio/antenna/wire_elements.py:54". That is the only change to
+  either file. `anchors.json` loses exactly the 30 path prefixes. In
+  `VALIDATION.md`, 26 lines change, and 12 of them show more of their text,
+  because each line is cut at a fixed length. All 172 anchors keep their
+  works and verdicts.
+* **`tools/gen_validation.py` cleans the record on every run**, in
+  `anchors.json` as well as in what it generates from it. It recognises a
+  home path in the forms Linux, macOS, Windows, WSL, Cygwin, Git Bash, a
+  file URL or a compiler flag writes it. A path through this repository,
+  the free one or `build-logs` becomes the relative form.
+  * It refuses anything it cannot place: it names the field, writes
+    nothing, and exits 2. That covers a home path outside those three, a
+    path behind an `ssh`/`scp` `user@host:`, a home directory encoded into a
+    folder name the way agents name their scratch folders
+    (`-home-<user>-…`), a home path in a JSON key, and a key repeated in one
+    object. JSON keeps only the last of a repeated key, so the earlier value
+    would be published without ever being read.
+  * It writes nothing unless it can write all three files, and the console
+    can no longer stop it part way. The first version printed a "⚠" that a
+    Windows pipe cannot encode, after the record was written and before the
+    rest.
+  * It writes the same bytes on every OS. `--no-site` regenerates only the
+    repo's two files on a box with no site checkout.
+* **`tools/export_free.py` now refuses to publish** a file that carries an
+  absolute home path or names one of the owner's login accounts. It does
+  this in every mode, before writing anything, and lists each file. Run on
+  the record as earlier releases shipped it, it refuses with 61 problems
+  and writes nothing. On the tree it was built on it passed all 557 files
+  (619 on the v1.15.0 tree).
+* **Not done:**
+  * The deployed site keeps its copy until the page is regenerated and the
+    site is uploaded again.
+  * Four of the 13 files the cleaned paths point to are not in the public
+    repo: three notes kept in the private repository, and the project's
+    local copy of the Watt book. Those references are unchanged and resolve
+    only in the private repo.
+
+### What can change for an existing document (the path fix)
+
+Nothing. No code under `emstudio/` changed. The two record files change only
+in the paths described above.
+
+### Validation (the path fix)
+
+* `doc_counts` (FAST, Pro-only) goes from 12 checks to 32. It runs 33 where
+  an AJJ3-Site checkout sits beside the repo, and 34 when the site's deploy
+  zip is there too; no other gate's count moves. It checks:
+  * **Every file the free export publishes, as published.** That includes
+    the 293 files inside the 19 example documents and the bodies of the two
+    published `.csv.gz` data files. JSON is decoded and every key/value pair
+    read, so neither an escaped path nor one in an earlier duplicate key can
+    hide. No home path may appear except four declared ones that are not a
+    person (OpenFOAM's `ofuser`, two made-up test users, and the `/home/bob's
+    cases` example). The validation record gets no exception. No owner login
+    account name may appear anywhere.
+  * **Coverage.** Every literal include entry and every include pattern with
+    a file on disk was scanned, and every zip and gzip container was
+    opened.
+  * **Freshness.** `VALIDATION.md` must be exactly what the generator
+    produces from `anchors.json`.
+  * **The generator, on made-up records.** 17 path shapes are rewritten to
+    the exact text or refused, and 11 non-paths are left untouched. Four
+    encoded folders, an ssh remote spec, a path in a key and a duplicate key
+    are refused. The command line writes nothing when it cannot write
+    everything, including under a Windows (cp1252) console.
+  * **The Pro zip's contents:** 30 files, as `build_pro_zip` assembles them.
+  * **The site, where its checkout is present:** all 47 files the site's
+    deploy zip is built from, the validation page among them, and the deploy
+    zip itself.
+  * **The exporter's refusal.** `export_free.py` must refuse a planted home
+    path, a planted account name and a detector that cannot load, writing
+    nothing. It must also read the same bytes as the gate for every
+    published file (557 when this was built; 619 on the v1.15.0 tree).
+
+  The detector checks itself first. It must catch 17 path shapes, 4 encoded
+  folders, a compressed zip member, a gzip body, JSON escapes, a duplicate
+  key, an allowed user and a real one in the same text (each judged on its
+  own) and the account names. It must pass 11 non-paths and the AJJ3 brand.
+  Its tables are pinned to their sizes.
+* **80 mutations, all caught by named checks, none by a crash.** 27 are in
+  the generator, 8 in the record, 11 in other published files, 2 add
+  account names, 3 are on the site, 2 in the Pro sources, 4 in the
+  exporter's refusal, and 23 in the detector and the scan's own file
+  listing. One of them is writing in text mode, which puts CR characters in
+  the files on Windows. Only Windows can catch it, and the Windows VM did.
+  Two controls held: the regenerated page with no zip, and with a clean zip.
+  Record in `build-logs/validation-path-leak-2026-10-20/`.
+* Green on Linux, macOS (Python 3.9.6) and Windows (Python 3.14.3).
+  * On Windows the check ran in the VM's real layout, with a copy of its
+    AJJ3-Site clone beside the repo. With the clone's page in place it
+    fails, on that page only. After regenerating the page, it passes.
+  * The generator, started from the record as shipped, writes
+    `anchors.json` and `VALIDATION.md` byte for byte as on Linux, on macOS
+    and Windows. On Windows the page matches byte for byte too.
+  * The rest of the FAST battery gave the same results as before this
+    change.
+  * Smoke under python3 and under FreeCAD 0.21.2: the same result as
+    before this change (run outside a git checkout, where its release-tool
+    check cannot run).
+  * **Not run:** smoke under 1.1.4, and gui_smoke (nothing GUI changed).
+* **One adversarial review round, three reviewers** (the engine, gate
+  honesty, and the docs and other paths). Every finding was upheld and
+  fixed:
+  * the doc text described an earlier version of the fix;
+  * a run could still leave some files regenerated and others stale;
+  * path shapes both the generator and the gate missed: agent scratch
+    folders, `-IC:\Users\<user>\…`, a file URL naming its host, an ssh remote spec;
+  * a wrong cut for CI checkouts and Windows' `\\?\` prefix;
+  * a path in a JSON key, duplicate keys, and gzip bodies were not read;
+  * the site's deploy zip was not checked;
+  * coverage of the files the include patterns pick up was not asserted,
+    and the gate's own tables were not pinned;
+  * the one-verdict-per-hit rule had no control, and the generator had no
+    negative cases;
+  * account names outside a path went unchecked, and file URLs were
+    rewritten wrongly;
+  * the check did not run where files are published;
+  * the site checks did not allow for the site checkout on the Windows
+    test machine;
+  * wording.
+
+### Added — tutorials 38 and 39, and the solver path field in tutorial 23 (docs)
+
+* **Tutorial 38, base-loading a VLF mast** (`docs/TUTORIALS.md`): the shipped
+  100 kHz λ/10 mast, a 0.9073 mH coil placed with **Analysis ▸ Lumped Load**
+  on the feed segment, the run's placement note, a 2.85 Ω coil loss read off
+  the **Loads** tab (41.5 % of the delivered power; 12.1 A rms and 9.7 kV peak
+  across the coil at 1 kW), the two unit slips the notes catch or do not, and
+  the same mast over average ground (5.05 % efficient). Every number re-measured
+  on the v1.15.0 tree with nec2c 1.3.1 under FreeCAD 0.21.2; each is pinned by
+  an existing gate (`lumped_load_nec2` anchors 1, 2, 9, 9b, 12a and 12e,
+  `monopole_nec2`, `load_power_parse`) or is arithmetic on those numbers, and
+  the tutorial says which.
+* **Tutorial 39, a wire drawn onto another wire**: a quarter-wave coax shield
+  drawn from the shipped dipole's feed point, the junction note it gets, why
+  the unchanged Zin is the tell, the redraw that joins it, and nec2++'s refusal
+  on Windows. Pinned by `wire_junction_nec2` (parts 3 and 5), `dipole_nec2` and
+  `nec2_connection_check`.
+* **Tutorial 23** covers Solver Setup's path field (Browse… and Clear on each
+  row, the openEMS Python row and its order — a saved python, then
+  `EMSTUDIO_OPENEMS_PYTHON`, then a venv beside openEMS — and the
+  `/opt/openEMS` search), and its version table now quotes OpenFOAM **2512**,
+  the version `solver_versions` pins and Solver Setup shows (it said 2606).
+* Smaller: tutorial 15 points at 38; tutorial 19 says what the Antenna
+  Isolation Matrix refuses (a transmission line, a lumped load) and that it
+  carries the junction note; tutorial 29 says how a load on an LPDA element
+  sits (in series with the wire, not across the line; on the fed element not
+  in series with the source); the coverage note says openEMS loads have no
+  tutorial of their own yet (no shipped example has a gap to draw one across).
+* `tutorials_doc` (FAST): 138 → 150 checks in this repository, 132 → 144 in
+  the public one (its Pro stubs' gate checks are skipped there) — +12: the two
+  new tutorials' shape, gate and gate-exists checks, and one more named gate
+  each in 19 and 29.
+
 ## [1.14.0] — 2026-10-18
 
 > **One FreeCAD-forum user's three reports, and his J-pole file, made this

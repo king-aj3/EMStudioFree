@@ -22,9 +22,13 @@
 #                                                      # for offscreen, but the 1.1.4 AppImage's AppRun
 #                                                      # forces xcb, so it draws on the LIVE display
 #                                                      # (keep the mouse still)
+#   tests/run_pro_freecad.sh tests/run_gate.py tests/validation/dipole_nec2.py   # one gate, output visible
 #   FREECAD_VER=1.1.1 tests/run_pro_freecad.sh tests/smoke.py   # an older build
 #
 # Exit code is the FreeCAD run's own, so this drops straight into a gate chain.
+# A script that is not a file in the tree, or arguments for anything but
+# run_gate.py, are REFUSED with exit 2 before FreeCAD starts -- see SCRIPT AND
+# ARGUMENTS below for why FreeCAD's own exit code cannot be trusted for either.
 #
 # PLATFORMS
 # ---------
@@ -106,8 +110,68 @@ if [ ! -d "$REPO" ]; then
   exit 2
 fi
 REPO="$(cd "$REPO" && pwd)"
-SCRIPT="${1:?usage: run_pro_freecad.sh <test-script> [more args]}"
+SCRIPT="${1:?usage: run_pro_freecad.sh <test-script> [gate and gate args, for run_gate.py only]}"
 shift || true
+
+# SCRIPT AND ARGUMENTS
+# --------------------
+# FreeCAD does not fail on a script that is not there. Measured 2026-10-18 with
+# a missing path: 0.21.2 (Linux, macOS), 1.1.4 (macOS) and 1.1.3 (Windows)
+# print "Exception while processing file: ... [Unknown file]" and EXIT 0; the
+# Linux 1.1.4 AppImage evaluates the path as Python SOURCE and exits 1 only
+# when it is the first file on the line. Until 2026-10-18 this runner passed
+# "$REPO/$SCRIPT", so an ABSOLUTE path became "<tree>//abs/..." and the run
+# was a pass that ran nothing. So the runner checks the script itself:
+#   * a relative path is taken from the TREE UNDER TEST, not the current
+#     directory -- EMSTUDIO_TREE then runs that tree's own copy;
+#   * an absolute path must lie inside the tree (compared physically, so a
+#     symlinked spelling of the tree is still the tree). A script from another
+#     tree would test this tree's workbench against that tree's expectations.
+case "$SCRIPT" in
+  /*) SCRIPT_GIVEN="$SCRIPT" ;;
+  *)  SCRIPT_GIVEN="$REPO/$SCRIPT" ;;
+esac
+if [ ! -f "$SCRIPT_GIVEN" ]; then
+  echo "run_pro_freecad: no such script: $SCRIPT (looked for $SCRIPT_GIVEN; a relative path is taken from the tree under test, not the current directory)" >&2
+  exit 2
+fi
+REPO_PHYS="$(cd -P "$REPO" && pwd -P)"
+SCRIPT_DIR_PHYS="$(cd -P "$(dirname "$SCRIPT_GIVEN")" && pwd -P)"
+case "$SCRIPT_DIR_PHYS/" in
+  "$REPO_PHYS"/*)
+    SCRIPT_PATH="$REPO${SCRIPT_DIR_PHYS#"$REPO_PHYS"}/$(basename "$SCRIPT_GIVEN")" ;;
+  *)
+    echo "run_pro_freecad: $SCRIPT is outside the tree under test ($REPO) -- give it relative to the tree, or set EMSTUDIO_TREE to the tree it belongs to" >&2
+    exit 2 ;;
+esac
+
+# Arguments after the script never reach FreeCAD. Measured 2026-10-18 on the
+# same five builds: FreeCAD hands them to the script in sys.argv AND THEN RUNS
+# EACH ONE AS A FILE OF ITS OWN when the script returns (a script that raises
+# SystemExit stops it first). The Linux AppImage also puts its own --console
+# into sys.argv[1], which run_gate.py took as the gate's name -- exit 1 and no
+# output, because FreeCAD prints no SystemExit message. run_gate.py is the one
+# script here that takes arguments (its gate, then the gate's own), and it
+# reads them from EMSTUDIO_GATE_ARGS, one per line. Anything else given
+# arguments is refused, so they cannot be dropped without a word.
+NL=$'\n'
+unset EMSTUDIO_GATE_ARGS            # one way in: from this command line only
+if [ "$#" -gt 0 ]; then
+  if [ "$(basename "$SCRIPT_PATH")" != run_gate.py ]; then
+    echo "run_pro_freecad: $SCRIPT takes no arguments through this runner (FreeCAD would run each one as a file of its own); to run a gate with arguments: tests/run_pro_freecad.sh tests/run_gate.py <gate> [args]" >&2
+    exit 2
+  fi
+  GATE_ARGS=""
+  n=0
+  for a in "$@"; do
+    case "$a" in
+      *"$NL"*) echo "run_pro_freecad: an argument holds a newline, which EMSTUDIO_GATE_ARGS cannot carry" >&2; exit 2 ;;
+    esac
+    if [ "$n" = 0 ]; then GATE_ARGS="$a"; else GATE_ARGS="$GATE_ARGS$NL$a"; fi
+    n=$((n + 1))
+  done
+  export EMSTUDIO_GATE_ARGS="$GATE_ARGS"
+fi
 
 # gui_smoke needs a real QApplication, so it must run in GUI mode (on Linux
 # QT_QPA_PLATFORM=offscreen below, which the 1.1.4 AppImage's AppRun overrides
@@ -212,8 +276,8 @@ run_in_aqua() {
       case "$a" in QT_QPA_PLATFORM|SSH_*) unset "$a" 2>/dev/null || true ;; esac
     done
     export -p ) > "$d/env.sh"
-  fc="FREECAD_USER_HOME=$(printf %q "$USERHOME") $(printf %q "$FCBIN") $(printf %q "$REPO/$SCRIPT")"
-  for a in "$@"; do fc="$fc $(printf %q "$a")"; done
+  # No arguments after the script, ever -- see SCRIPT AND ARGUMENTS.
+  fc="FREECAD_USER_HOME=$(printf %q "$USERHOME") $(printf %q "$FCBIN") $(printf %q "$SCRIPT_PATH")"
   cat > "$d/run.sh" <<EOF
 #!/bin/bash
 # ALL of this job's output goes where the runner prints it from -- launchd
@@ -273,6 +337,10 @@ ln -sfn "$REPO" "$USERHOME/Mod/EMStudio"
 echo "run_pro_freecad: freecad -> $FCBIN"
 echo "run_pro_freecad: tree -> $REPO"
 echo "run_pro_freecad: isolated FREECAD_USER_HOME=$USERHOME"
+echo "run_pro_freecad: script -> $SCRIPT_PATH"
+if [ -n "${EMSTUDIO_GATE_ARGS+set}" ]; then
+  echo "run_pro_freecad: gate args (EMSTUDIO_GATE_ARGS, $# of them) -> $*"
+fi
 if [ "$GUI" = 1 ] && [ "$AQUA" = 1 ]; then
   echo "run_pro_freecad: mode gui/aqua (the logged-in desktop session, gui/$(id -u))"
 else
@@ -285,10 +353,10 @@ fi
 rc=1       # never unset, whatever happens below
 set +e
 if [ "$GUI" = 1 ] && [ "$AQUA" = 1 ]; then
-  run_in_aqua "$@"
+  run_in_aqua
   rc=$?
 else
-  FREECAD_USER_HOME="$USERHOME" "$FCBIN" ${MODE[@]+"${MODE[@]}"} "$REPO/$SCRIPT" "$@" < /dev/null
+  FREECAD_USER_HOME="$USERHOME" "$FCBIN" ${MODE[@]+"${MODE[@]}"} "$SCRIPT_PATH" < /dev/null
   rc=$?
 fi
 set -e

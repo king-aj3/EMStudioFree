@@ -28,7 +28,8 @@ Recipes this module encodes (all probe-verified — keep them):
 
 Units: METERS (the WhitneyAV decks carry no ``Coordinate Scaling``; this
 differs from the mm-based axisymmetric mesher — deliberate, matching the
-validated 3-D probe decks). Qt-free and FreeCAD-free (subprocess to gmsh).
+validated 3-D probe decks). Qt-free and FreeCAD-free (gmsh runs as a
+subprocess through ``SolverJob``, so Cancel and the time limit reach it).
 
 Body shape descriptors (``body["shape"]``):
 
@@ -61,10 +62,10 @@ from __future__ import annotations
 
 import math
 import os
-import subprocess
+import re
 
-from emstudio import procutil
 from emstudio.setup import solvers as solver_setup
+from emstudio.solvers.base import SolverError, SolverJob
 
 
 class Mesh3DError(ValueError):
@@ -477,21 +478,94 @@ def write_geo_3d(bodies, geo_path, air, lc_air, size_fields=None,
     return geo_path
 
 
+#: How gmsh's Info lines begin: the only lines it prints to stdout in a mesh
+#: run. Everything else went to its stderr (measured, gmsh 4.12.1,
+#: 2026-10-19): its "Error   : ..." and "Warning : ..." lines, and, when it
+#: crashes, the C++ runtime's last words ("terminate called after throwing an
+#: instance of 'std::bad_alloc'"), which are no gmsh message at all.
+_GMSH_INFO = "Info"
+
+#: The colour codes gmsh wraps round its Error/Warning lines on Windows when
+#: TERM names a terminal (Git Bash, MSYS2, an SSH session), even into a pipe;
+#: ``startswith`` and the user both read the line without them.
+_COLOUR_CODE = re.compile(r"\x1b\[[0-9;]*m")
+
+#: Characters of gmsh's complaints a failure message quotes: half from the
+#: head, where gmsh prints the Error line that explains a rejected model, and
+#: half from the tail, where a crash prints its last words.
+_QUOTE_CHARS = 2000
+
+
 def mesh_3d(bodies, workdir, air, lc_air, size_fields=None, embed_lines=None,
             line_callback=None, timeout_s=900):
-    """Write ``model3d.geo``, run gmsh -3. Returns the ``.msh`` path."""
+    """Write ``model3d.geo``, run gmsh -3. Returns the ``.msh`` path.
+
+    gmsh runs through ``SolverJob``, as the other gmsh meshers here do: its
+    lines reach ``line_callback`` as it prints them, the GUI's Cancel stops it
+    (the worker's CancelScope reaches every SolverJob on its thread), and
+    ``timeout_s`` is checked on the clock. ⚠ Until 2026-10-19 this was a bare
+    ``subprocess.run``: a Cancel during an Elmer 3-D solve's meshing let gmsh
+    run on for up to 15 minutes, and its output arrived in one burst at the end.
+
+    Raises ``Mesh3DError`` when gmsh fails or writes no mesh. A time limit, a
+    Cancel, or a gmsh that cannot start raises the job's ``SolverError``, as
+    for every other mesher.
+    """
     geo = write_geo_3d(bodies, os.path.join(workdir, "model3d.geo"), air,
                        lc_air, size_fields=size_fields, embed_lines=embed_lines)
     msh = os.path.join(workdir, "model3d.msh")
     gmsh = solver_setup.find_backend("gmsh")
     exe = gmsh.path if gmsh.found else "gmsh"
-    proc = subprocess.run([exe, "-3", "-format", "msh22", geo, "-o", msh],
-                          capture_output=True, text=True, timeout=timeout_s,
-                          creationflags=procutil.CREATE_NO_WINDOW)
-    if line_callback is not None:
-        for line in (proc.stdout + proc.stderr).splitlines():
+    if os.path.dirname(exe):
+        # gmsh runs IN workdir (below), where a relative path to it (a
+        # relative EMSTUDIO_GMSH, a relative PATH entry) would be looked up.
+        # Since 2026-10-20 find_backend returns every hit absolute, for every
+        # backend; this older guard stays (solver_timeout 12d holds it to it).
+        # ⚠ find_backend's own rule, NOT os.path.abspath: abspath normalises
+        # an ABSOLUTE path too, and collapses "link/.." by text where the
+        # kernel climbs from the link's target, so an EMSTUDIO_GMSH of
+        # "/opt/x/link/../bin/gmsh" became a file that does not exist and
+        # every Elmer 3-D mesh failed with "could not start" (measured
+        # 2026-10-20 with the real gmsh; v1.14.0 ran it as given). The
+        # not-found fallback "gmsh" has no folder part and stays bare.
+        exe = solver_setup._absolute(exe)
+
+    # ⚠ gmsh prints its Error line where it happens, which for a failing .geo
+    # is near the TOP, then meshes on (70 lines after it on one box, thousands
+    # on a real model), STILL writes the .msh and exits 1 (measured, gmsh
+    # 4.12.1, a .geo Error() + Abort). SolverJob reads stdout and stderr as one
+    # stream and keeps only its last lines, which would bury that line. So the
+    # lines that are not Info lines (what gmsh's stderr alone held before) are
+    # kept here for the message, without their colour codes.
+    complaints = []
+
+    def _line(line):
+        bare = _COLOUR_CODE.sub("", line).rstrip()
+        if bare and not bare.startswith(_GMSH_INFO):
+            complaints.append(bare)
+        if line_callback is not None:
             line_callback(line)
-    if proc.returncode != 0 or not os.path.isfile(msh):
+
+    # Absolute paths: gmsh runs IN workdir, so relative ones would be read
+    # relative to workdir a second time.
+    job = SolverJob([exe, "-3", "-format", "msh22", os.path.abspath(geo),
+                     "-o", os.path.abspath(msh)],
+                    cwd=workdir, line_callback=_line)
+    try:
+        job.run_blocking(timeout=timeout_s)
+    except SolverError:
+        # Stopped at its limit or by Cancel, or never started: the job's own
+        # error stands. ⚠ Tell a stop by the job's abort FLAG, never by the
+        # exit code: a process stopped on Windows exits 1, as a failed gmsh
+        # does, so the code alone would report a Cancel as "gmsh failed".
+        if job.timed_out or job.aborted or job.returncode is None:
+            raise
+    # The exit code is checked as well as the file: see the note above.
+    if job.returncode != 0 or not os.path.isfile(msh):
+        text = "\n".join(complaints or job.output_tail)
+        if len(text) > _QUOTE_CHARS:
+            half = _QUOTE_CHARS // 2
+            text = text[:half] + "\n[...]\n" + text[-half:]
         raise Mesh3DError("gmsh failed (exit {0}):\n{1}".format(
-            proc.returncode, (proc.stderr or proc.stdout)[-2000:]))
+            job.returncode, text))
     return msh

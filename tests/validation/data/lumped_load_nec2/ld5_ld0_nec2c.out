@@ -1,0 +1,265 @@
+
+
+
+                               __________________________________________
+                              |                                          |
+                              |  NUMERICAL ELECTROMAGNETICS CODE (nec2c) |
+                              |   Translated to 'C' in Double Precision  |
+                              |__________________________________________|
+
+
+
+                               ---------------- COMMENTS ----------------
+                               LD probe a14_ld5_ld0: LD 5 then LD 0 add
+                              
+
+
+
+                               -------- STRUCTURE SPECIFICATION --------
+                                     COORDINATES MUST BE INPUT IN
+                                     METERS OR BE SCALED TO METERS
+                                     BEFORE STRUCTURE INPUT IS ENDED
+
+  WIRE                                                                                 SEG FIRST  LAST  TAG
+   No:        X1         Y1         Z1         X2         Y2         Z2       RADIUS   No:   SEG   SEG  No:
+     1     0.00000    0.00000   -0.50000    0.00000    0.00000    0.50000    0.00100    21     1    21    1
+
+     TOTAL SEGMENTS USED: 21   SEGMENTS IN A SYMMETRIC CELL: 21   SYMMETRY FLAG: 0
+
+
+                               ---------- SEGMENTATION DATA ----------
+                                        COORDINATES IN METERS
+                            I+ AND I- INDICATE THE SEGMENTS BEFORE AND AFTER I
+
+   SEG    COORDINATES OF SEGM CENTER     SEGM    ORIENTATION ANGLES    WIRE    CONNECTION DATA   TAG
+   No:       X         Y         Z      LENGTH     ALPHA      BETA    RADIUS    I-     I    I+   No:
+     1    0.0000    0.0000   -0.4762    0.0476   90.0000    0.0000    0.0010     0     1     2     1
+     2    0.0000    0.0000   -0.4286    0.0476   90.0000    0.0000    0.0010     1     2     3     1
+     3    0.0000    0.0000   -0.3810    0.0476   90.0000    0.0000    0.0010     2     3     4     1
+     4    0.0000    0.0000   -0.3333    0.0476   90.0000    0.0000    0.0010     3     4     5     1
+     5    0.0000    0.0000   -0.2857    0.0476   90.0000    0.0000    0.0010     4     5     6     1
+     6    0.0000    0.0000   -0.2381    0.0476   90.0000    0.0000    0.0010     5     6     7     1
+     7    0.0000    0.0000   -0.1905    0.0476   90.0000    0.0000    0.0010     6     7     8     1
+     8    0.0000    0.0000   -0.1429    0.0476   90.0000    0.0000    0.0010     7     8     9     1
+     9    0.0000    0.0000   -0.0952    0.0476   90.0000    0.0000    0.0010     8     9    10     1
+    10    0.0000    0.0000   -0.0476    0.0476   90.0000    0.0000    0.0010     9    10    11     1
+    11    0.0000    0.0000   -0.0000    0.0476   90.0000    0.0000    0.0010    10    11    12     1
+    12    0.0000    0.0000    0.0476    0.0476   90.0000    0.0000    0.0010    11    12    13     1
+    13    0.0000    0.0000    0.0952    0.0476   90.0000    0.0000    0.0010    12    13    14     1
+    14    0.0000    0.0000    0.1429    0.0476   90.0000    0.0000    0.0010    13    14    15     1
+    15    0.0000    0.0000    0.1905    0.0476   90.0000    0.0000    0.0010    14    15    16     1
+    16    0.0000    0.0000    0.2381    0.0476   90.0000    0.0000    0.0010    15    16    17     1
+    17    0.0000    0.0000    0.2857    0.0476   90.0000    0.0000    0.0010    16    17    18     1
+    18    0.0000    0.0000    0.3333    0.0476   90.0000    0.0000    0.0010    17    18    19     1
+    19    0.0000    0.0000    0.3810    0.0476   90.0000    0.0000    0.0010    18    19    20     1
+    20    0.0000    0.0000    0.4286    0.0476   90.0000    0.0000    0.0010    19    20    21     1
+    21    0.0000    0.0000    0.4762    0.0476   90.0000    0.0000    0.0010    20    21     0     1
+
+
+
+  DATA CARD No:   1 LD   5     1     0     0  5.80000E+07  0.00000E+00  0.00000E+00  0.00000E+00  0.00000E+00  0.00000E+00
+  DATA CARD No:   2 LD   0     1    11    11  1.00000E+01  5.00000E-08  2.00000E-11  0.00000E+00  0.00000E+00  0.00000E+00
+  DATA CARD No:   3 EX   0     1    11     0  1.00000E+00  0.00000E+00  0.00000E+00  0.00000E+00  0.00000E+00  0.00000E+00
+  DATA CARD No:   4 FR   0     3     0     0  1.40000E+02  1.00000E+01  0.00000E+00  0.00000E+00  0.00000E+00  0.00000E+00
+  DATA CARD No:   5 XQ   0     0     0     0  0.00000E+00  0.00000E+00  0.00000E+00  0.00000E+00  0.00000E+00  0.00000E+00
+
+
+                               --------- FREQUENCY --------
+                                FREQUENCY : 1.4000E+02 MHz
+                                WAVELENGTH: 2.1414E+00 Mtr
+
+                        APPROXIMATE INTEGRATION EMPLOYED FOR SEGMENTS 
+                        THAT ARE MORE THAN 1.000 WAVELENGTHS APART
+
+
+                          ------ STRUCTURE IMPEDANCE LOADING ------
+  LOCATION        RESISTANCE  INDUCTANCE  CAPACITANCE     IMPEDANCE (OHMS)   CONDUCTIVITY  CIRCUIT
+  ITAG FROM THRU     OHMS       HENRYS      FARADS       REAL     IMAGINARY   MHOS/METER      TYPE
+     1                                                                        5.8000E+07     WIRE  
+     1   11   11  1.0000E+01  5.0000E-08  2.0000E-11                                        SERIES 
+  NOTE, SOME OF THE ABOVE SEGMENTS HAVE BEEN LOADED TWICE - IMPEDANCES ADDED
+
+
+                            -------- ANTENNA ENVIRONMENT --------
+                            FREE SPACE
+
+
+                             ---------- MATRIX TIMING ----------
+                               FILL: 0 msec  FACTOR: 0 msec
+
+
+                        --------- ANTENNA INPUT PARAMETERS ---------
+  TAG   SEG       VOLTAGE (VOLTS)         CURRENT (AMPS)         IMPEDANCE (OHMS)        ADMITTANCE (MHOS)     POWER
+  No:   No:     REAL      IMAGINARY     REAL      IMAGINARY     REAL      IMAGINARY    REAL       IMAGINARY   (WATTS)
+    1    11  1.0000E+00  0.0000E+00  1.0501E-02  5.1092E-03  7.7002E+01 -3.7466E+01  1.0501E-02  5.1092E-03  5.2504E-03
+
+
+                           -------- CURRENTS AND LOCATION --------
+                                  DISTANCES IN WAVELENGTHS
+
+   SEG  TAG    COORDINATES OF SEGM CENTER     SEGM    ------------- CURRENT (AMPS) -------------
+   No:  No:       X         Y         Z      LENGTH     REAL      IMAGINARY    MAGN        PHASE
+     1    1    0.0000    0.0000   -0.2224   0.02224  1.0753E-03  4.0186E-04  1.1479E-03   20.492
+     2    1    0.0000    0.0000   -0.2001   0.02224  2.8030E-03  1.0674E-03  2.9994E-03   20.848
+     3    1    0.0000    0.0000   -0.1779   0.02224  4.3245E-03  1.6796E-03  4.6393E-03   21.226
+     4    1    0.0000    0.0000   -0.1557   0.02224  5.7035E-03  2.2612E-03  6.1354E-03   21.626
+     5    1    0.0000    0.0000   -0.1334   0.02224  6.9349E-03  2.8097E-03  7.4824E-03   22.056
+     6    1    0.0000    0.0000   -0.1112   0.02224  8.0056E-03  3.3197E-03  8.6666E-03   22.523
+     7    1    0.0000    0.0000   -0.0889   0.02224  8.9011E-03  3.7853E-03  9.6726E-03   23.038
+     8    1    0.0000    0.0000   -0.0667   0.02224  9.6082E-03  4.2012E-03  1.0487E-02   23.618
+     9    1    0.0000    0.0000   -0.0445   0.02224  1.0115E-02  4.5648E-03  1.1098E-02   24.289
+    10    1    0.0000    0.0000   -0.0222   0.02224  1.0413E-02  4.8820E-03  1.1501E-02   25.119
+    11    1    0.0000    0.0000   -0.0000   0.02224  1.0501E-02  5.1092E-03  1.1678E-02   25.946
+    12    1    0.0000    0.0000    0.0222   0.02224  1.0413E-02  4.8820E-03  1.1501E-02   25.119
+    13    1    0.0000    0.0000    0.0445   0.02224  1.0115E-02  4.5648E-03  1.1098E-02   24.289
+    14    1    0.0000    0.0000    0.0667   0.02224  9.6082E-03  4.2012E-03  1.0487E-02   23.618
+    15    1    0.0000    0.0000    0.0889   0.02224  8.9011E-03  3.7853E-03  9.6726E-03   23.038
+    16    1    0.0000    0.0000    0.1112   0.02224  8.0056E-03  3.3197E-03  8.6666E-03   22.523
+    17    1    0.0000    0.0000    0.1334   0.02224  6.9349E-03  2.8097E-03  7.4824E-03   22.056
+    18    1    0.0000    0.0000    0.1557   0.02224  5.7035E-03  2.2612E-03  6.1354E-03   21.626
+    19    1    0.0000    0.0000    0.1779   0.02224  4.3245E-03  1.6796E-03  4.6393E-03   21.226
+    20    1    0.0000    0.0000    0.2001   0.02224  2.8030E-03  1.0674E-03  2.9994E-03   20.848
+    21    1    0.0000    0.0000    0.2224   0.02224  1.0753E-03  4.0186E-04  1.1479E-03   20.492
+
+
+                               ---------- POWER BUDGET ---------
+                               INPUT POWER   =  5.2504E-03 Watts
+                               RADIATED POWER=  4.5515E-03 Watts
+                               STRUCTURE LOSS=  6.9887E-04 Watts
+                               NETWORK LOSS  =  0.0000E+00 Watts
+                               EFFICIENCY    =   86.69 Percent
+
+
+                               --------- FREQUENCY --------
+                                FREQUENCY : 1.5000E+02 MHz
+                                WAVELENGTH: 1.9987E+00 Mtr
+
+                        APPROXIMATE INTEGRATION EMPLOYED FOR SEGMENTS 
+                        THAT ARE MORE THAN 1.000 WAVELENGTHS APART
+
+
+                          ------ STRUCTURE IMPEDANCE LOADING ------
+  LOCATION        RESISTANCE  INDUCTANCE  CAPACITANCE     IMPEDANCE (OHMS)   CONDUCTIVITY  CIRCUIT
+  ITAG FROM THRU     OHMS       HENRYS      FARADS       REAL     IMAGINARY   MHOS/METER      TYPE
+     1                                                                        5.8000E+07     WIRE  
+     1   11   11  1.0000E+01  5.0000E-08  2.0000E-11                                        SERIES 
+  NOTE, SOME OF THE ABOVE SEGMENTS HAVE BEEN LOADED TWICE - IMPEDANCES ADDED
+
+
+                            -------- ANTENNA ENVIRONMENT --------
+                            FREE SPACE
+
+
+                             ---------- MATRIX TIMING ----------
+                               FILL: 0 msec  FACTOR: 0 msec
+
+
+                        --------- ANTENNA INPUT PARAMETERS ---------
+  TAG   SEG       VOLTAGE (VOLTS)         CURRENT (AMPS)         IMPEDANCE (OHMS)        ADMITTANCE (MHOS)     POWER
+  No:   No:     REAL      IMAGINARY     REAL      IMAGINARY     REAL      IMAGINARY    REAL       IMAGINARY   (WATTS)
+    1    11  1.0000E+00  0.0000E+00  8.9404E-03 -4.0190E-03  9.3049E+01  4.1828E+01  8.9404E-03 -4.0190E-03  4.4702E-03
+
+
+                           -------- CURRENTS AND LOCATION --------
+                                  DISTANCES IN WAVELENGTHS
+
+   SEG  TAG    COORDINATES OF SEGM CENTER     SEGM    ------------- CURRENT (AMPS) -------------
+   No:  No:       X         Y         Z      LENGTH     REAL      IMAGINARY    MAGN        PHASE
+     1    1    0.0000    0.0000   -0.2383   0.02383  8.9360E-04 -5.3429E-04  1.0411E-03  -30.876
+     2    1    0.0000    0.0000   -0.2144   0.02383  2.3421E-03 -1.3778E-03  2.7173E-03  -30.467
+     3    1    0.0000    0.0000   -0.1906   0.02383  3.6305E-03 -2.0986E-03  4.1934E-03  -30.030
+     4    1    0.0000    0.0000   -0.1668   0.02383  4.8074E-03 -2.7270E-03  5.5270E-03  -29.564
+     5    1    0.0000    0.0000   -0.1430   0.02383  5.8649E-03 -3.2590E-03  6.7095E-03  -29.060
+     6    1    0.0000    0.0000   -0.1191   0.02383  6.7886E-03 -3.6868E-03  7.7252E-03  -28.506
+     7    1    0.0000    0.0000   -0.0953   0.02383  7.5637E-03 -4.0025E-03  8.5574E-03  -27.887
+     8    1    0.0000    0.0000   -0.0715   0.02383  8.1762E-03 -4.1983E-03  9.1911E-03  -27.179
+     9    1    0.0000    0.0000   -0.0477   0.02383  8.6147E-03 -4.2661E-03  9.6131E-03  -26.345
+    10    1    0.0000    0.0000   -0.0238   0.02383  8.8695E-03 -4.1904E-03  9.8095E-03  -25.289
+    11    1    0.0000    0.0000   -0.0000   0.02383  8.9404E-03 -4.0190E-03  9.8022E-03  -24.205
+    12    1    0.0000    0.0000    0.0238   0.02383  8.8695E-03 -4.1904E-03  9.8095E-03  -25.289
+    13    1    0.0000    0.0000    0.0477   0.02383  8.6147E-03 -4.2661E-03  9.6131E-03  -26.345
+    14    1    0.0000    0.0000    0.0715   0.02383  8.1762E-03 -4.1983E-03  9.1911E-03  -27.179
+    15    1    0.0000    0.0000    0.0953   0.02383  7.5637E-03 -4.0025E-03  8.5574E-03  -27.887
+    16    1    0.0000    0.0000    0.1191   0.02383  6.7886E-03 -3.6868E-03  7.7252E-03  -28.506
+    17    1    0.0000    0.0000    0.1430   0.02383  5.8649E-03 -3.2590E-03  6.7095E-03  -29.060
+    18    1    0.0000    0.0000    0.1668   0.02383  4.8074E-03 -2.7270E-03  5.5270E-03  -29.564
+    19    1    0.0000    0.0000    0.1906   0.02383  3.6305E-03 -2.0986E-03  4.1934E-03  -30.030
+    20    1    0.0000    0.0000    0.2144   0.02383  2.3421E-03 -1.3778E-03  2.7173E-03  -30.467
+    21    1    0.0000    0.0000    0.2383   0.02383  8.9360E-04 -5.3429E-04  1.0411E-03  -30.876
+
+
+                               ---------- POWER BUDGET ---------
+                               INPUT POWER   =  4.4702E-03 Watts
+                               RADIATED POWER=  3.9763E-03 Watts
+                               STRUCTURE LOSS=  4.9387E-04 Watts
+                               NETWORK LOSS  =  0.0000E+00 Watts
+                               EFFICIENCY    =   88.95 Percent
+
+
+                               --------- FREQUENCY --------
+                                FREQUENCY : 1.6000E+02 MHz
+                                WAVELENGTH: 1.8738E+00 Mtr
+
+                        APPROXIMATE INTEGRATION EMPLOYED FOR SEGMENTS 
+                        THAT ARE MORE THAN 1.000 WAVELENGTHS APART
+
+
+                          ------ STRUCTURE IMPEDANCE LOADING ------
+  LOCATION        RESISTANCE  INDUCTANCE  CAPACITANCE     IMPEDANCE (OHMS)   CONDUCTIVITY  CIRCUIT
+  ITAG FROM THRU     OHMS       HENRYS      FARADS       REAL     IMAGINARY   MHOS/METER      TYPE
+     1                                                                        5.8000E+07     WIRE  
+     1   11   11  1.0000E+01  5.0000E-08  2.0000E-11                                        SERIES 
+  NOTE, SOME OF THE ABOVE SEGMENTS HAVE BEEN LOADED TWICE - IMPEDANCES ADDED
+
+
+                            -------- ANTENNA ENVIRONMENT --------
+                            FREE SPACE
+
+
+                             ---------- MATRIX TIMING ----------
+                               FILL: 0 msec  FACTOR: 0 msec
+
+
+                        --------- ANTENNA INPUT PARAMETERS ---------
+  TAG   SEG       VOLTAGE (VOLTS)         CURRENT (AMPS)         IMPEDANCE (OHMS)        ADMITTANCE (MHOS)     POWER
+  No:   No:     REAL      IMAGINARY     REAL      IMAGINARY     REAL      IMAGINARY    REAL       IMAGINARY   (WATTS)
+    1    11  1.0000E+00  0.0000E+00  4.1215E-03 -4.4156E-03  1.1297E+02  1.2103E+02  4.1215E-03 -4.4156E-03  2.0607E-03
+
+
+                           -------- CURRENTS AND LOCATION --------
+                                  DISTANCES IN WAVELENGTHS
+
+   SEG  TAG    COORDINATES OF SEGM CENTER     SEGM    ------------- CURRENT (AMPS) -------------
+   No:  No:       X         Y         Z      LENGTH     REAL      IMAGINARY    MAGN        PHASE
+     1    1    0.0000    0.0000   -0.2541   0.02541  3.9988E-04 -5.7210E-04  6.9800E-04  -55.048
+     2    1    0.0000    0.0000   -0.2287   0.02541  1.0544E-03 -1.4830E-03  1.8196E-03  -54.587
+     3    1    0.0000    0.0000   -0.2033   0.02541  1.6432E-03 -2.2691E-03  2.8016E-03  -54.090
+     4    1    0.0000    0.0000   -0.1779   0.02541  2.1858E-03 -2.9600E-03  3.6796E-03  -53.556
+     5    1    0.0000    0.0000   -0.1525   0.02541  2.6769E-03 -3.5489E-03  4.4452E-03  -52.973
+     6    1    0.0000    0.0000   -0.1271   0.02541  3.1084E-03 -4.0255E-03  5.0859E-03  -52.325
+     7    1    0.0000    0.0000   -0.1017   0.02541  3.4722E-03 -4.3795E-03  5.5889E-03  -51.592
+     8    1    0.0000    0.0000   -0.0762   0.02541  3.7606E-03 -4.6012E-03  5.9425E-03  -50.740
+     9    1    0.0000    0.0000   -0.0508   0.02541  3.9676E-03 -4.6811E-03  6.1363E-03  -49.716
+    10    1    0.0000    0.0000   -0.0254   0.02541  4.0880E-03 -4.6018E-03  6.1553E-03  -48.383
+    11    1    0.0000    0.0000   -0.0000   0.02541  4.1215E-03 -4.4156E-03  6.0402E-03  -46.973
+    12    1    0.0000    0.0000    0.0254   0.02541  4.0880E-03 -4.6018E-03  6.1553E-03  -48.383
+    13    1    0.0000    0.0000    0.0508   0.02541  3.9676E-03 -4.6811E-03  6.1363E-03  -49.716
+    14    1    0.0000    0.0000    0.0762   0.02541  3.7606E-03 -4.6012E-03  5.9425E-03  -50.740
+    15    1    0.0000    0.0000    0.1017   0.02541  3.4722E-03 -4.3795E-03  5.5889E-03  -51.592
+    16    1    0.0000    0.0000    0.1271   0.02541  3.1084E-03 -4.0255E-03  5.0859E-03  -52.325
+    17    1    0.0000    0.0000    0.1525   0.02541  2.6769E-03 -3.5489E-03  4.4452E-03  -52.973
+    18    1    0.0000    0.0000    0.1779   0.02541  2.1858E-03 -2.9600E-03  3.6796E-03  -53.556
+    19    1    0.0000    0.0000    0.2033   0.02541  1.6432E-03 -2.2691E-03  2.8016E-03  -54.090
+    20    1    0.0000    0.0000    0.2287   0.02541  1.0544E-03 -1.4830E-03  1.8196E-03  -54.587
+    21    1    0.0000    0.0000    0.2541   0.02541  3.9988E-04 -5.7210E-04  6.9800E-04  -55.048
+
+
+                               ---------- POWER BUDGET ---------
+                               INPUT POWER   =  2.0607E-03 Watts
+                               RADIATED POWER=  1.8725E-03 Watts
+                               STRUCTURE LOSS=  1.8820E-04 Watts
+                               NETWORK LOSS  =  0.0000E+00 Watts
+                               EFFICIENCY    =   90.87 Percent
+  DATA CARD No:   6 EN   0     0     0     0  0.00000E+00  0.00000E+00  0.00000E+00  0.00000E+00  0.00000E+00  0.00000E+00
+
+  TOTAL RUN TIME: 0 msec

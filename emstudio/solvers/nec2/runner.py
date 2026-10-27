@@ -7,8 +7,9 @@ import os
 
 from emstudio.setup import solvers as solver_setup
 from emstudio.solvers import progress
-from emstudio.solvers.base import (SolverError, SolverJob, make_workdir,
-                                   nec2_argv)
+from emstudio.solvers.base import (NEC2_TIMEOUT_S, SolverError, SolverJob,
+                                   current_cancel_scope, make_workdir,
+                                   nec2_argv, nec2_engine)
 
 from . import parser, pattern_band, writer
 
@@ -31,6 +32,78 @@ from . import parser, pattern_band, writer
 FREQ_MARKER = r"FREQUENCY\s*[:=]"
 
 
+def with_junction_notes(exc, job, junctions):
+    """``exc`` (a failed NEC-2 run's SolverError), with the run's junction
+    notes appended when the deck had any — or ``exc`` itself.
+
+    The notes used to be built only AFTER a successful run, so the one run
+    where they explain the most — the engine stopping on the model — showed
+    nec2++'s "WIRE #1 INTERSECTS WIRE #2" in deck numbers and nothing in the
+    user's names (audit, 2026-10-20). They change no verdict; they put the
+    Labels, the point and the fix beside the engine's own words — after a
+    failure exit or the time limit alike. Not for a run that was ABORTED
+    (Cancel, or a cancelled pipeline): it says "aborted", and notes about
+    the model under it would read as the cause of a stop the user asked for.
+    """
+    if not junctions or getattr(job, "aborted", False):
+        return exc
+    notes = writer.junction_notes(junctions)
+    return SolverError(
+        "{0}\n\nEMStudio's notes on the model it was given (from the deck, "
+        "before the run):\n{1}".format(
+            exc, "\n".join("  * " + n for n in notes)))
+
+
+def read_load_power(result, deck, outfile, loads, engine, workdir, warnings):
+    """Build ``result.load_power`` (:mod:`emstudio.post.load_power`) from
+    the sweep's own output, write ``loads.csv`` beside ``port_1.csv``, and
+    return the ONE note line for the results pane — or ``[]``.
+
+    NON-FATAL, on purpose: every NEC-2 analysis with a load reaches here,
+    not only Run Solver's — the Pro System Matching Designer's live sweep
+    runs ``nec2.run`` on the document's own analysis (``_ingest_antenna``),
+    loads included. (The Element Designer's verify documents are built from
+    templates and hold no load; only the Lumped Load command makes one.) The
+    impedance this run solved is right whatever happens to the read-out, so
+    a read-out that cannot be built (an output it cannot read, a deck with
+    no FR card) becomes a WARNING in ``warnings`` (the dialog's amber
+    channel, ``meta["warnings"]``) with ``result.load_power`` left None —
+    never a failed run. A frequency the run-time check refuses is refused
+    INSIDE the object (amber in the Loads tab, a warning here)."""
+    from emstudio.post import load_power
+
+    try:
+        import numpy as np
+
+        lp = load_power.nec2_load_power(
+            deck, outfile, loads, engine=engine, result_freq=result.freq,
+            s11_abs=np.abs(result.s11))
+        # The note's frequency is the SAME sweep point the pattern pass
+        # uses, in pattern_frequency()'s own words: the best match on a
+        # resonant sweep, the band centre on a flat one — where a bare
+        # "(best match)" would be false, and flat S11 is exactly what a
+        # heavily loaded antenna has (design review, 2026-10-20). One
+        # helper for both runners (load_power.pattern_note), indexed here
+        # by the sweep's own frequencies, as it always was.
+        note = load_power.pattern_note(lp, result, result.freq)
+        load_power.write_csv(lp, os.path.join(workdir, "loads.csv"))
+    except Exception as exc:                                 # noqa: BLE001
+        result.load_power = None
+        warnings.append(
+            "The per-load current / power read-out could not be built ({0}: "
+            "{1}). Nothing else in this run depends on it — Zin, S11 and "
+            "the patterns are as solved.".format(type(exc).__name__, exc))
+        return []
+    result.load_power = lp
+    if not all(lp["check"]["ok_per_freq"]):
+        warnings.append(
+            "Load read-out: {0}. The run-time check compares the loads' "
+            "total power with NEC-2's own STRUCTURE LOSS; a frequency that "
+            "fails it shows no load numbers at all (Results > Loads).".format(
+                lp["check"]["reason"]))
+    return [note]
+
+
 def run(analysis, solver, workdir=None, line_callback=None):
     """Run the full NEC2 pipeline for an analysis. Returns a SweepResult.
 
@@ -42,12 +115,19 @@ def run(analysis, solver, workdir=None, line_callback=None):
             "nec2c not found.\n" + solver_setup.install_hint(info.backend)
         )
 
+    # The engine decides what the deck may contain: nec2++ refuses a wire
+    # that ends part-way along another, or crosses it, where nec2c runs it
+    # (measured: 113 such decks). Named from the binary this run will start,
+    # so the refusal below happens exactly when that engine would refuse.
+    engine = nec2_engine(info.path, info.version)
+
     workdir = make_workdir("emstudio_nec2_", base=workdir)
     deck = os.path.join(workdir, "case.nec")
     outfile = os.path.join(workdir, "case.out")
 
     deck_report = {}
-    _, sweep, z0 = writer.write_nec(analysis, solver, deck, report=deck_report)
+    _, sweep, z0 = writer.write_nec(analysis, solver, deck, report=deck_report,
+                                    engine=engine)
 
     # A determinate bar, polled from NEC2's OUTPUT FILE — not from the line
     # callback, which can never work here: nec2++ writes ZERO bytes to stdout
@@ -69,13 +149,20 @@ def run(analysis, solver, workdir=None, line_callback=None):
         nec2_argv(info.path, deck, outfile),
         cwd=workdir,
         line_callback=line_callback,
+        report_file=outfile,
     )
     with progress.FileWatcher(
             outfile, FREQ_MARKER, npts, line_callback,
             note="Sweeping {0} frequencies".format(npts) if npts
                  else "Sweeping",
             base=0.0, span=0.90):
-        job.run_blocking(timeout=600)
+        try:
+            job.run_blocking(timeout=NEC2_TIMEOUT_S)
+        except SolverError as exc:
+            noted = with_junction_notes(exc, job, deck_report.get("junctions"))
+            if noted is exc:
+                raise
+            raise noted from exc
 
     result = parser.parse_output(outfile, z0=z0)
     result.meta.update(
@@ -83,6 +170,65 @@ def run(analysis, solver, workdir=None, line_callback=None):
     )
     if deck_report.get("thin_wire"):
         result.meta["thin_wire"] = deck_report["thin_wire"]
+    notes = []
+    if deck_report.get("junctions"):
+        # A wire end drawn onto the MIDDLE of another wire's segment is not a
+        # junction to NEC-2: the wire is loose there, the deck solves, and
+        # the plots look complete (measured 2026-10-18: a shield wire from a
+        # dipole's feed point carried 3e-11 A, and a choke on it changed Zin
+        # by nothing). First in the list — it says the structure solved is
+        # not the one drawn, which qualifies every note after it.
+        result.meta["junctions"] = deck_report["junctions"]
+        notes += writer.junction_notes(deck_report["junctions"])
+    if deck_report.get("line_notes"):
+        # A line end at the centre of an edge stacked on one standing on the
+        # ground (writer.line_end_notes): the per-edge rule, said where it
+        # surprises. Before the ground-snap notes, beside the junction ones:
+        # both are about where the deck joins what the user drew.
+        notes += deck_report["line_notes"]
+    if deck_report.get("ground_snaps"):
+        # A wire end drawn a hair off the ground plane was WRITTEN on it
+        # (writer.snap_to_ground): the deck differs from the drawing by up to
+        # 1 mm, and the note says where and why (as drawn, NEC-2 would have
+        # left a base-fed whip floating — measured, Zin 56.9 - j3614 ohm
+        # instead of 40.5 + j23.7).
+        result.meta["ground_snaps"] = deck_report["ground_snaps"]
+        notes += writer.ground_snap_notes(deck_report["ground_snaps"])
+    warnings = []
+    if deck_report.get("loads"):
+        # WHERE each lumped load landed (wire, segment, feed or centre) and
+        # its impedance, beside the numbers it changed — the results pane
+        # shows meta["notes"]. A load is invisible in the plots themselves.
+        result.meta["loads"] = deck_report["loads"]
+        notes += writer.load_notes(deck_report["loads"], sweep)
+        # ...and what each load CARRIES: current, voltage, power, share of
+        # the delivered power, at every swept frequency (one note line; the
+        # rest in Results > Loads and loads.csv). After the placement notes,
+        # which it qualifies, and before the best-effort pattern pass.
+        notes += read_load_power(result, deck, outfile, deck_report["loads"],
+                                 engine, workdir, warnings)
+    if warnings:
+        # The dialog's amber channel (results_dialog._add_run_notes): what
+        # the run-time check refused is shown beside the plots, never left
+        # to a log.
+        result.meta["warnings"] = (list(result.meta.get("warnings") or [])
+                                   + warnings)
+        try:
+            import FreeCAD
+            for w in warnings:
+                FreeCAD.Console.PrintWarning("EMStudio: WARNING - " + w + "\n")
+        except Exception:                                    # noqa: BLE001
+            pass
+    if notes:
+        result.meta["notes"] = list(result.meta.get("notes") or []) + notes
+        # ...and in the Report view, as the openEMS notes are: the dialog's
+        # copy is gone once it closes, and a scripted run has no dialog.
+        try:
+            import FreeCAD
+            for n in notes:
+                FreeCAD.Console.PrintMessage("EMStudio: " + n + "\n")
+        except Exception:                                    # noqa: BLE001
+            pass
     result.save_csv(os.path.join(workdir, "port_1.csv"))
     result.write_touchstone(os.path.join(workdir, "port_1.s1p"))
 
@@ -113,14 +259,16 @@ def run(analysis, solver, workdir=None, line_callback=None):
         if multi:
             # ONE extra run gives a pattern at every step of the FR card.
             writer.write_nec_farfield(analysis, solver, ff_deck, f1,
-                                      npts=n_pat, f2_hz=f2)
+                                      npts=n_pat, f2_hz=f2, engine=engine)
         else:
-            writer.write_nec_farfield(analysis, solver, ff_deck, f_ff)
+            writer.write_nec_farfield(analysis, solver, ff_deck, f_ff,
+                                      engine=engine)
         SolverJob(
             nec2_argv(info.path, ff_deck, ff_out),
             cwd=workdir,
             line_callback=line_callback,
-        ).run_blocking(timeout=600)
+            report_file=ff_out,
+        ).run_blocking(timeout=NEC2_TIMEOUT_S)
         if multi:
             # parse_radiation_patterns() would pour every frequency into ONE
             # grid and silently return a pattern belonging to no frequency.
@@ -145,5 +293,22 @@ def run(analysis, solver, workdir=None, line_callback=None):
         result.currents_all = parser.parse_currents_all(ff_out) or [result.currents]
         progress.report(line_callback, 1.0, "Done")
     except Exception as exc:  # noqa: BLE001 — far field is best-effort extra
+        # ⚠ ...but a CANCEL is not a far-field failure. Until 2026-10-20 this
+        # filed the abort away as meta["farfield_error"] and returned the
+        # sweep as if the run had finished, so a caller that goes on to read
+        # the document did so after the user said stop: the Element
+        # Designer's Yagi verify (its LPDA branch has the same shape) went on
+        # to write its own pattern deck from a document Cancel had already
+        # closed (measured, 0.21.2: this pass's deck and then the
+        # designer's, both ReferenceError "deleted object"). Under a
+        # cancelled scope the run ends with the job's own "solver run
+        # aborted" — whatever this pass failed with, since a pass cut short
+        # by a Cancel can fail in more ways than the job's refusal, and a
+        # stop is told by that message everywhere else. With no scope, or
+        # one not cancelled, nothing changes: the sweep is still returned
+        # with the reason the pattern is missing.
+        scope = current_cancel_scope()
+        if scope is not None and scope.cancelled:
+            raise SolverError("solver run aborted") from exc
         result.meta["farfield_error"] = str(exc)
     return result

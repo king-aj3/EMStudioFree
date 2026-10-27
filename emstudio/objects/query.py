@@ -43,6 +43,34 @@ def get_transmission_lines(analysis):
     return get_members(analysis, "EMStudio::TransmissionLine")
 
 
+def get_loads(analysis):
+    """Lumped loads (NEC-2 ``LD`` 0/1/4), in the analysis' own order."""
+    return get_members(analysis, "EMStudio::LumpedLoad")
+
+
+def loads_refusal(analysis, backend, remedy=None):
+    """Why ``backend`` must refuse this analysis, or None if it holds no load.
+
+    The NEC-2 sweep / pattern decks (an LD card on a wire) and, since
+    v1.15.0, the openEMS deck (a lumped element across a gap) model lumped
+    loads. Every other path walks the analysis by type and would simply
+    never see one — so without this the answer comes back for the antenna
+    WITHOUT its choke or coil, and nothing on screen says so. A refusal is
+    the only honest outcome.
+    """
+    loads = get_loads(analysis)
+    if not loads:
+        return None
+    names = ", ".join("'{0}'".format(getattr(o, "Label", "?")) for o in loads)
+    if remedy is None:
+        remedy = ("Remove the load(s), or solve this analysis with NEC-2 (a "
+                  "load on a wire edge) or openEMS (a load across a gap).")
+    return ("this analysis holds lumped load(s) {0}, which only the NEC-2 "
+            "sweep and openEMS model. {1} would solve the structure WITHOUT "
+            "them and report it as though they were there.\n\n{2}".format(
+                names, backend, remedy))
+
+
 def get_solvers(analysis):
     return [m for m in get_members(analysis) if em_type(m).startswith("EMStudio::Solver")]
 

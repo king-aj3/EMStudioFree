@@ -273,22 +273,37 @@ def build_dialog(triangles, label, doc=None, parent=None):  # pragma: no cover
 
         def _show_field(self):
             # The same chain "Show Convection Field in 3-D View" uses — the
-            # field this dialog just solved, on the user's own document.
-            try:
-                import os
+            # field this dialog just solved, on the user's own document. The
+            # conversion runs off the GUI thread with a Cancel (see
+            # commands._ConvectionField); loading it stays here, in ``done``.
+            import os
 
-                from emstudio.post import vtk_out
-                from emstudio.solvers.openfoam import vtk_export
+            from emstudio.post import vtk_out
+            from emstudio.solvers.openfoam import vtk_export
+            from emstudio.ui import run_gui
 
-                vtu = vtk_export.convert(self.case_dir)
-                patches = vtk_export.boundary_vtps(self.case_dir)
-                vtk_out.show_foam_case(
-                    vtu, patches, doc,
-                    label_prefix="SolidConvection {0}".format(
-                        os.path.basename(self.case_dir.rstrip("\\/"))))
-            except Exception as exc:            # noqa: BLE001 — surfaced
+            case_dir = self.case_dir
+
+            def work(_analysis, _solver, log):
+                vtu = vtk_export.convert(case_dir, line_callback=log)
+                return vtu, vtk_export.boundary_vtps(case_dir)
+
+            def done(result):
+                vtu, patches = result
+                try:
+                    vtk_out.show_foam_case(
+                        vtu, patches, doc,
+                        label_prefix="SolidConvection {0}".format(
+                            os.path.basename(case_dir.rstrip("\\/"))))
+                except Exception as exc:        # noqa: BLE001 — surfaced
+                    failed(exc)
+
+            def failed(exc):
                 self.out.setText(self.out.text()
                                  + "<br><br>⚠ could not show the field: "
                                  + "%s" % exc)
+
+            run_gui.run_generic_gui("Converting the case to VTK", work, done,
+                                    parent=self, on_error=failed)
 
     return SolidConvectionDialog()

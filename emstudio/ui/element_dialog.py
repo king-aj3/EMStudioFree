@@ -124,6 +124,41 @@ def _make_folded_analysis(doc, f0_hz, length_m, wire_radius_mm):
     return ana
 
 
+def _doc_uid(doc):
+    """``doc.Uid``, or None for no document / one already closed (any
+    attribute of a closed document raises ReferenceError)."""
+    try:
+        return doc.Uid if doc is not None else None
+    except Exception:  # noqa: BLE001 — a closed document is "no document"
+        return None
+
+
+def _close_doc_named(name, uid=None):
+    """Close the document called ``name`` if it is still open AND, given
+    ``uid``, is still the same document (best effort: a cleanup must never
+    raise into the dialog that asked for it).
+
+    ⚠ The ``uid`` test is what makes a close by name safe. FreeCAD hands a
+    freed name straight to the next new document (measured, 0.21.2: close
+    "ElementVerify" and the next newDocument("ElementVerify") is called
+    "ElementVerify" again, with a new Uid). So if the user closes a verify
+    document themselves while its cancelled run winds down, and presses
+    Verify again, the new run's document carries the old one's name — and
+    the old run's end, closing by name alone, would close the NEW document
+    under the new run's worker.
+    """
+    if not name:
+        return
+    try:
+        import FreeCAD
+
+        if name in FreeCAD.listDocuments() and (
+                uid is None or FreeCAD.getDocument(name).Uid == uid):
+            FreeCAD.closeDocument(name)
+    except Exception:  # noqa: BLE001 — cleanup is best-effort
+        pass
+
+
 class ElementDesignerDialog(QtWidgets.QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -143,6 +178,15 @@ class ElementDesignerDialog(QtWidgets.QDialog):
         self._pifa_design = None
         self._rec = None
         self._verify_docname = None
+        #: The current verify document's Uid, beside its name: a name alone
+        #: can belong to a later document (see _close_doc_named).
+        self._verify_docuid = None
+        #: Uids of verify documents a verify WORKER may still read. Such a
+        #: document is closed by that run's end (_verify_ended), never by
+        #: _close_verify_doc: after a Cancel the designer is usable again
+        #: while the cancelled worker winds down, and closing it, or pressing
+        #: Verify again, must not pull the document out from under it.
+        self._verify_live = set()
 
         root = QtWidgets.QHBoxLayout(self)
 
@@ -1937,16 +1981,39 @@ class ElementDesignerDialog(QtWidgets.QDialog):
 
     # ================= verify (production NEC2 writer, off-thread) ========
     def _close_verify_doc(self):
-        if not self._verify_docname:
+        """Let go of the current verify document: closed now, unless a verify
+        worker may still read it — then that run's end closes it."""
+        name, uid = self._verify_docname, self._verify_docuid
+        self._verify_docname = self._verify_docuid = None
+        if not name or uid in self._verify_live:
+            # ⚠ Not closed HERE (dialog closed, Verify pressed again):
+            # _verify_ended does it once the worker has returned.
             return
-        try:
-            import FreeCAD
+        _close_doc_named(name, uid)
 
-            if self._verify_docname in FreeCAD.listDocuments():
-                FreeCAD.closeDocument(self._verify_docname)
-        except Exception:  # noqa: BLE001 — cleanup is best-effort
-            pass
-        self._verify_docname = None
+    def _verify_ended(self, name, uid):
+        """A verify run is over — its worker has RETURNED (success, error or
+        a Cancel it has finished honouring) — so its document can close.
+
+        The one place a verify document closes once its worker has started.
+        Only Python attributes and FreeCAD are touched, never a Qt method:
+        after a Cancel this can run when the dialog itself is already
+        closed, or destroyed (measured, 0.21.2: a destroyed dialog's Python
+        attributes still answer; only its Qt methods raise).
+        """
+        self._verify_live.discard(uid)
+        if self._verify_docuid == uid:
+            self._verify_docname = self._verify_docuid = None
+        _close_doc_named(name, uid)
+
+    def _is_verify_doc(self, doc):
+        """True for a verify document this dialog still holds: the current
+        one, or one a cancelled run may still read. Such a document is
+        CLOSED later with everything in it, so nothing the user keeps may be
+        put there (Accept & Generate, Show in 3-D)."""
+        uid = _doc_uid(doc)
+        return uid is not None and (uid == self._verify_docuid
+                                    or uid in self._verify_live)
 
     def _build_verify_analysis(self, doc):
         """Build the current design in ``doc`` (called on the GUI thread)."""
@@ -2054,7 +2121,11 @@ class ElementDesignerDialog(QtWidgets.QDialog):
         prev_active = FreeCAD.ActiveDocument
         self._close_verify_doc()
         doc = FreeCAD.newDocument("ElementVerify")
-        self._verify_docname = doc.Name
+        self._verify_docname, self._verify_docuid = doc.Name, doc.Uid
+        # THIS run's document, by name AND Uid: the closures below close this
+        # one and no other, even after a later Verify has made another
+        # current, or a later document has been given its freed name.
+        docname, docuid = doc.Name, doc.Uid
         try:
             ana, solver = self._build_verify_analysis(doc)
         except Exception as exc:  # noqa: BLE001 — geometry build must not crash
@@ -2112,8 +2183,9 @@ class ElementDesignerDialog(QtWidgets.QDialog):
                 import os
 
                 from emstudio.setup import solvers as solver_setup
-                from emstudio.solvers.base import (SolverJob, make_workdir,
-                                                   nec2_argv)
+                from emstudio.solvers.base import (NEC2_TIMEOUT_S,
+                                                   SolverJob, make_workdir,
+                                                   nec2_argv, nec2_engine)
                 from emstudio.solvers.nec2 import parser as nec_parser
                 from emstudio.solvers.nec2 import writer as nec_writer
 
@@ -2122,9 +2194,15 @@ class ElementDesignerDialog(QtWidgets.QDialog):
                 wd = make_workdir("emstudio_lpda_ff_")
                 ffd = os.path.join(wd, "ff.nec")
                 ffo = os.path.join(wd, "ff.out")
-                nec_writer.write_nec_farfield(ana, solver, ffd, f_mid)
-                SolverJob(nec2_argv(info.path, ffd, ffo),
-                          cwd=wd, line_callback=cb).run_blocking(timeout=300)
+                # The same model nec2.run just solved, so the same refusal
+                # (an end on another wire's interior, for nec2++) — engine
+                # named from the binary this run starts.
+                nec_writer.write_nec_farfield(
+                    ana, solver, ffd, f_mid,
+                    engine=nec2_engine(info.path, info.version))
+                SolverJob(nec2_argv(info.path, ffd, ffo), cwd=wd,
+                          line_callback=cb, report_file=ffo).run_blocking(
+                              timeout=NEC2_TIMEOUT_S)
                 result.farfield = nec_parser.parse_radiation_patterns(
                     ffo, f_mid)
                 return result
@@ -2135,8 +2213,9 @@ class ElementDesignerDialog(QtWidgets.QDialog):
                 import os
 
                 from emstudio.setup import solvers as solver_setup
-                from emstudio.solvers.base import (SolverJob, make_workdir,
-                                                   nec2_argv)
+                from emstudio.solvers.base import (NEC2_TIMEOUT_S,
+                                                   SolverJob, make_workdir,
+                                                   nec2_argv, nec2_engine)
                 from emstudio.solvers.nec2 import parser as nec_parser
                 from emstudio.solvers.nec2 import writer as nec_writer
 
@@ -2144,14 +2223,20 @@ class ElementDesignerDialog(QtWidgets.QDialog):
                 wd = make_workdir("emstudio_yagi_ff_")
                 ffd = os.path.join(wd, "ff.nec")
                 ffo = os.path.join(wd, "ff.out")
-                nec_writer.write_nec_farfield(ana, solver, ffd, f0)
-                SolverJob(nec2_argv(info.path, ffd, ffo),
-                          cwd=wd, line_callback=cb).run_blocking(timeout=300)
+                # The same model nec2.run just solved, so the same refusal
+                # (an end on another wire's interior, for nec2++) — engine
+                # named from the binary this run starts.
+                nec_writer.write_nec_farfield(
+                    ana, solver, ffd, f0,
+                    engine=nec2_engine(info.path, info.version))
+                SolverJob(nec2_argv(info.path, ffd, ffo), cwd=wd,
+                          line_callback=cb, report_file=ffo).run_blocking(
+                              timeout=NEC2_TIMEOUT_S)
                 result.farfield = nec_parser.parse_radiation_patterns(ffo, f0)
             return result
 
         def on_success(result):
-            self._close_verify_doc()
+            self._verify_ended(docname, docuid)
             # Retained so the pattern can be shown in the 3-D view; the message
             # below is a read-out, not the only thing the run is good for.
             self._verify_result = result
@@ -2169,20 +2254,30 @@ class ElementDesignerDialog(QtWidgets.QDialog):
 
         from emstudio.ui import run_gui
 
-        # cleanup on EVERY exit path: success closes the doc above; error/cancel
-        # close it here (run_generic_gui otherwise only shows a message box, and
-        # a canceled daemon worker would otherwise strand the doc).
+        # cleanup on EVERY exit path, and only once the worker has RETURNED:
+        # success closes the doc above, error and cancel close it here
+        # (run_generic_gui otherwise only shows a message box, and a
+        # cancelled daemon worker would otherwise strand the doc).
+        # ⚠ A Cancel closes it from on_cancel_done, NOT on_cancel. Until
+        # 2026-10-20 it was on_cancel, which runs at once while the worker is
+        # still running: a Yagi verify cancelled in its pattern pass then read
+        # the closed document twice (nec2.run's pattern deck, then this
+        # dialog's own), each a ReferenceError "deleted object" (measured,
+        # 0.21.2). on_cancel_done waits for the worker to end.
         # A live full-wave verify — openEMS on a patch is minutes, not seconds.
         if not run_gui.confirm_solve_work(
                 self, "element_verify", 1000.0,
                 label="Element verify ({0})".format(label)):
             self._close_verify_doc()
             return
+        # From here a worker may read the document: only _verify_ended closes
+        # it (closing the dialog or pressing Verify again only lets go of it).
+        self._verify_live.add(docuid)
         run_gui.run_generic_gui(
             "Element verify ({0})".format(label),
             run_fn, on_success, parent=self,
-            on_error=lambda _exc: self._close_verify_doc(),
-            on_cancel=self._close_verify_doc)
+            on_error=lambda _exc: self._verify_ended(docname, docuid),
+            on_cancel_done=lambda: self._verify_ended(docname, docuid))
 
     def _show_in_3d(self):
         """Load the verified element pattern into FreeCAD's 3-D view."""
@@ -2194,7 +2289,15 @@ class ElementDesignerDialog(QtWidgets.QDialog):
 
         from emstudio.post import vtk_out
 
-        doc = FreeCAD.ActiveDocument or FreeCAD.newDocument("EMStudio")
+        doc = FreeCAD.ActiveDocument
+        if doc is None or self._is_verify_doc(doc):
+            # ⚠ Never into a verify document: it is closed when its run ends,
+            # and the balloon with it. After a Cancel the run winds down with
+            # this dialog usable again, and with no other document open the
+            # verify document is the ACTIVE one (measured, 0.21.2, review
+            # 2026-10-20: Show in 3-D then said "Added ... to ElementVerify",
+            # and a moment later that document and the balloon were gone).
+            doc = FreeCAD.newDocument("EMStudio")
         # Sit the balloon ON the antenna. The far field is referenced to the
         # SOLVER's origin, and a template built from x=0 puts that origin at one
         # END of the structure -- a Yagi's pattern then hangs off the reflector
@@ -2571,8 +2674,10 @@ class ElementDesignerDialog(QtWidgets.QDialog):
 
         doc = FreeCAD.ActiveDocument
         # never target the transient verify document (it gets closed on the next
-        # verify / dialog close, which would destroy the accepted analysis)
-        fresh = doc is None or doc.Name == self._verify_docname
+        # verify / dialog close, which would destroy the accepted analysis) —
+        # nor one a cancelled run still holds (closed when that run ends; it
+        # can still be the active document after Verify was pressed again)
+        fresh = doc is None or self._is_verify_doc(doc)
         if fresh:
             doc = FreeCAD.newDocument()
         try:

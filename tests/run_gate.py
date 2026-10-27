@@ -3,6 +3,7 @@
 """Run a validation gate under freecadcmd and actually SEE its output.
 
     freecadcmd tests/run_gate.py tests/validation/antenna_from_selection.py
+    tests/run_pro_freecad.sh tests/run_gate.py tests/validation/antenna_from_selection.py   # 1.1.x
 
 WHY THIS EXISTS
 ---------------
@@ -60,12 +61,33 @@ stdout, so there the original stream is used. If ``Console.PrintMessage``
 ever raises, that line goes to the stream instead — once, in order.
 
 The gate's exit code is preserved exactly, so this drops into a gate chain.
+
+ITS OWN ARGUMENTS, AND ITS OWN REFUSALS (2026-10-18)
+----------------------------------------------------
+``sys.argv`` is FreeCAD's whole command line, and its shape differs by build
+(measured 2026-10-18): freecadcmd gives ``[freecadcmd, run_gate.py, gate…]``
+(0.21.2 Linux and macOS, 1.1.4 macOS, 1.1.3 Windows), the Linux 1.1.4
+AppImage gives ``[freecad, '--console', run_gate.py, gate…]``. Until then this
+shim kept every element except itself, so under the AppImage ``--console``
+became the gate's name. Now only what comes AFTER this file is ours
+(``_gate_argv``). ``tests/run_pro_freecad.{sh,py}`` pass the gate in
+``EMSTUDIO_GATE_ARGS`` instead (one per line), because FreeCAD runs every
+argument after a script as a file of its own; the variable is read only when
+the command line names no gate, and removed either way so a FreeCAD the gate
+starts cannot inherit it. And FreeCAD prints NO ``SystemExit`` message (exit
+1, nothing on either stream — 0.21.2 and 1.1.4), so the shim's own refusals
+(``_refuse``) write themselves to stderr and exit 2: "no such gate" had been
+silent under FreeCAD all along.
 """
 from __future__ import annotations
 
 import os
 import runpy
 import sys
+
+#: How tests/run_pro_freecad.{sh,py} hand this shim its gate and the gate's
+#: own arguments: one per line. See ITS OWN ARGUMENTS above.
+GATE_ARGS_ENV = "EMSTUDIO_GATE_ARGS"
 
 
 def _c_fflush():
@@ -188,15 +210,51 @@ def _own_tree_first(root):
     sys.path.insert(0, root)
 
 
+def _refuse(msg):
+    """Say why, then exit 2. Not ``raise SystemExit(msg)``: FreeCAD prints no
+    SystemExit message (measured 2026-10-18, 0.21.2 and 1.1.4), so a refusal
+    raised that way reached nobody — exit 1 and empty streams, exactly what a
+    gate that ran and failed without a word looks like."""
+    try:
+        sys.stderr.write(msg + "\n")
+        sys.stderr.flush()
+    except Exception:                                           # noqa: BLE001
+        pass
+    return 2
+
+
+def _gate_argv(argv, environ):
+    """This shim's own arguments — the gate, then the gate's — from FreeCAD's
+    command line ``argv`` (everything AFTER this file; never FreeCAD's own
+    ``--console``), or from a runner's ``EMSTUDIO_GATE_ARGS`` when the command
+    line names no gate. The variable is removed from ``environ`` either way.
+    Returns a list, or a str: the reason to refuse."""
+    rest = None
+    for i, a in enumerate(argv):
+        if os.path.basename(a) == "run_gate.py":
+            rest = list(argv[i + 1:])
+            break
+    if rest is None:                    # not on the line at all: no options to skip
+        rest = list(argv[1:])
+    carried = environ.pop(GATE_ARGS_ENV, None)
+    if carried is None:
+        return rest
+    if rest:
+        return ("run_gate: a gate on the command line (%s) AND in %s (%s) — "
+                "give it once" % (rest[0], GATE_ARGS_ENV,
+                                  carried.split("\n")[0]))
+    return carried.split("\n") if carried else []
+
+
 def main(argv):
     if not argv:
-        raise SystemExit("usage: run_gate.py <gate.py> [args…]")
+        return _refuse("usage: run_gate.py <gate.py> [args…]")
     target = argv[0]
     if not os.path.isabs(target):
         target = os.path.join(os.path.dirname(os.path.dirname(
             os.path.abspath(__file__))), target)
     if not os.path.isfile(target):
-        raise SystemExit("run_gate: no such gate: " + target)
+        return _refuse("run_gate: no such gate: " + target)
 
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     _own_tree_first(root)
@@ -239,5 +297,5 @@ def main(argv):
 
 
 if __name__ == "__main__" or "FreeCAD" in sys.modules:
-    _args = [a for a in sys.argv[1:] if not a.endswith("run_gate.py")]
-    raise SystemExit(main(_args))
+    _args = _gate_argv(sys.argv, os.environ)
+    raise SystemExit(_refuse(_args) if isinstance(_args, str) else main(_args))

@@ -165,6 +165,19 @@ def main():
           abs(info["section_area_mm2"]
               - info["section_area_from_volume_mm2"])
           / info["section_area_mm2"] < 0.02)
+    # WHERE the centre line ends is a fact Run Solver's repair builds on:
+    # over a ground plane, a wire model with one end standing on the ground
+    # is fed on that end link, at its foot (AJ's ruling of 2026-10-26, "Feed
+    # it at its foot" — antenna.from_selection._default_feed). A solid drawn
+    # standing on z = 0 stands there only if its centre line ENDS on the
+    # plane, at its end cap's centre; one that started half a march step in
+    # would float the foot by millimetres and the whip would be fed in
+    # mid-air again.
+    ends_z = sorted((abs(info["points"][0].z), abs(info["points"][-1].z)))
+    check("straight rod on z = 0: one end of its centre line is ON the "
+          "plane (the end cap's centre), the other at its top",
+          ends_z[0] < 1e-9 and abs(ends_z[1] - L) < 1e-6,
+          "end heights {0}".format(ends_z))
 
     # ---- 2. swept helix: analytic arc length ----------------------------
     r_coil, pitch, turns, r_wire = 40.0, 12.0, 3.0, 2.0
@@ -190,6 +203,14 @@ def main():
           "multiple off)",
           0.9 < info2["length_mm"] / analytic < 1.1,
           "ratio {0:.3f}".format(info2["length_mm"] / analytic))
+    # The helix starts at (r_coil, 0, 0): its centre line must END exactly
+    # there — the foot the repair feeds a whip at (see the rod above).
+    feet = [q for q in (info2["points"][0], info2["points"][-1])
+            if abs(q.z) < 1e-9]
+    check("swept helix from z = 0: one end of its centre line is ON the "
+          "plane, at the helix's own start point",
+          len(feet) == 1 and (feet[0] - start).Length < 1e-6,
+          "ends {0} / {1}".format(info2["points"][0], info2["points"][-1]))
 
     # ---- 3. a CLOSED loop must be refused, not guessed ------------------
     try:

@@ -1,0 +1,8 @@
+CM sweep starting at 0 MHz: NaN at 0 Hz only, finite above
+CE
+GW 1,21,0,0,-0.5,0,0,0.5,0.001
+GE 0
+EX 0,1,11,0,1.,0.
+FR 0,3,0,0,0.,70.
+XQ
+EN

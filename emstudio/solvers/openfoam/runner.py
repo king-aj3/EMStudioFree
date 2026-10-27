@@ -26,6 +26,7 @@ import os
 import shlex
 import signal
 import subprocess
+import sys
 import time
 
 from emstudio import procutil
@@ -100,20 +101,322 @@ def _command(info, script, case_dir):
     return ["bash", "-lc", full]
 
 
+#: The step's parent-death watchdog (POSIX), started first in the step's
+#: bash. ⚠ WHY: each step runs in a SESSION of its own (the MPI-rank stop
+#: needs that handle — see ``_stop_session``), so nothing that ends FreeCAD
+#: reaches it. Measured 2026-10-19 (build-logs/openfoam-step-outlives-
+#: freecad-2026-10-19/): Ctrl-C, `timeout`'s SIGTERM and a closed terminal
+#: sent to FreeCAD's group, a SIGKILL and a segfault of FreeCAD — the step
+#: ran on in 40 of 40 cases (0.21.2 and 1.1.4, Linux and macOS, serial and
+#: MPI); a CFD solve would have run for hours to an end nobody reads.
+#:
+#: How: run_chain keeps the WRITE end of a pipe and hands the step only the
+#: read end (``pass_fds``; os.pipe() fds are not inherited by anything
+#: else, and ``_watch_pipe`` keeps both ends off fds 0-2). ``cat`` blocks
+#: on it, costing nothing, and ends — exit 0 — the instant the last write
+#: end closes, which the kernel does however this process dies, crash and
+#: SIGKILL included. No polling, so no pid that could be recycled is ever
+#: trusted. Then: SIGTERM the step's process group (bash, mpirun, a serial
+#: solver; mpirun stops its ranks itself, 1-2.2 s, measured), and SIGKILL
+#: the group ``_WATCHDOG_KILL_S`` later for anything that ignored it.
+#: ⚠ Ranks lead groups of their own, so that SIGKILL cannot reach them:
+#: they rest on mpirun's own SIGTERM handling.
+#:
+#: ⚠ ``cat``, NOT bash's ``read``: bash applies ``TMOUT`` to every ``read``,
+#: and hardened machines set ``readonly TMOUT=900`` in /etc/profile.d, which
+#: ``bash -l`` sources for every step — the watchdog then took a timeout for
+#: FreeCAD's death and killed a healthy step at 15 minutes (review,
+#: 2026-10-19: reproduced with TMOUT=2, step failed at 2.02 s; on bash 3.2 a
+#: timed-out ``read`` returns the same status as end-of-file, and
+#: ``readonly`` blocks unsetting it). ``&&``: only a CLEAN end-of-file
+#: counts — a ``cat`` killed by an ordinary Cancel's SIGTERM exits 143 and
+#: the watchdog does nothing. ``trap "" TERM`` comes only after that, so
+#: while it waits the watchdog dies with the session on a Cancel — one that
+#: ignored SIGTERM throughout would hold every stop to the full grace.
+#: On normal completion the step's bash SIGKILLs the watchdog shell before
+#: exiting (its ``cat`` then ends harmlessly when run_chain closes the write
+#: end, with no shell left to act). Output goes to /dev/null so it never
+#: holds the pipes communicate() reads. ``$$`` in a ( ) subshell is the
+#: step's bash — the session and group leader.
+_WATCHDOG = ('( cat <&%(fd)d >/dev/null && { trap "" TERM; kill -TERM -- -$$; '
+             'sleep %(kill_s)d; kill -KILL -- -$$; } ) </dev/null >/dev/null 2>&1 &\n'
+             'emst_watchdog=$!\n')
+
+#: Seconds between the watchdog's SIGTERM and its SIGKILL. Longer than
+#: anything mpirun needs to stop its ranks (2.2 s at most, measured) — a
+#: SIGKILL inside that would orphan them, the very race ``_stop_session``
+#: exists to avoid — and nobody is waiting: FreeCAD is already gone.
+_WATCHDOG_KILL_S = 10
+
+
+def _watch_pipe():
+    """The watchdog's pipe, ``(read_end, write_end)``, both at fd 3 or above.
+
+    ⚠ os.pipe() takes the LOWEST free fds. In a process started with stdin,
+    stdout or stderr closed, an end lands on 0, 1 or 2 — and the step's own
+    redirections (Popen's dup2 of stdout/stderr, the watchdog's ``</dev/null
+    >/dev/null``) replace exactly those before the watchdog reads, so it saw
+    end-of-file at once and stopped EVERY step at once (review, 2026-10-19,
+    reproduced for each of the three). Both ends stay non-inheritable.
+    """
+    import fcntl                        # POSIX only, like this function
+    fds = list(os.pipe())
+    try:
+        for i, fd in enumerate(fds):
+            if fd <= 2:
+                fds[i] = fcntl.fcntl(fd, fcntl.F_DUPFD, 3)
+                os.close(fd)
+                os.set_inheritable(fds[i], False)
+    except OSError:
+        for fd in fds:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        raise
+    return fds[0], fds[1]
+
+
+def _step_script(step, watch_fd=None):
+    """The shell text that runs ``step``: its log, its exit code, and — when
+    ``watch_fd`` (the read end of the parent-death pipe) is given — the
+    watchdog around it. The step itself gets that fd closed (``N<&-``)."""
+    log = "log.%s" % step.split()[0]
+    if watch_fd is None:
+        return "%s > %s 2>&1; echo rc=$?" % (step, log)
+    return ((_WATCHDOG % {"fd": watch_fd, "kill_s": _WATCHDOG_KILL_S})
+            + "%s %d<&- > %s 2>&1; echo rc=$?\n" % (step, watch_fd, log)
+            + "kill -KILL $emst_watchdog 2>/dev/null\n")
+
+
+#: Seconds a stopped step — every process in its session — gets to exit
+#: after SIGTERM before the survivors are SIGKILLed (Linux and macOS).
+#: Open MPI needs about one of them: on SIGTERM mpirun stops its ranks itself
+#: and clears its session directory and shared-memory files, and it takes
+#: ~2.1 s over ranks that ignore SIGTERM (it stops those itself; measured,
+#: Open MPI 4.1.6, 2026-10-19). The review's 52 cancels of real mpirun steps
+#: took 0.17-0.32, 1.13-1.28 or 2.10-2.22 s — about 0.8 s of margin. Past
+#: the grace the ranks are still stopped (SIGKILL); only mpirun's tidy-up of
+#: its /tmp and /dev/shm files would be cut short.
+_KILL_GRACE_S = 3.0
+
+#: How often a stop re-reads the process table while it waits out the
+#: grace. One read cost 36 ms for 1,694 processes from Linux's /proc and
+#: 12.5 ms for 716 from macOS's ``ps`` (2026-10-19), paid only while a
+#: stopped step winds down: the ranks are gone by the first re-read, and
+#: mpirun's own clean-up takes ~1 s (about 8 reads) when it lingers.
+_STOP_POLL_S = 0.1
+
+
+def _session_pids_proc(sid):
+    """Live pids in session ``sid``, read from Linux's /proc; None if /proc
+    cannot be listed.
+
+    Field 2 of ``/proc/<pid>/stat`` is the command name in parentheses, and
+    the name may hold spaces and ")" itself: split after the LAST ")". What
+    follows is field 3 (state) onwards, so field N is index N - 3 — state at
+    0, session at 3. A zombie ("Z") or dead ("X") task has already exited;
+    it is skipped, never waited for.
+    """
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return None
+    out = []
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open("/proc/" + name + "/stat", "rb") as fh:
+                fields = fh.read().rsplit(b")", 1)[-1].split()
+        except OSError:
+            continue                        # it exited while we looked
+        try:
+            if int(fields[3]) == sid and fields[0] not in (b"Z", b"X"):
+                out.append(int(name))
+        except (IndexError, ValueError):
+            continue
+    return out
+
+
+def _session_pids_ps(sid):
+    """Live pids in session ``sid``, from ``ps`` and ``os.getsid``; None if
+    the process table cannot be read.
+
+    ⚠ macOS has no /proc, and ``pgrep -s <sid>`` returned NOTHING there for
+    a session that held four processes (Open MPI 5.0.9, 2026-10-19), and its
+    ``ps`` "sess" column is a kernel address, not a session id. So ``ps``
+    lists every pid with its state and ``os.getsid`` asks each one — that
+    returned the right session for every rank on both OSes. An empty ``ps``
+    (no rows at all — it always lists itself) is a table we cannot see,
+    reported as None, never as "the session is empty". A zombie is skipped
+    by its STAT; on macOS ``getsid`` refuses one anyway (ESRCH), but on
+    Linux it answers with the dead process's session (measured 2026-10-19),
+    so the STAT test is what keeps this route right there.
+    """
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=,stat="],
+                             capture_output=True, text=True, timeout=10,
+                             creationflags=procutil.CREATE_NO_WINDOW).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    pids, rows = [], 0
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) < 2 or not parts[0].isdigit():
+            continue
+        rows += 1
+        if parts[1].startswith("Z"):
+            continue
+        try:
+            if os.getsid(int(parts[0])) == sid:
+                pids.append(int(parts[0]))
+        except OSError:
+            continue                        # exited since ps listed it
+    return pids if rows else None
+
+
+def _session_pids(sid):
+    """Every live process in session ``sid``; None if the table is unreadable.
+
+    Linux reads /proc (falling back to ``ps`` if it cannot); macOS — whose
+    ``os.name`` is "posix" too — has no /proc and asks ``ps``. Windows never
+    gets here: ``taskkill /T`` walks its tree (see ``_kill_job``).
+    """
+    if sys.platform.startswith("linux"):
+        pids = _session_pids_proc(sid)
+        if pids is not None:
+            return pids
+    return _session_pids_ps(sid)
+
+
+def _trusted_scan(job, sid):
+    """``_session_pids(sid)``, or None when the answer cannot be believed.
+
+    ⚠ The step's bash leads the session, so while it RUNS it must be in the
+    list. When it is missing, the table read is not the one the step lives
+    in — a /proc mounted from another pid namespace, or reads refused — and
+    "empty" would mean "signal nothing". Review, 2026-10-19: under
+    ``unshare -Urpf`` (no ``--mount-proc``) the scan returned [] and the stop
+    returned in 0.04 s with the step still running. None sends the caller to
+    the group kill instead. Read before ``poll()``: a bash alive at the poll
+    was alive at the read, so it cannot have been missed for having exited.
+    """
+    pids = _session_pids(sid)
+    if pids is not None and sid not in pids and job.poll() is None:
+        return None
+    return pids
+
+
+def _signal_pids(pids, sig):
+    for pid in pids:
+        try:
+            os.kill(pid, sig)
+        except OSError:
+            pass                            # exited since the table was read
+
+
+def _stop_session(job, grace=_KILL_GRACE_S):
+    """SIGTERM every process in the step's session, wait up to ``grace`` for
+    the session to empty, SIGKILL whatever is left. POSIX only.
+
+    ⚠ WHY the SESSION and not the process group (measured 2026-10-19,
+    build-logs/openfoam-rank-kill-2026-10-19/): Open MPI puts EVERY RANK IN
+    ITS OWN PROCESS GROUP (4.1.6 on Linux, 5.0.9 on macOS), so a group kill
+    reaches the step's bash and mpirun and not one rank. The ranks keep the
+    step's session, though — ``start_new_session`` made the bash its leader,
+    and a session id survives re-parenting, which a parent-pid walk does
+    not. Until 2026-10-19 this was "SIGTERM the group, wait for the LEADER,
+    SIGKILL the group": bash dies at once, so the SIGKILL hit mpirun ~0 s
+    in, inside the ~1 s it spends stopping its ranks. Silent stand-in ranks
+    then ran on, 3/3 on Linux (build-logs/solver-tree-kill-2026-10-19/
+    foam_killjob.py, reproduced in this record). Real OpenFOAM ranks died
+    anyway, but only by accident — rank 0 of SIGPIPE on its next print into
+    the dead mpirun's pipe, rank 1 when Open MPI noticed mpirun had gone
+    (exit 195, ~1.1 s) — and every cancel on Linux left an Open MPI session
+    directory in /tmp and two shared-memory files in /dev/shm behind.
+    Signalling the whole session stops the ranks by the first re-read
+    (~0.17 s); the stop then waits for mpirun's own clean-up (0.17 s, or
+    ~1.1 s when it lingers), and on Linux nothing is left behind (macOS's
+    leftovers were never measured either way).
+
+    The step's own children cannot escape this short of calling setsid()
+    themselves. If the process table cannot be read (or cannot be trusted —
+    see ``_trusted_scan``), the old group kill is the best left: it still
+    stops the bash and a serial solver, but NOT an MPI step's ranks.
+    """
+    sid = job.pid           # start_new_session: the step's bash leads it
+    pids = _trusted_scan(job, sid)
+    if pids is None:
+        try:
+            os.killpg(job.pid, signal.SIGTERM)
+            try:
+                job.wait(timeout=grace)
+            except subprocess.TimeoutExpired:
+                pass
+            os.killpg(job.pid, signal.SIGKILL)
+        except (OSError, subprocess.SubprocessError):
+            pass                # the group died between the check and the kill
+        return
+    _signal_pids(pids, signal.SIGTERM)
+    signalled = set(pids)
+    deadline = time.monotonic() + grace
+    while pids:
+        # Reap the leader as soon as it dies. A zombie is skipped by the
+        # scan anyway; this just frees it now rather than at _reap.
+        job.poll()
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(_STOP_POLL_S)
+        seen = _trusted_scan(job, sid)
+        if seen is None:
+            break               # cannot see any more: SIGKILL the last list
+        pids = seen
+        # A process FORKED after the first SIGTERM (bash running its next
+        # command) is not in the first list, so it gets its own. ⚠ ONE
+        # SIGTERM each, never a repeat. Open MPI 4.1.6's mpirun, given ONE,
+        # stopped ranks that ignore SIGTERM itself (2.16 s); given a second
+        # or third it quit within 0.4-0.6 s and LEFT THEM RUNNING, printing
+        # nothing (measured 2026-10-19, mpirun_terms.py in the record).
+        fresh = [pid for pid in pids if pid not in signalled]
+        _signal_pids(fresh, signal.SIGTERM)
+        signalled.update(fresh)
+    if pids:
+        _signal_pids(pids, signal.SIGKILL)
+        # ⚠ And the step's process group in ONE call: a step still forking
+        # at the deadline has children born after the last read of the
+        # table, which no per-pid kill can name. Review, 2026-10-19: a bash
+        # that ignored SIGTERM and forked in a loop left 6-7 children
+        # running, 5/5, with the per-pid kill alone; 0/5 with this added.
+        # Only when something was left: an empty session's group id is
+        # free, and is not ours to signal.
+        try:
+            os.killpg(sid, signal.SIGKILL)
+        except OSError:
+            pass                # the group had emptied already
+
+
 def _kill_job(job, info=None, step=""):
-    """Terminate a chain step AND its children.
+    """Terminate a chain step AND every process it started.
 
     ⚠ The step is a sourcing bash whose CHILD is the actual solver, so
     killing ``job.pid`` alone orphans the very process the user is trying to
-    stop — it keeps solving with its parent gone. POSIX: the step is started
-    as its own process group (``start_new_session``) and the whole group gets
-    the signal. Windows native/MSYS: ``taskkill /T`` walks the tree.
+    stop — it keeps solving with its parent gone. A parallel step goes one
+    level further: bash → mpirun → one rank per core, each rank in a process
+    group of its own. POSIX: the step is started as its own session
+    (``start_new_session``) and everything in that session is stopped —
+    see ``_stop_session``. Windows native/MSYS: ``taskkill /T`` walks the
+    tree.
 
     ⚠ The WSL route is the exception ``taskkill`` cannot cover: the solver is
     a Linux process inside the distro's VM, invisible to the Windows process
     tree — killing the ``wsl.exe`` relay orphans it and it keeps burning CPU
     in Vmmem. So on that route the step binary is ALSO pkilled by name
-    inside the distro, best-effort.
+    inside the distro, best-effort. For a parallel step that name is
+    ``mpirun`` — and ``pkill -f`` matches whole command lines, so it also
+    reaches the step's own bash (whose script names mpirun) and anything
+    else in the distro that mentions it. It sends SIGTERM only, so mpirun's
+    own clean-up should stop its ranks — not measured on WSL (2026-10-19).
     """
     try:
         if os.name == "nt":
@@ -130,27 +433,18 @@ def _kill_job(job, info=None, step=""):
                 except (OSError, subprocess.SubprocessError):
                     pass        # the relay is gone; nothing more to reach
         else:
-            os.killpg(job.pid, signal.SIGTERM)
-            try:
-                job.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                pass
-            # ⚠ The LEADER's death is not the GROUP's: a child that shrugged
-            # off SIGTERM still holds the pgid (a pgid is not recycled while
-            # any member lives), so this KILL always lands on stragglers —
-            # and raises ESRCH into the except below when nobody is left.
-            os.killpg(job.pid, signal.SIGKILL)
+            _stop_session(job)
     except (OSError, subprocess.SubprocessError):
-        pass                    # the group died between the check and the kill
+        pass                    # the step died between the check and the kill
 
 
 def _reap(job):
     """Collect a killed step WITHOUT blocking on its pipes.
 
     ⚠ A bare ``communicate()`` here waits for EOF on stdout/stderr, and a
-    grandchild that escaped the process group (or survived a partial kill)
+    grandchild that escaped the session (or survived a partial kill)
     holds those pipes open — turning "cancel" into a silent wait for the very
-    solve the user stopped. Bounded waits, then give up: the group has been
+    solve the user stopped. Bounded waits, then give up: the session has been
     signalled, and a stray fd is the lesser evil than a frozen cancel.
     """
     try:
@@ -266,7 +560,8 @@ def run_chain(case_dir, info=None, steps=CAVITY_STEPS, timeout=3600,
     is reported rather than thrown.
 
     ``cancel`` is anything with ``is_set()`` (a ``threading.Event``). When it
-    fires mid-step the step's whole process group is killed and the report
+    fires mid-step every process the step started is stopped (on Linux and
+    macOS MPI ranks included — see ``_stop_session``) and the report
     comes back ``ok=False`` with ``cancelled=True`` — distinguishable from a
     failed solve, because "the user stopped it" and "it broke" call for
     different messages.
@@ -293,44 +588,85 @@ def run_chain(case_dir, info=None, steps=CAVITY_STEPS, timeout=3600,
             report.update(ok=False, failed_at=step, cancelled=True,
                           error="cancelled by user")
             return report
-        argv = _command(info, "%s > log.%s 2>&1; echo rc=$?"
-                        % (step, step.split()[0]), case_dir)
-        # ⚠ Popen, not subprocess.run: a blocking run() gives the caller no
-        # moment in which a cancel could ever be honoured — which is exactly
-        # how the convection dialog shipped a Cancel button that could not
-        # work. `start_new_session` makes the step its own process group so
-        # `_kill_job` can take down the solver child, not just the bash
-        # (False on Windows — the default — where `taskkill /T` covers it).
+        # POSIX: the step also watches this process (see _WATCHDOG). Its
+        # read end goes to the step alone; the write end stays HERE.
+        # ⚠ Everything from the pipe's creation on sits inside the try: an
+        # exception anywhere after it — a Ctrl-C inside Popen itself, a step
+        # _command cannot build — must still close both ends, and closing
+        # the write end is what stops a step that had already started
+        # (review, 2026-10-19: a KeyboardInterrupt raised inside Popen left
+        # the step running and both fds open).
+        watch = os.name != "nt"
+        watch_r = watch_w = job = None
         try:
-            job = subprocess.Popen(argv, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE,
-                                   start_new_session=(os.name != "nt"),
-                                   creationflags=procutil.CREATE_NO_WINDOW)
-        except (OSError, subprocess.SubprocessError) as exc:
-            report.update(ok=False, failed_at=step, error=str(exc))
-            return report
-        deadline = time.monotonic() + timeout
-        while True:
             try:
-                out_b, _err = job.communicate(timeout=0.5)
-                break
-            except subprocess.TimeoutExpired:
-                if cancel is not None and cancel.is_set():
-                    _kill_job(job, info, step)
-                    _reap(job)
-                    report.update(ok=False, failed_at=step, cancelled=True,
-                                  error="cancelled by user")
-                    return report
-                if time.monotonic() >= deadline:
-                    _kill_job(job, info, step)
-                    _reap(job)
-                    report.update(ok=False, failed_at=step,
-                                  error="timed out after %ds" % timeout)
-                    return report
+                if watch:
+                    watch_r, watch_w = _watch_pipe()
+                argv = _command(info, _step_script(step, watch_r), case_dir)
+                # ⚠ Popen, not subprocess.run: a blocking run() gives the
+                # caller no moment in which a cancel could ever be honoured
+                # — which is exactly how the convection dialog shipped a
+                # Cancel button that could not work. `start_new_session`
+                # makes the step its own SESSION (and process group) so
+                # `_kill_job` can take down the solver child and its MPI
+                # ranks, not just the bash (False on Windows — the default —
+                # where `taskkill /T` covers it).
+                job = subprocess.Popen(argv, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE,
+                                       start_new_session=watch,
+                                       pass_fds=((watch_r,) if watch
+                                                 else ()),
+                                       creationflags=procutil.CREATE_NO_WINDOW)
             except (OSError, subprocess.SubprocessError) as exc:
-                _kill_job(job, info, step)
+                # No pipe (out of file descriptors) or no process: a failed
+                # step, as a failed launch always was — never an exception.
                 report.update(ok=False, failed_at=step, error=str(exc))
                 return report
+            if watch_r is not None:
+                os.close(watch_r)       # the step holds its own copy
+                watch_r = None
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    out_b, _err = job.communicate(timeout=0.5)
+                    break
+                except subprocess.TimeoutExpired:
+                    if cancel is not None and cancel.is_set():
+                        _kill_job(job, info, step)
+                        _reap(job)
+                        report.update(ok=False, failed_at=step,
+                                      cancelled=True,
+                                      error="cancelled by user")
+                        return report
+                    if time.monotonic() >= deadline:
+                        _kill_job(job, info, step)
+                        _reap(job)
+                        report.update(ok=False, failed_at=step,
+                                      error="timed out after %ds" % timeout)
+                        return report
+                except (OSError, subprocess.SubprocessError) as exc:
+                    _kill_job(job, info, step)
+                    report.update(ok=False, failed_at=step, error=str(exc))
+                    return report
+        except BaseException:
+            # ⚠ Anything else leaving the wait — KeyboardInterrupt above all
+            # — used to leave the step running. Measured 2026-10-19: Ctrl-C
+            # under freecadcmd (0.21.2 and 1.1.4, Linux and macOS) raises
+            # KeyboardInterrupt right here, mid-communicate, and the step
+            # (serial solver or MPI ranks) ran on, 8/8. Stop it, then let
+            # the exception go on its way unchanged. Linux and macOS only:
+            # on Windows this path is as it was (not measured there — AJ's
+            # scope for this change, 2026-10-19).
+            if watch and job is not None:
+                _kill_job(job, info, step)
+                _reap(job)
+            raise
+        finally:
+            # Only now, with the step stopped or finished: closing the write
+            # end while the step still ran would fire its watchdog.
+            for fd in (watch_r, watch_w):
+                if fd is not None:
+                    os.close(fd)
         out = (out_b or b"").decode("utf-8", "replace")
         rc = 0 if "rc=0" in out else 1
         log = os.path.join(case_dir, "log.%s" % step.split()[0])

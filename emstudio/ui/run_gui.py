@@ -3,7 +3,15 @@
 
 Keeps the FreeCAD UI responsive while a backend runs. The solver pipeline executes in
 a Python thread; a QTimer polls for completion; solver output lines stream to the
-Report view. Cancel terminates the solver process.
+Report view. Cancel ASKS the run to stop (``base.CancelScope.cancel`` ->
+``SolverJob.abort``, which only sets a flag); the run loop then ends the solver's
+whole process tree (MPI ranks included), and the scope refuses the pipeline's next
+launch. One process that tree stop cannot reach: on Windows' WSL route the
+foamToVTK conversion runs inside the distro, outside the Windows process tree, so
+the OpenFOAM layer also stops it there by name (``vtk_export.stop_in_wsl``).
+⚠ Until 2026-10-20 this said "Cancel terminates the solver process", which was out
+of date twice over: the stop is a request the run loop carries out (at its next
+poll), and it reaches every process below the solver, not one.
 """
 
 from __future__ import annotations
@@ -13,6 +21,8 @@ import time
 
 import FreeCAD
 from PySide import QtCore, QtWidgets
+
+from emstudio.solvers.base import CancelScope, cancel_scope
 
 
 #: Last successful result per analysis Name. A solve is expensive and the
@@ -152,8 +162,11 @@ def _remember_and_finish(state, parent, analysis):
 MUTE_PREF = "MuteSolveEstimate"
 
 
-def confirm_solve_work(parent, backend, work, label=""):
+def confirm_solve_work(parent, backend, work, label="", extra=""):
     """Pre-solve estimate for a caller that knows its own work measure.
+
+    ``extra``: a sentence about what the estimate leaves out (an openEMS
+    analysis with lumped loads: see confirm_solve), shown under it.
 
     The parametric CFD dialogs have no analysis or solver object to read a size
     from — they are typed-in stacks — so they state their work directly. Those
@@ -178,9 +191,10 @@ def confirm_solve_work(parent, backend, work, label=""):
         box.setIcon(QtWidgets.QMessageBox.Information)
         box.setText("Run {0}?".format(label or backend))
         box.setInformativeText(
-            "{0}\n\nProgress is reported as a percentage with a live ETA "
+            "{0}{1}\n\nProgress is reported as a percentage with a live ETA "
             "once the solve is under way, and Cancel stops it.".format(
-                est.describe(backend, work, hist)))
+                est.describe(backend, work, hist),
+                ("\n\n" + extra) if extra else ""))
         run_btn = box.addButton("Run solver", QtWidgets.QMessageBox.AcceptRole)
         box.addButton(QtWidgets.QMessageBox.Cancel)
         mute = QtWidgets.QCheckBox("Don't ask again")
@@ -229,7 +243,9 @@ def confirm_solve(parent, backend, analysis, solver_obj=None, label=""):
             params = None
 
         return confirm_solve_work(parent, backend,
-                                  est.work_of(analysis, solver_obj), label)
+                                  est.work_of(analysis, solver_obj), label,
+                                  extra=_load_guard_caveat(analysis,
+                                                           solver_obj))
     except Exception as exc:                               # noqa: BLE001
         FreeCAD.Console.PrintWarning(
             "EMStudio: pre-solve estimate unavailable ({0}); running anyway.\n"
@@ -237,18 +253,58 @@ def confirm_solve(parent, backend, analysis, solver_obj=None, label=""):
         return True
 
 
+def _load_guard_caveat(analysis, solver_obj):
+    """The sentence the openEMS estimate needs when the analysis holds a
+    lumped load, else "".
+
+    ⚠ The estimate is priced from the grid alone (estimate.openems_work),
+    and a load's time-step factor t is known only once the deck has the
+    final grid (lumped._ld_build): a guarded series load runs 1/t as many
+    timesteps — up to 4 x (t >= 0.25; 2.4 x measured at t = 0.414 in
+    lumped_load_openems). Said here rather than guessed (review,
+    2026-10-21: the dialog quoted such a run at a fraction of its length)."""
+    try:
+        from emstudio.objects import query
+        from emstudio.solvers import estimate as est
+
+        if (str(getattr(solver_obj, "EMStudioType", "") or "")
+                != est.OPENEMS_SOLVER_TYPE or not query.get_loads(analysis)):
+            return ""
+    except Exception:                                      # noqa: BLE001
+        return ""
+    return ("This analysis holds lumped load(s). A high-impedance series "
+            "load can need a smaller time step — up to 4 x this run's "
+            "length (EMStudio's stability guard; the run's notes say by how "
+            "much) — which this estimate does not include.")
+
+
 def record_solve(backend, analysis, solver_obj, result):
     """Remember how long a completed solve took, for the next estimate.
 
     Best effort by construction — a result with no duration, or an unwritable
     preference, simply teaches it nothing.
+
+    ⚠ An openEMS run whose lumped-load guard lowered the time step to t
+    (``meta["openems_time_step_factor"]``, runner._attach_loads) ran 1/t as
+    many timesteps as its grid alone implies. Recorded at the grid's work it
+    would teach the history that this grid costs up to 4 x what it does, and
+    quote that to the next run of the same size with no load — the "priced
+    like a fraction of itself" trap estimate.py's docstring warns about, in
+    reverse. So it is recorded at its REAL work, the grid's / t.
     """
     try:
         from emstudio.solvers import estimate as est
 
-        secs = (result.meta or {}).get("duration_s")
-        est.freecad_history().record(
-            backend, est.work_of(analysis, solver_obj), secs)
+        meta = result.meta or {}
+        secs = meta.get("duration_s")
+        work = est.work_of(analysis, solver_obj)
+        try:
+            t = float(meta.get("openems_time_step_factor") or 1.0)
+        except (TypeError, ValueError):
+            t = 1.0
+        if 0.0 < t < 1.0:
+            work = work / t
+        est.freecad_history().record(backend, work, secs)
     except Exception:                                      # noqa: BLE001
         pass
 
@@ -268,12 +324,21 @@ def run_solver_gui(analysis, solver_obj, run_fn, parent=None):
         return _JobState()
 
     state = _JobState()
+    # ⚠ Until 2026-10-18 nothing set abort_cb, so Cancel closed this dialog
+    # and printed "canceled by user" while the solver ran on — and the
+    # confirm box above says "Cancel stops it". The SolverJobs are created
+    # deep in the backend runners, out of reach from here; every one started
+    # on the worker thread registers with this scope instead, and cancel()
+    # stops it and refuses the pipeline's next run (see base.CancelScope).
+    scope = CancelScope()
+    state.abort_cb = scope.cancel
 
     line_cb = _Reporter(state, "solver")
 
     def work():
         try:
-            state.result = run_fn(analysis, solver_obj, line_cb)
+            with cancel_scope(scope):
+                state.result = run_fn(analysis, solver_obj, line_cb)
             record_solve(backend, analysis, solver_obj, state.result)
         except Exception as exc:  # noqa: BLE001 - surfaced to the user below
             state.error = exc
@@ -293,6 +358,17 @@ def run_solver_gui(analysis, solver_obj, run_fn, parent=None):
     timer = QtCore.QTimer(dlg)
 
     def poll():
+        # ⚠ Cancel is read FIRST, and progress is never applied after it.
+        # QProgressDialog.cancel() resets the dialog, so the next setValue()
+        # SHOWED IT AGAIN — a frozen window-modal "Running…" over FreeCAD
+        # until a second Cancel — and a tick reaching the maximum
+        # auto-reset the cancel flag, losing the Cancel (review, 2026-10-19).
+        if dlg.wasCanceled():
+            timer.stop()
+            state.abort_cb()
+            dlg.close()
+            FreeCAD.Console.PrintWarning("EMStudio: solver run canceled by user.\n")
+            return
         if state.done:
             timer.stop()
             dlg.reset()
@@ -300,11 +376,6 @@ def run_solver_gui(analysis, solver_obj, run_fn, parent=None):
             _remember_and_finish(state, parent, analysis)
             return
         _apply_progress(dlg, state, "Running {0}".format(solver_obj.Label))
-        if dlg.wasCanceled():
-            if state.abort_cb:
-                state.abort_cb()
-            timer.stop()
-            FreeCAD.Console.PrintWarning("EMStudio: solver run canceled by user.\n")
 
     timer.timeout.connect(poll)
     timer.start(200)
@@ -313,7 +384,7 @@ def run_solver_gui(analysis, solver_obj, run_fn, parent=None):
 
 
 def run_generic_gui(label, run_fn, on_success, parent=None,
-                    on_error=None, on_cancel=None):
+                    on_error=None, on_cancel=None, on_cancel_done=None):
     """Run ``run_fn(None, None, line_cb)`` off the GUI thread with a progress dialog.
 
     On success calls ``on_success(result)``; on error shows a message box. Used for
@@ -322,17 +393,38 @@ def run_generic_gui(label, run_fn, on_success, parent=None,
     :param on_error: optional callback ``(exc)`` invoked (after the message box)
         when ``run_fn`` raises — callers use it to release resources they set up
         before dispatching (e.g. a scratch document). Defaults to no-op.
-    :param on_cancel: optional callback ``()`` invoked when the user cancels.
-        The worker thread is a daemon and keeps running to completion; the
-        callback lets the caller mark the run abandoned. Defaults to no-op.
+    :param on_cancel: optional callback ``()`` invoked when the user cancels,
+        after the running solver has been told to stop (the worker then ends
+        with "solver run aborted", unreported). It runs AT ONCE, while the
+        worker may still be running — for UI state only (the assistant
+        un-greys its input). Never release here anything the worker uses.
+        Defaults to no-op.
+    :param on_cancel_done: optional callback ``()`` invoked on the GUI thread
+        once a CANCELLED worker has actually returned — where a caller
+        releases what the worker reads, such as its scratch document.
+        ⚠ Until 2026-10-20 the two designers closed their verify document
+        from ``on_cancel``, i.e. while the worker was still running, and the
+        worker went on to read it: the Element Designer's Yagi verify read
+        the closed document twice and the Array Designer's once, each a
+        ReferenceError "deleted object" (measured, 0.21.2). With it given,
+        exactly one of ``on_success`` / ``on_error`` / ``on_cancel_done``
+        runs per call, each only after the worker has ended. A worker that
+        never returns never reaches it: what it holds is kept, never pulled
+        from under it. (Cancel cannot stop an LLM call, which is why the
+        assistant uses ``on_cancel`` alone.)
     """
     state = _JobState()
 
     line_cb = _Reporter(state, "emstudio")
 
+    # Cancel stops the solver this work is running, as in run_solver_gui.
+    scope = CancelScope()
+    state.abort_cb = scope.cancel
+
     def work():
         try:
-            state.result = run_fn(None, None, line_cb)
+            with cancel_scope(scope):
+                state.result = run_fn(None, None, line_cb)
         except Exception as exc:  # noqa: BLE001
             state.error = exc
         finally:
@@ -345,8 +437,51 @@ def run_generic_gui(label, run_fn, on_success, parent=None,
     thread = threading.Thread(target=work, daemon=True)
     thread.start()
     timer = QtCore.QTimer(dlg)
+    #: Set once Cancel has been handled; from then on poll() only waits for
+    #: the worker to end (on_cancel_done). A flag of our own, not
+    #: dlg.wasCanceled(): that is QProgressDialog state, and it must not be
+    #: what decides whether the cancel is handled a second time.
+    cancelled = []
 
     def poll():
+        if cancelled:
+            # Cancel was handled; the worker is winding down (a stopped
+            # solver returns within the run loop's poll, plus the SIGTERM
+            # grace for one that ignores it). Nothing but this wait from
+            # here on: no progress, no result, no error box.
+            if state.done:
+                timer.stop()
+                timer.deleteLater()
+                try:
+                    on_cancel_done()
+                except Exception as exc:                   # noqa: BLE001
+                    # A cleanup failure is said, never swallowed silently.
+                    FreeCAD.Console.PrintWarning(
+                        "EMStudio: cleanup after a cancelled run failed: "
+                        "{0}\n".format(exc))
+            return
+        # Cancel FIRST, and no progress after it — see run_solver_gui.
+        if dlg.wasCanceled():
+            # ⚠ The mode is decided BEFORE any callback runs: were on_cancel
+            # to raise after it, a still-running timer would see
+            # wasCanceled() again and abort + call it every 200 ms.
+            if on_cancel_done is None:
+                timer.stop()
+            else:
+                cancelled.append(True)
+                # The wait must not die with the dialogs. The timer is a
+                # child of the progress dialog, a child of the caller's
+                # window; a caller deleted before its worker ends would
+                # take the timer with it and on_cancel_done would never run
+                # (a scratch document left open for good). The application
+                # outlives both; deleteLater() above lets go of it.
+                timer.setParent(QtWidgets.QApplication.instance())
+            state.abort_cb()
+            dlg.close()
+            FreeCAD.Console.PrintWarning("EMStudio: canceled by user.\n")
+            if on_cancel is not None:
+                on_cancel()
+            return
         if state.done:
             timer.stop()
             dlg.reset()
@@ -359,11 +494,6 @@ def run_generic_gui(label, run_fn, on_success, parent=None,
                 on_success(state.result)
             return
         _apply_progress(dlg, state, label)
-        if dlg.wasCanceled():
-            timer.stop()
-            FreeCAD.Console.PrintWarning("EMStudio: canceled by user.\n")
-            if on_cancel is not None:
-                on_cancel()
 
     timer.timeout.connect(poll)
     timer.start(200)

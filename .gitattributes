@@ -1,0 +1,18 @@
+# nec2++ output captured on Windows, kept byte for byte (CRLF) because the
+# gates that read these files (nec2_parser_nonfinite; lumped_load_nec2's own
+# reader checks, since 2026-10-20; load_power_parse, since 2026-10-25)
+# present them as real nec2++ output.
+# Without this, core.autocrlf=input stores them as LF and every clone (and
+# CI) would test an edited copy while the gate says otherwise.
+# This file is EXPORTED to the public repo for the same reason. Until
+# 2026-10-21 it was not, and a measured export, stored the way EMStudioFree
+# stores files, checked all three fixtures of the time out as LF. The
+# fixtures had not been published yet, so no public clone ever held them.
+# The gate checks the fixtures' bytes and this rule.
+# Every line here is public: the exporter's audit refuses a rule that
+# matches a file the export does not publish, or none at all. Keep every
+# rule in THIS file: a .gitattributes deeper in the tree could override it
+# for the files under it, so the audit and the gate both refuse one.
+tests/validation/data/nec2_parser_nonfinite/*_nec2pp.out -text
+tests/validation/data/lumped_load_nec2/*_nec2pp.out -text
+tests/validation/data/load_power/*_nec2pp.out -text

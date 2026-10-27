@@ -1,0 +1,390 @@
+
+
+
+                                __________________________________________
+                               |                                          |
+                               | NUMERICAL ELECTROMAGNETICS CODE (nec2++) |
+                               | Implemented in 'C++' in Double Precision |
+                               |        Version 2.3.4 [2026-08-03]        |
+                               |__________________________________________|
+
+
+
+                               ---------------- COMMENTS ----------------
+                                two-port, parallel all-zero load on port 1
+                               
+
+
+
+                                -------- STRUCTURE SPECIFICATION --------
+                                COORDINATES MUST BE INPUT IN
+                                METERS OR BE SCALED TO METERS
+                                BEFORE STRUCTURE INPUT IS ENDED
+  WIRE                                                                                 SEG FIRST  LAST  TAG
+   No:        X1         Y1         Z1         X2         Y2         Z2       RADIUS   No:   SEG   SEG  No:
+
+     1      0.0000     0.0000    -0.5000     0.0000     0.0000     0.5000     0.0010    21     1    21    1
+     2      0.3000     0.0000    -0.5000     0.3000     0.0000     0.5000     0.0010    21    22    42    2
+
+     TOTAL SEGMENTS USED: 42   SEGMENTS IN A SYMMETRIC CELL: 42   SYMMETRY FLAG: 0
+
+
+                               ---------- SEGMENTATION DATA ----------
+                                        COORDINATES IN METERS
+                            I+ AND I- INDICATE THE SEGMENTS BEFORE AND AFTER I
+
+   SEG    COORDINATES OF SEGM CENTER     SEGM    ORIENTATION ANGLES    WIRE    CONNECTION DATA   TAG
+   No:       X         Y         Z      LENGTH     ALPHA      BETA    RADIUS    I-     I    I+   NO:
+     1    0.0000    0.0000   -0.4762    0.0476   90.0000    0.0000    0.0010     0     1     2     1
+     2    0.0000    0.0000   -0.4286    0.0476   90.0000    0.0000    0.0010     1     2     3     1
+     3    0.0000    0.0000   -0.3810    0.0476   90.0000    0.0000    0.0010     2     3     4     1
+     4    0.0000    0.0000   -0.3333    0.0476   90.0000    0.0000    0.0010     3     4     5     1
+     5    0.0000    0.0000   -0.2857    0.0476   90.0000    0.0000    0.0010     4     5     6     1
+     6    0.0000    0.0000   -0.2381    0.0476   90.0000    0.0000    0.0010     5     6     7     1
+     7    0.0000    0.0000   -0.1905    0.0476   90.0000    0.0000    0.0010     6     7     8     1
+     8    0.0000    0.0000   -0.1429    0.0476   90.0000    0.0000    0.0010     7     8     9     1
+     9    0.0000    0.0000   -0.0952    0.0476   90.0000    0.0000    0.0010     8     9    10     1
+    10    0.0000    0.0000   -0.0476    0.0476   90.0000    0.0000    0.0010     9    10    11     1
+    11    0.0000    0.0000   -0.0000    0.0476   90.0000    0.0000    0.0010    10    11    12     1
+    12    0.0000    0.0000    0.0476    0.0476   90.0000    0.0000    0.0010    11    12    13     1
+    13    0.0000    0.0000    0.0952    0.0476   90.0000    0.0000    0.0010    12    13    14     1
+    14    0.0000    0.0000    0.1429    0.0476   90.0000    0.0000    0.0010    13    14    15     1
+    15    0.0000    0.0000    0.1905    0.0476   90.0000    0.0000    0.0010    14    15    16     1
+    16    0.0000    0.0000    0.2381    0.0476   90.0000    0.0000    0.0010    15    16    17     1
+    17    0.0000    0.0000    0.2857    0.0476   90.0000    0.0000    0.0010    16    17    18     1
+    18    0.0000    0.0000    0.3333    0.0476   90.0000    0.0000    0.0010    17    18    19     1
+    19    0.0000    0.0000    0.3810    0.0476   90.0000    0.0000    0.0010    18    19    20     1
+    20    0.0000    0.0000    0.4286    0.0476   90.0000    0.0000    0.0010    19    20    21     1
+    21    0.0000    0.0000    0.4762    0.0476   90.0000    0.0000    0.0010    20    21     0     1
+    22    0.3000    0.0000   -0.4762    0.0476   90.0000    0.0000    0.0010     0    22    23     2
+    23    0.3000    0.0000   -0.4286    0.0476   90.0000    0.0000    0.0010    22    23    24     2
+    24    0.3000    0.0000   -0.3810    0.0476   90.0000    0.0000    0.0010    23    24    25     2
+    25    0.3000    0.0000   -0.3333    0.0476   90.0000    0.0000    0.0010    24    25    26     2
+    26    0.3000    0.0000   -0.2857    0.0476   90.0000    0.0000    0.0010    25    26    27     2
+    27    0.3000    0.0000   -0.2381    0.0476   90.0000    0.0000    0.0010    26    27    28     2
+    28    0.3000    0.0000   -0.1905    0.0476   90.0000    0.0000    0.0010    27    28    29     2
+    29    0.3000    0.0000   -0.1429    0.0476   90.0000    0.0000    0.0010    28    29    30     2
+    30    0.3000    0.0000   -0.0952    0.0476   90.0000    0.0000    0.0010    29    30    31     2
+    31    0.3000    0.0000   -0.0476    0.0476   90.0000    0.0000    0.0010    30    31    32     2
+    32    0.3000    0.0000   -0.0000    0.0476   90.0000    0.0000    0.0010    31    32    33     2
+    33    0.3000    0.0000    0.0476    0.0476   90.0000    0.0000    0.0010    32    33    34     2
+    34    0.3000    0.0000    0.0952    0.0476   90.0000    0.0000    0.0010    33    34    35     2
+    35    0.3000    0.0000    0.1429    0.0476   90.0000    0.0000    0.0010    34    35    36     2
+    36    0.3000    0.0000    0.1905    0.0476   90.0000    0.0000    0.0010    35    36    37     2
+    37    0.3000    0.0000    0.2381    0.0476   90.0000    0.0000    0.0010    36    37    38     2
+    38    0.3000    0.0000    0.2857    0.0476   90.0000    0.0000    0.0010    37    38    39     2
+    39    0.3000    0.0000    0.3333    0.0476   90.0000    0.0000    0.0010    38    39    40     2
+    40    0.3000    0.0000    0.3810    0.0476   90.0000    0.0000    0.0010    39    40    41     2
+    41    0.3000    0.0000    0.4286    0.0476   90.0000    0.0000    0.0010    40    41    42     2
+    42    0.3000    0.0000    0.4762    0.0476   90.0000    0.0000    0.0010    41    42     0     2
+
+
+
+*****  DATA CARD N0.   1 LD   1     1    11    11  0.00000E+00  0.00000E+00  0.00000E+00  0.00000E+00  0.00000E+00  0.00000E+00
+*****  DATA CARD N0.   2 EX   0     1    11     0  1.00000E+00  0.00000E+00  0.00000E+00  0.00000E+00  0.00000E+00  0.00000E+00
+*****  DATA CARD N0.   3 EX   0     2    11     0  1.00000E+00  0.00000E+00  0.00000E+00  0.00000E+00  0.00000E+00  0.00000E+00
+*****  DATA CARD N0.   4 FR   0     3     0     0  1.40000E+02  1.00000E+01  0.00000E+00  0.00000E+00  0.00000E+00  0.00000E+00
+*****  DATA CARD N0.   5 XQ   0     0     0     0  0.00000E+00  0.00000E+00  0.00000E+00  0.00000E+00  0.00000E+00  0.00000E+00
+
+
+                               --------- FREQUENCY --------
+                               FREQUENCY=  1.4000E+02 MHZ
+                               WAVELENGTH= 2.1414E+00 METERS
+
+
+                        APPROXIMATE INTEGRATION EMPLOYED FOR SEGMENTS
+                        THAT ARE MORE THAN 1.000 WAVELENGTHS APART
+
+
+
+                          ------ STRUCTURE IMPEDANCE LOADING ------
+
+  LOCATION        RESISTANCE  INDUCTANCE  CAPACITANCE     IMPEDANCE (OHMS)   CONDUCTIVITY  CIRCUIT
+  ITAG FROM THRU     OHMS       HENRYS      FARADS       REAL     IMAGINARY   MHOS/METER      TYPE
+
+     1   11   11                                                                           PARALLEL
+
+
+                            -------- ANTENNA ENVIRONMENT --------
+                            FREE SPACE
+
+
+
+                             ---------- MATRIX TIMING ----------
+                               FILL= 0 msec  FACTOR: 0 msec
+
+
+                      ----- ANTENNA INPUT PARAMETERS -----
+  TAG   SEG       VOLTAGE (VOLTS)         CURRENT (AMPS)         IMPEDANCE (OHMS)        ADMITTANCE (MHOS)     POWER
+  NO.   NO.     REAL      IMAGINARY     REAL      IMAGINARY     REAL      IMAGINARY    REAL       IMAGINARY   (WATTS)
+   1    11  1.0000E+00  0.0000E+00         NAN         NAN         NAN         NAN         NAN         NAN         NAN
+   2    32  1.0000E+00  0.0000E+00         NAN         NAN         NAN         NAN         NAN         NAN         NAN
+
+
+
+
+
+
+
+                        ----- CURRENTS AND LOCATION -----
+                            DISTANCES IN WAVELENGTHS 
+
+   SEG  TAG    COORDINATES OF SEGM CENTER     SEGM    ------------- CURRENT (AMPS) -------------
+   No:  No:       X         Y         Z      LENGTH     REAL      IMAGINARY    MAGN        PHASE
+     1    1    0.0000    0.0000   -0.2224   0.02224         NAN         NAN         NAN      NAN 
+     2    1    0.0000    0.0000   -0.2001   0.02224         NAN         NAN         NAN      NAN 
+     3    1    0.0000    0.0000   -0.1779   0.02224         NAN         NAN         NAN      NAN 
+     4    1    0.0000    0.0000   -0.1557   0.02224         NAN         NAN         NAN      NAN 
+     5    1    0.0000    0.0000   -0.1334   0.02224         NAN         NAN         NAN      NAN 
+     6    1    0.0000    0.0000   -0.1112   0.02224         NAN         NAN         NAN      NAN 
+     7    1    0.0000    0.0000   -0.0889   0.02224         NAN         NAN         NAN      NAN 
+     8    1    0.0000    0.0000   -0.0667   0.02224         NAN         NAN         NAN      NAN 
+     9    1    0.0000    0.0000   -0.0445   0.02224         NAN         NAN         NAN      NAN 
+    10    1    0.0000    0.0000   -0.0222   0.02224         NAN         NAN         NAN      NAN 
+    11    1    0.0000    0.0000   -0.0000   0.02224         NAN         NAN         NAN      NAN 
+    12    1    0.0000    0.0000    0.0222   0.02224         NAN         NAN         NAN      NAN 
+    13    1    0.0000    0.0000    0.0445   0.02224         NAN         NAN         NAN      NAN 
+    14    1    0.0000    0.0000    0.0667   0.02224         NAN         NAN         NAN      NAN 
+    15    1    0.0000    0.0000    0.0889   0.02224         NAN         NAN         NAN      NAN 
+    16    1    0.0000    0.0000    0.1112   0.02224         NAN         NAN         NAN      NAN 
+    17    1    0.0000    0.0000    0.1334   0.02224         NAN         NAN         NAN      NAN 
+    18    1    0.0000    0.0000    0.1557   0.02224         NAN         NAN         NAN      NAN 
+    19    1    0.0000    0.0000    0.1779   0.02224         NAN         NAN         NAN      NAN 
+    20    1    0.0000    0.0000    0.2001   0.02224         NAN         NAN         NAN      NAN 
+    21    1    0.0000    0.0000    0.2224   0.02224         NAN         NAN         NAN      NAN 
+    22    2    0.1401    0.0000   -0.2224   0.02224         NAN         NAN         NAN      NAN 
+    23    2    0.1401    0.0000   -0.2001   0.02224         NAN         NAN         NAN      NAN 
+    24    2    0.1401    0.0000   -0.1779   0.02224         NAN         NAN         NAN      NAN 
+    25    2    0.1401    0.0000   -0.1557   0.02224         NAN         NAN         NAN      NAN 
+    26    2    0.1401    0.0000   -0.1334   0.02224         NAN         NAN         NAN      NAN 
+    27    2    0.1401    0.0000   -0.1112   0.02224         NAN         NAN         NAN      NAN 
+    28    2    0.1401    0.0000   -0.0889   0.02224         NAN         NAN         NAN      NAN 
+    29    2    0.1401    0.0000   -0.0667   0.02224         NAN         NAN         NAN      NAN 
+    30    2    0.1401    0.0000   -0.0445   0.02224         NAN         NAN         NAN      NAN 
+    31    2    0.1401    0.0000   -0.0222   0.02224         NAN         NAN         NAN      NAN 
+    32    2    0.1401    0.0000   -0.0000   0.02224         NAN         NAN         NAN      NAN 
+    33    2    0.1401    0.0000    0.0222   0.02224         NAN         NAN         NAN      NAN 
+    34    2    0.1401    0.0000    0.0445   0.02224         NAN         NAN         NAN      NAN 
+    35    2    0.1401    0.0000    0.0667   0.02224         NAN         NAN         NAN      NAN 
+    36    2    0.1401    0.0000    0.0889   0.02224         NAN         NAN         NAN      NAN 
+    37    2    0.1401    0.0000    0.1112   0.02224         NAN         NAN         NAN      NAN 
+    38    2    0.1401    0.0000    0.1334   0.02224         NAN         NAN         NAN      NAN 
+    39    2    0.1401    0.0000    0.1557   0.02224         NAN         NAN         NAN      NAN 
+    40    2    0.1401    0.0000    0.1779   0.02224         NAN         NAN         NAN      NAN 
+    41    2    0.1401    0.0000    0.2001   0.02224         NAN         NAN         NAN      NAN 
+    42    2    0.1401    0.0000    0.2224   0.02224         NAN         NAN         NAN      NAN 
+
+
+
+
+
+
+                               ---------- POWER BUDGET ---------
+                               INPUT POWER   =         NAN Watts
+                               RADIATED POWER=         NAN Watts
+                               STRUCTURE LOSS=         NAN Watts
+                               NETWORK LOSS  =  0.0000E+00 Watts
+                               EFFICIENCY    =     nan Percent
+
+
+                               --------- FREQUENCY --------
+                               FREQUENCY=  1.5000E+02 MHZ
+                               WAVELENGTH= 1.9986E+00 METERS
+
+
+                        APPROXIMATE INTEGRATION EMPLOYED FOR SEGMENTS
+                        THAT ARE MORE THAN 1.000 WAVELENGTHS APART
+
+
+
+                          ------ STRUCTURE IMPEDANCE LOADING ------
+
+  LOCATION        RESISTANCE  INDUCTANCE  CAPACITANCE     IMPEDANCE (OHMS)   CONDUCTIVITY  CIRCUIT
+  ITAG FROM THRU     OHMS       HENRYS      FARADS       REAL     IMAGINARY   MHOS/METER      TYPE
+
+     1   11   11                                                                           PARALLEL
+
+
+                            -------- ANTENNA ENVIRONMENT --------
+                            FREE SPACE
+
+
+
+                             ---------- MATRIX TIMING ----------
+                               FILL= 0 msec  FACTOR: 0 msec
+
+
+                      ----- ANTENNA INPUT PARAMETERS -----
+  TAG   SEG       VOLTAGE (VOLTS)         CURRENT (AMPS)         IMPEDANCE (OHMS)        ADMITTANCE (MHOS)     POWER
+  NO.   NO.     REAL      IMAGINARY     REAL      IMAGINARY     REAL      IMAGINARY    REAL       IMAGINARY   (WATTS)
+   1    11  1.0000E+00  0.0000E+00         NAN         NAN         NAN         NAN         NAN         NAN         NAN
+   2    32  1.0000E+00  0.0000E+00         NAN         NAN         NAN         NAN         NAN         NAN         NAN
+
+
+
+
+
+
+
+                        ----- CURRENTS AND LOCATION -----
+                            DISTANCES IN WAVELENGTHS 
+
+   SEG  TAG    COORDINATES OF SEGM CENTER     SEGM    ------------- CURRENT (AMPS) -------------
+   No:  No:       X         Y         Z      LENGTH     REAL      IMAGINARY    MAGN        PHASE
+     1    1    0.0000    0.0000   -0.2383   0.02383         NAN         NAN         NAN      NAN 
+     2    1    0.0000    0.0000   -0.2144   0.02383         NAN         NAN         NAN      NAN 
+     3    1    0.0000    0.0000   -0.1906   0.02383         NAN         NAN         NAN      NAN 
+     4    1    0.0000    0.0000   -0.1668   0.02383         NAN         NAN         NAN      NAN 
+     5    1    0.0000    0.0000   -0.1430   0.02383         NAN         NAN         NAN      NAN 
+     6    1    0.0000    0.0000   -0.1191   0.02383         NAN         NAN         NAN      NAN 
+     7    1    0.0000    0.0000   -0.0953   0.02383         NAN         NAN         NAN      NAN 
+     8    1    0.0000    0.0000   -0.0715   0.02383         NAN         NAN         NAN      NAN 
+     9    1    0.0000    0.0000   -0.0477   0.02383         NAN         NAN         NAN      NAN 
+    10    1    0.0000    0.0000   -0.0238   0.02383         NAN         NAN         NAN      NAN 
+    11    1    0.0000    0.0000   -0.0000   0.02383         NAN         NAN         NAN      NAN 
+    12    1    0.0000    0.0000    0.0238   0.02383         NAN         NAN         NAN      NAN 
+    13    1    0.0000    0.0000    0.0477   0.02383         NAN         NAN         NAN      NAN 
+    14    1    0.0000    0.0000    0.0715   0.02383         NAN         NAN         NAN      NAN 
+    15    1    0.0000    0.0000    0.0953   0.02383         NAN         NAN         NAN      NAN 
+    16    1    0.0000    0.0000    0.1191   0.02383         NAN         NAN         NAN      NAN 
+    17    1    0.0000    0.0000    0.1430   0.02383         NAN         NAN         NAN      NAN 
+    18    1    0.0000    0.0000    0.1668   0.02383         NAN         NAN         NAN      NAN 
+    19    1    0.0000    0.0000    0.1906   0.02383         NAN         NAN         NAN      NAN 
+    20    1    0.0000    0.0000    0.2144   0.02383         NAN         NAN         NAN      NAN 
+    21    1    0.0000    0.0000    0.2383   0.02383         NAN         NAN         NAN      NAN 
+    22    2    0.1501    0.0000   -0.2383   0.02383         NAN         NAN         NAN      NAN 
+    23    2    0.1501    0.0000   -0.2144   0.02383         NAN         NAN         NAN      NAN 
+    24    2    0.1501    0.0000   -0.1906   0.02383         NAN         NAN         NAN      NAN 
+    25    2    0.1501    0.0000   -0.1668   0.02383         NAN         NAN         NAN      NAN 
+    26    2    0.1501    0.0000   -0.1430   0.02383         NAN         NAN         NAN      NAN 
+    27    2    0.1501    0.0000   -0.1191   0.02383         NAN         NAN         NAN      NAN 
+    28    2    0.1501    0.0000   -0.0953   0.02383         NAN         NAN         NAN      NAN 
+    29    2    0.1501    0.0000   -0.0715   0.02383         NAN         NAN         NAN      NAN 
+    30    2    0.1501    0.0000   -0.0477   0.02383         NAN         NAN         NAN      NAN 
+    31    2    0.1501    0.0000   -0.0238   0.02383         NAN         NAN         NAN      NAN 
+    32    2    0.1501    0.0000   -0.0000   0.02383         NAN         NAN         NAN      NAN 
+    33    2    0.1501    0.0000    0.0238   0.02383         NAN         NAN         NAN      NAN 
+    34    2    0.1501    0.0000    0.0477   0.02383         NAN         NAN         NAN      NAN 
+    35    2    0.1501    0.0000    0.0715   0.02383         NAN         NAN         NAN      NAN 
+    36    2    0.1501    0.0000    0.0953   0.02383         NAN         NAN         NAN      NAN 
+    37    2    0.1501    0.0000    0.1191   0.02383         NAN         NAN         NAN      NAN 
+    38    2    0.1501    0.0000    0.1430   0.02383         NAN         NAN         NAN      NAN 
+    39    2    0.1501    0.0000    0.1668   0.02383         NAN         NAN         NAN      NAN 
+    40    2    0.1501    0.0000    0.1906   0.02383         NAN         NAN         NAN      NAN 
+    41    2    0.1501    0.0000    0.2144   0.02383         NAN         NAN         NAN      NAN 
+    42    2    0.1501    0.0000    0.2383   0.02383         NAN         NAN         NAN      NAN 
+
+
+
+
+
+
+                               ---------- POWER BUDGET ---------
+                               INPUT POWER   =         NAN Watts
+                               RADIATED POWER=         NAN Watts
+                               STRUCTURE LOSS=         NAN Watts
+                               NETWORK LOSS  =  0.0000E+00 Watts
+                               EFFICIENCY    =     nan Percent
+
+
+                               --------- FREQUENCY --------
+                               FREQUENCY=  1.6000E+02 MHZ
+                               WAVELENGTH= 1.8737E+00 METERS
+
+
+                        APPROXIMATE INTEGRATION EMPLOYED FOR SEGMENTS
+                        THAT ARE MORE THAN 1.000 WAVELENGTHS APART
+
+
+
+                          ------ STRUCTURE IMPEDANCE LOADING ------
+
+  LOCATION        RESISTANCE  INDUCTANCE  CAPACITANCE     IMPEDANCE (OHMS)   CONDUCTIVITY  CIRCUIT
+  ITAG FROM THRU     OHMS       HENRYS      FARADS       REAL     IMAGINARY   MHOS/METER      TYPE
+
+     1   11   11                                                                           PARALLEL
+
+
+                            -------- ANTENNA ENVIRONMENT --------
+                            FREE SPACE
+
+
+
+                             ---------- MATRIX TIMING ----------
+                               FILL= 0 msec  FACTOR: 0 msec
+
+
+                      ----- ANTENNA INPUT PARAMETERS -----
+  TAG   SEG       VOLTAGE (VOLTS)         CURRENT (AMPS)         IMPEDANCE (OHMS)        ADMITTANCE (MHOS)     POWER
+  NO.   NO.     REAL      IMAGINARY     REAL      IMAGINARY     REAL      IMAGINARY    REAL       IMAGINARY   (WATTS)
+   1    11  1.0000E+00  0.0000E+00         NAN         NAN         NAN         NAN         NAN         NAN         NAN
+   2    32  1.0000E+00  0.0000E+00         NAN         NAN         NAN         NAN         NAN         NAN         NAN
+
+
+
+
+
+
+
+                        ----- CURRENTS AND LOCATION -----
+                            DISTANCES IN WAVELENGTHS 
+
+   SEG  TAG    COORDINATES OF SEGM CENTER     SEGM    ------------- CURRENT (AMPS) -------------
+   No:  No:       X         Y         Z      LENGTH     REAL      IMAGINARY    MAGN        PHASE
+     1    1    0.0000    0.0000   -0.2541   0.02541         NAN         NAN         NAN      NAN 
+     2    1    0.0000    0.0000   -0.2287   0.02541         NAN         NAN         NAN      NAN 
+     3    1    0.0000    0.0000   -0.2033   0.02541         NAN         NAN         NAN      NAN 
+     4    1    0.0000    0.0000   -0.1779   0.02541         NAN         NAN         NAN      NAN 
+     5    1    0.0000    0.0000   -0.1525   0.02541         NAN         NAN         NAN      NAN 
+     6    1    0.0000    0.0000   -0.1271   0.02541         NAN         NAN         NAN      NAN 
+     7    1    0.0000    0.0000   -0.1017   0.02541         NAN         NAN         NAN      NAN 
+     8    1    0.0000    0.0000   -0.0762   0.02541         NAN         NAN         NAN      NAN 
+     9    1    0.0000    0.0000   -0.0508   0.02541         NAN         NAN         NAN      NAN 
+    10    1    0.0000    0.0000   -0.0254   0.02541         NAN         NAN         NAN      NAN 
+    11    1    0.0000    0.0000   -0.0000   0.02541         NAN         NAN         NAN      NAN 
+    12    1    0.0000    0.0000    0.0254   0.02541         NAN         NAN         NAN      NAN 
+    13    1    0.0000    0.0000    0.0508   0.02541         NAN         NAN         NAN      NAN 
+    14    1    0.0000    0.0000    0.0762   0.02541         NAN         NAN         NAN      NAN 
+    15    1    0.0000    0.0000    0.1017   0.02541         NAN         NAN         NAN      NAN 
+    16    1    0.0000    0.0000    0.1271   0.02541         NAN         NAN         NAN      NAN 
+    17    1    0.0000    0.0000    0.1525   0.02541         NAN         NAN         NAN      NAN 
+    18    1    0.0000    0.0000    0.1779   0.02541         NAN         NAN         NAN      NAN 
+    19    1    0.0000    0.0000    0.2033   0.02541         NAN         NAN         NAN      NAN 
+    20    1    0.0000    0.0000    0.2287   0.02541         NAN         NAN         NAN      NAN 
+    21    1    0.0000    0.0000    0.2541   0.02541         NAN         NAN         NAN      NAN 
+    22    2    0.1601    0.0000   -0.2541   0.02541         NAN         NAN         NAN      NAN 
+    23    2    0.1601    0.0000   -0.2287   0.02541         NAN         NAN         NAN      NAN 
+    24    2    0.1601    0.0000   -0.2033   0.02541         NAN         NAN         NAN      NAN 
+    25    2    0.1601    0.0000   -0.1779   0.02541         NAN         NAN         NAN      NAN 
+    26    2    0.1601    0.0000   -0.1525   0.02541         NAN         NAN         NAN      NAN 
+    27    2    0.1601    0.0000   -0.1271   0.02541         NAN         NAN         NAN      NAN 
+    28    2    0.1601    0.0000   -0.1017   0.02541         NAN         NAN         NAN      NAN 
+    29    2    0.1601    0.0000   -0.0762   0.02541         NAN         NAN         NAN      NAN 
+    30    2    0.1601    0.0000   -0.0508   0.02541         NAN         NAN         NAN      NAN 
+    31    2    0.1601    0.0000   -0.0254   0.02541         NAN         NAN         NAN      NAN 
+    32    2    0.1601    0.0000   -0.0000   0.02541         NAN         NAN         NAN      NAN 
+    33    2    0.1601    0.0000    0.0254   0.02541         NAN         NAN         NAN      NAN 
+    34    2    0.1601    0.0000    0.0508   0.02541         NAN         NAN         NAN      NAN 
+    35    2    0.1601    0.0000    0.0762   0.02541         NAN         NAN         NAN      NAN 
+    36    2    0.1601    0.0000    0.1017   0.02541         NAN         NAN         NAN      NAN 
+    37    2    0.1601    0.0000    0.1271   0.02541         NAN         NAN         NAN      NAN 
+    38    2    0.1601    0.0000    0.1525   0.02541         NAN         NAN         NAN      NAN 
+    39    2    0.1601    0.0000    0.1779   0.02541         NAN         NAN         NAN      NAN 
+    40    2    0.1601    0.0000    0.2033   0.02541         NAN         NAN         NAN      NAN 
+    41    2    0.1601    0.0000    0.2287   0.02541         NAN         NAN         NAN      NAN 
+    42    2    0.1601    0.0000    0.2541   0.02541         NAN         NAN         NAN      NAN 
+
+
+
+
+
+
+                               ---------- POWER BUDGET ---------
+                               INPUT POWER   =         NAN Watts
+                               RADIATED POWER=         NAN Watts
+                               STRUCTURE LOSS=         NAN Watts
+                               NETWORK LOSS  =  0.0000E+00 Watts
+                               EFFICIENCY    =     nan Percent
+*****  DATA CARD N0.   6 EN   0     0     0     0  0.00000E+00  0.00000E+00  0.00000E+00  0.00000E+00  0.00000E+00  0.00000E+00
+
+  TOTAL RUN TIME: 0 msec

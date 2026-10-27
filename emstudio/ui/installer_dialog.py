@@ -12,12 +12,20 @@ On native Windows the from-source build buttons are replaced by the per-backend
 guidance from ``WINDOWS_HINTS`` — except backends whose upstream publishes real
 prebuilt Windows binaries, which get an Install button instead
 (``solvers.run_win_install``: stdlib download + extract, per-user, no admin).
+
+Every row also says WHERE its path came from ("found via" your saved path /
+the EMSTUDIO_<KEY> variable / PATH / a standard folder) and carries a
+Browse… / Clear pair: the path field a user asked for (GitHub issue,
+2026-10-21). A pick is CHECKED before anything is saved
+(``solvers.check_path``, off the GUI thread) and only a passing check is
+written; detection never writes a preference.
 """
 
 from __future__ import annotations
 
 import os
 import threading
+import time
 
 import FreeCAD
 from PySide import QtCore, QtGui, QtWidgets
@@ -27,13 +35,60 @@ from emstudio.setup import solvers
 #: preference flag so the first-run popup fires only once
 _FIRST_RUN_FLAG = "InstallerFirstRunShown"
 
+#: Room kept free around the dialog, (width, height) in pixels: resize()
+#: sets the CLIENT area, and the window manager adds a title bar (~30 px)
+#: and borders outside it, so a client exactly as tall as the usable screen
+#: would still push the frame's bottom edge — the Close button — off it.
+_FRAME_ALLOWANCE = (40, 60)
+
+
+def fit_into(avail_w, avail_h, width, height):
+    """``(width, height)`` shrunk, never grown, to fit a usable screen area
+    of ``avail_w`` x ``avail_h`` less the frame allowance. Pure, so a gate
+    can test it for screens the offscreen platform does not have."""
+    return (max(1, min(width, avail_w - _FRAME_ALLOWANCE[0])),
+            max(1, min(height, avail_h - _FRAME_ALLOWANCE[1])))
+
+
+def fit_size(widget, width, height):
+    """``(width, height)`` clamped to the screen ``widget`` will open on —
+    its parent's screen (FreeCAD's main window), else the primary one. The
+    USABLE area (``availableGeometry``: the taskbar/dock excluded), as
+    results_dialog measures it."""
+    screen = None
+    ref = widget.parentWidget() or widget
+    getter = getattr(ref, "screen", None)       # Qt 5.14+
+    if getter is not None:
+        try:
+            screen = getter()
+        except Exception:                      # noqa: BLE001 — older binding
+            screen = None
+    if screen is None:
+        screen = QtGui.QGuiApplication.primaryScreen()
+    if screen is None:                         # no screen at all: unclamped
+        return width, height
+    avail = screen.availableGeometry()
+    return fit_into(avail.width(), avail.height(), width, height)
+
 
 class SolverInstallerDialog(QtWidgets.QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._is_win = os.name == "nt"
         self.setWindowTitle("EMStudio — Solver Setup")
-        self.resize(760, 620)
+        # 1400 x 760 since the path column (Browse… / Clear), the "found
+        # via ..." status and the openEMS-python row joined the table: at
+        # the old 760 x 620 the Details column — the path in use — was
+        # squeezed to a sliver and the table showed six of its nine rows
+        # (rendered offscreen and looked at, 2026-10-25). One row per
+        # solver, nothing wrapped; below this the table scrolls instead.
+        # ⚠ A TARGET, clamped to the screen (fit_size): Qt never shrinks a
+        # dialog to fit (measured in review, 2026-10-25: offscreen, on an
+        # 800 x 600 screen, an unclamped dialog kept 1400 x 760), so on a
+        # 1366 x 768 laptop, or 1920 x 1080 at Windows' 150 % (1280 x 720
+        # usable), it would open partly off-screen with the log and the
+        # Re-detect / Close buttons out of reach. The old 760 x 620 fitted.
+        self.resize(*fit_size(self, 1400, 760))
         self._job = None
         self._busy_key = None
         self._state = None  # {"done", "error", "lines"} while a build runs
@@ -57,15 +112,27 @@ class SolverInstallerDialog(QtWidgets.QDialog):
         intro.setWordWrap(True)
         layout.addWidget(intro)
 
-        self.table = QtWidgets.QTableWidget(0, 4, self)
-        self.table.setHorizontalHeaderLabels(["Backend", "Status", "Details", ""])
+        # Column 3 stays the install/build ACTION (gui_smoke and the
+        # simulated-Windows check read it there); the path pair is column 4.
+        self.table = QtWidgets.QTableWidget(0, 5, self)
+        self.table.setHorizontalHeaderLabels(
+            ["Backend", "Status", "Details", "", "Your path"])
         self.table.horizontalHeader().setStretchLastSection(False)
+        for col in (0, 1, 3, 4):
+            self.table.horizontalHeader().setSectionResizeMode(
+                col, QtWidgets.QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(
             2, QtWidgets.QHeaderView.Stretch)
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.table.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection)
-        layout.addWidget(self.table, 2)
+        # A path too long for its cell keeps BOTH ends — the folder it
+        # starts in and the program + version it ends with — and loses the
+        # middle; the full text is in the tooltip.
+        self.table.setTextElideMode(QtCore.Qt.ElideMiddle)
+        # The table outweighs the log: it is what the window is for, and
+        # the log is empty until a build, an install or a path is checked.
+        layout.addWidget(self.table, 3)
 
         # apt one-liner + guided builds are Linux-only; hidden entirely on Windows
         self.apt_row_widget = QtWidgets.QWidget(self)
@@ -90,7 +157,7 @@ class SolverInstallerDialog(QtWidgets.QDialog):
         self.log.setFont(QtGui.QFont("Monospace"))
         self.log.setMaximumBlockCount(5000)
         self.log.setPlaceholderText("Build output appears here…")
-        layout.addWidget(self.log, 3)
+        layout.addWidget(self.log, 2)
 
         if self._is_win:
             # No apt line on Windows. The log pane STAYS: guided installs
@@ -118,6 +185,20 @@ class SolverInstallerDialog(QtWidgets.QDialog):
         self._detect = None
         self._detect_timer = QtCore.QTimer(self)
         self._detect_timer.timeout.connect(self._poll_detect)
+        # A sweep asked for while one is running (a save landing mid-sweep)
+        # is not dropped: it runs when the current one lands, because that
+        # one may have read the preferences BEFORE the save.
+        self._again = False
+        # The path field: a Browse… pick is CHECKED off the GUI thread (the
+        # check runs the solver, or a python import, or OpenFOAM's probe —
+        # up to a minute on a cold Windows disk) and reported back here.
+        self._check = None
+        self._check_timer = QtCore.QTimer(self)
+        self._check_timer.timeout.connect(self._poll_check)
+        self._last_plan = None   # the sweep shown, to restore after a refusal
+        self._rows = []          # row -> key (a backend key or the python's)
+        self._in_use = {}        # key -> path in use (start folder for Browse)
+        self._path_buttons = {}  # key -> (Browse…, Clear)
 
         self.refresh()
 
@@ -139,8 +220,9 @@ class SolverInstallerDialog(QtWidgets.QDialog):
         table rather than reading it straight after construction.
         """
         if self._detect is not None and not self._detect["done"]:
-            return                       # one sweep at a time
-        state = {"done": False, "error": None, "plan": None}
+            self._again = True           # one sweep at a time; run it after
+            return
+        state = {"done": False, "error": None, "plan": None, "py": ("", "")}
         self._detect = state
         self._set_detecting()
 
@@ -152,7 +234,16 @@ class SolverInstallerDialog(QtWidgets.QDialog):
                 # install. Clearing it is WHY this is slow, so it belongs on
                 # the worker, not on the way in.
                 solvers.openfoam_clear_cache()
-                state["plan"] = solvers.install_plan()
+                plan = solvers.install_plan()
+                # openEMS's PYTHON, for its own row. Handed the openEMS
+                # result this sweep already has, so the binary is not
+                # probed twice.
+                oems = [i for i in plan["found"]
+                        + [m["info"] for m in plan["missing"]]
+                        if i.backend.key == "openems"]
+                state["py"] = solvers.openems_python_info(
+                    openems=oems[0] if oems else None)
+                state["plan"] = plan
             except Exception as exc:      # noqa: BLE001 — surfaced in the table
                 state["error"] = exc
             finally:
@@ -165,7 +256,9 @@ class SolverInstallerDialog(QtWidgets.QDialog):
         """Placeholder while the sweep runs — never an empty-looking table."""
         self.redetect_btn.setEnabled(False)
         self.table.setRowCount(1)
-        for col in range(4):
+        self._rows = []
+        self._path_buttons = {}
+        for col in range(self.table.columnCount()):
             self.table.setCellWidget(0, col, None)
             self.table.setItem(0, col, QtWidgets.QTableWidgetItem(""))
         self.table.setItem(0, 0, QtWidgets.QTableWidgetItem("Detecting…"))
@@ -180,6 +273,11 @@ class SolverInstallerDialog(QtWidgets.QDialog):
         self._detect_timer.stop()
         # A build/install owns the button while it runs; do not steal it back.
         self.redetect_btn.setEnabled(not self._busy_key)
+        if self._again:
+            # A save landed while this sweep ran; it may predate the save.
+            self._again = False
+            self.refresh()
+            return
         if state["error"] is not None:
             self.table.setRowCount(1)
             self.table.setItem(0, 0, QtWidgets.QTableWidgetItem("detection failed"))
@@ -187,13 +285,26 @@ class SolverInstallerDialog(QtWidgets.QDialog):
             FreeCAD.Console.PrintError(
                 "EMStudio: solver detection failed: {0}\n".format(state["error"]))
             return
-        self._populate(state["plan"])
+        self._last_plan = (state["plan"], state["py"])
+        self._populate(state["plan"], state["py"])
 
-    def _populate(self, plan):
-        """Fill the table from an already-computed plan. GUI thread only."""
+    def row_of(self, key):
+        """The table row showing ``key`` (a backend key, or
+        ``solvers.OPENEMS_PYTHON_KEY``), or -1."""
+        return self._rows.index(key) if key in self._rows else -1
+
+    def _populate(self, plan, py=("", "")):
+        """Fill the table from an already-computed plan. GUI thread only.
+
+        ``py`` is ``solvers.openems_python_info()``'s answer, shown on its
+        own row under openEMS.
+        """
         rows = [(info, None) for info in plan["found"]]
         rows += [(m["info"], m) for m in plan["missing"]]
         rows.sort(key=lambda r: list(solvers.BACKENDS).index(r[0].backend.key))
+        self._rows = [info.backend.key for info, _m in rows]
+        self._in_use = {info.backend.key: info.path for info, _m in rows}
+        self._path_buttons = {}
         # macOS gets a brew line, Linux an apt line; install_plan() guarantees
         # at most one is non-empty, so a Mac never sees a sudo apt command.
         pkg_line = plan.get("brew_line") or plan["apt_line"]
@@ -205,8 +316,15 @@ class SolverInstallerDialog(QtWidgets.QDialog):
         self.table.setRowCount(len(rows))
         for i, (info, miss) in enumerate(rows):
             b = info.backend
+            self.table.setCellWidget(i, 4, self._path_cell(b.key))
             self.table.setItem(i, 0, QtWidgets.QTableWidgetItem(b.label))
-            status = QtWidgets.QTableWidgetItem("found" if info.found else "MISSING")
+            # WHERE a found path came from, on the Status cell: the
+            # question a user with two installs (or a saved path being
+            # ignored) cannot answer from the path alone. Here, not in
+            # Details, because a long path elides and this must not.
+            status = QtWidgets.QTableWidgetItem(
+                "found via " + solvers.source_words(b.key, info.source)
+                if info.found else "MISSING")
             status.setForeground(QtGui.QBrush(
                 QtGui.QColor("darkgreen" if info.found else "darkred")))
             self.table.setItem(i, 1, status)
@@ -248,8 +366,15 @@ class SolverInstallerDialog(QtWidgets.QDialog):
                 note = solvers.openfoam_status_note()
                 if note:
                     detail = note
+            # A saved path the resolver SKIPPED (deleted, not executable…)
+            # is said first — otherwise the row shows another path, or a
+            # MISSING, with no word about the one the user chose.
+            saved_note = solvers.saved_path_note(b.key, info.source)
+            if saved_note:
+                detail = saved_note + "  " + detail
             item = QtWidgets.QTableWidgetItem(detail)
             item.setToolTip(detail if info.found else (miss or {}).get("steps", detail))
+            status.setToolTip(detail if info.found else "")
             self.table.setItem(i, 2, item)
 
             self.table.setCellWidget(i, 3, None)
@@ -306,6 +431,211 @@ class SolverInstallerDialog(QtWidgets.QDialog):
                 btn.clicked.connect(
                     lambda _=False: self._openfoam_install())
                 self.table.setCellWidget(i, 3, btn)
+
+        if "openems" in self._rows:
+            self._python_row(self._rows.index("openems") + 1, py)
+
+    def _python_row(self, row, py):
+        """openEMS's PYTHON, on its own row right under openEMS.
+
+        openEMS is the one backend driven through a python module, not a
+        program: a run needs the interpreter that can import CSXCAD and
+        openEMS, which the binary's row cannot show. Its field saves
+        ``solvers.OPENEMS_PYTHON_KEY``.
+        """
+        key = solvers.OPENEMS_PYTHON_KEY
+        path, source = py
+        self.table.insertRow(row)
+        self._rows.insert(row, key)
+        self._in_use[key] = path
+        self.table.setItem(row, 0, QtWidgets.QTableWidgetItem(
+            "openEMS Python (CSXCAD + openEMS modules)"))
+        status = QtWidgets.QTableWidgetItem(
+            "found via " + solvers.source_words(key, source) if path
+            else "MISSING")
+        status.setForeground(QtGui.QBrush(
+            QtGui.QColor("darkgreen" if path else "darkred")))
+        self.table.setItem(row, 1, status)
+        if path:
+            detail = path
+        else:
+            detail = ("No python with the openEMS modules found (looked for "
+                      "a venv beside openEMS). Browse… to the one that has "
+                      "them.")
+        saved_note = solvers.saved_path_note(key, source)
+        if saved_note:
+            detail = saved_note + "  " + detail
+        item = QtWidgets.QTableWidgetItem(detail)
+        item.setToolTip(detail)
+        self.table.setItem(row, 2, item)
+        self.table.setCellWidget(row, 3, None)
+        self.table.setCellWidget(row, 4, self._path_cell(key))
+
+    # -- the path field --------------------------------------------------------
+
+    def _path_cell(self, key):
+        """Browse… + Clear for one row — or, where the resolver reads no
+        path (OpenFOAM on Windows), a label that says so instead."""
+        why_not = solvers.path_field_note(key)
+        if why_not:
+            lab = QtWidgets.QLabel("set by its installer", self.table)
+            lab.setToolTip(why_not)
+            lab.setContentsMargins(6, 0, 6, 0)
+            return lab
+        cell = QtWidgets.QWidget(self.table)
+        lay = QtWidgets.QHBoxLayout(cell)
+        lay.setContentsMargins(4, 0, 4, 0)
+        lay.setSpacing(6)
+        saved = solvers.saved_path(key)
+        browse = QtWidgets.QPushButton("Browse…", cell)
+        browse.setToolTip(
+            "Choose the file EMStudio should use. It is checked first — "
+            "run the way Detect runs it — and saved only if it passes.")
+        clear = QtWidgets.QPushButton("Clear", cell)
+        clear.setEnabled(bool(saved))
+        clear.setToolTip(
+            "Forget your saved path ({0}) and search again.".format(saved)
+            if saved else "No saved path — this row was found by searching.")
+        browse.clicked.connect(lambda _=False, k=key: self._browse(k))
+        clear.clicked.connect(lambda _=False, k=key: self._clear(k))
+        lay.addWidget(browse)
+        lay.addWidget(clear)
+        self._path_buttons[key] = (browse, clear)
+        return cell
+
+    def _field_label(self, key):
+        if key == solvers.OPENEMS_PYTHON_KEY:
+            return "openEMS's Python"
+        return solvers.BACKENDS[key].label
+
+    def _file_dialog(self, key):
+        """The Browse… dialog for ``key``, configured but NOT shown, so a
+        gate can read what it was given.
+
+        ⚠ Qt's own dialog, never the platform's: on AJ's Linux window
+        manager the NATIVE file dialog opens BEHIND the main window, so the
+        app looks frozen behind a modal nobody can see (a "hang" chased for
+        a whole session in another of AJ's PySide apps, 2026-07-10). Qt's
+        dialog is a real modal child of this one and stacks on it;
+        ``_pick_file`` also raises it.
+        """
+        is_win = os.name == "nt"     # read now: the gate simulates Windows
+        if key == solvers.OPENEMS_PYTHON_KEY:
+            filters = (["Python (python.exe)", "Programs (*.exe)"] if is_win
+                       else ["Python (python python3 python3.*)"])
+        elif key == "openfoam":
+            filters = ["OpenFOAM environment (bashrc)"]
+        else:
+            b = solvers.BACKENDS[key]
+            # Windows: a program filter (.exe/.bat/.cmd, the suffixes the
+            # resolver tries there). Linux/macOS programs carry no suffix,
+            # so the filter is the names detection looks for — the bin
+            # folder then shows the right file and nothing else.
+            filters = (["Programs (*.exe *.bat *.cmd)"] if is_win else
+                       ["{0} ({1})".format(b.executables[0],
+                                           " ".join(b.executables))])
+        filters.append("All files (*)")
+        # Start where the user's own file is, else where the one in use
+        # is — but never inside an AppImage mount (FreeCAD 1.x's bundled
+        # gmsh): the dialog opened THERE, filtered to "gmsh", showed one
+        # file, and one click saved a path that is gone next launch
+        # (review, 2026-10-25). check_path refuses such a pick anyway; not
+        # starting there keeps the user from being steered into it.
+        start = next((p for p in (solvers.saved_path(key),
+                                  self._in_use.get(key, ""))
+                      if p and not solvers.is_ephemeral_path(p)),
+                     os.path.expanduser("~"))
+        if not os.path.isdir(start):
+            start = os.path.dirname(start)
+        fd = QtWidgets.QFileDialog(
+            self, "EMStudio — choose {0}".format(self._field_label(key)),
+            start if os.path.isdir(start) else os.path.expanduser("~"))
+        fd.setOption(QtWidgets.QFileDialog.DontUseNativeDialog, True)
+        fd.setFileMode(QtWidgets.QFileDialog.ExistingFile)
+        fd.setNameFilters(filters)
+        return fd
+
+    def _pick_file(self, key):
+        """Ask for a file. ``""`` on Cancel. (Stubbed by gui_smoke.)"""
+        fd = self._file_dialog(key)
+        # Raised AFTER exec() has shown it: raising a dialog that is not
+        # shown yet does nothing.
+        QtCore.QTimer.singleShot(0, fd.raise_)
+        QtCore.QTimer.singleShot(0, fd.activateWindow)
+        if fd.exec() != QtWidgets.QDialog.Accepted:
+            return ""
+        files = fd.selectedFiles()
+        return files[0] if files else ""
+
+    def _browse(self, key):
+        """Browse…: pick, CHECK off the GUI thread, save only on a pass."""
+        if self._check is not None and not self._check["done"]:
+            return                       # one check at a time
+        path = self._pick_file(key)
+        if not path:
+            return
+        state = {"done": False, "key": key, "path": path, "check": None}
+        self._check = state
+        row = self.row_of(key)
+        if row >= 0:
+            self.table.setItem(row, 2, QtWidgets.QTableWidgetItem(
+                "Checking {0} — running it the way Detect does…".format(path)))
+        for b, c in self._path_buttons.values():
+            b.setEnabled(False)
+            c.setEnabled(False)
+        self.redetect_btn.setEnabled(False)
+
+        def work():
+            try:
+                state["check"] = solvers.check_path(key, path)
+            except Exception as exc:      # noqa: BLE001 — check_path never
+                state["check"] = solvers.PathCheck(  # raises; belt + braces
+                    key, path, False, "The check itself failed: {0}".format(exc))
+            finally:
+                state["done"] = True
+
+        threading.Thread(target=work, daemon=True).start()
+        self._check_timer.start(100)
+
+    def _poll_check(self):
+        state = self._check
+        if state is None or not state["done"]:
+            return
+        self._check_timer.stop()
+        chk = state["check"]
+        label = self._field_label(state["key"])
+        if chk.ok:
+            solvers.save_path(chk)
+            self.log.appendPlainText(
+                "Saved the path for {0}: {1}".format(label, chk.reason))
+            FreeCAD.Console.PrintMessage(
+                "EMStudio: saved the path for {0}: {1}\n".format(label, chk.path))
+            self.refresh()
+            return
+        self.log.appendPlainText(
+            "NOT saved — {0}: {1}".format(label, chk.reason))
+        # What the row showed BEFORE the pick, read before _populate below
+        # rebuilds _in_use from the same sweep: a MISSING row (the issue
+        # reporter's case — openEMS not detected, then a wrong pick) must
+        # not be told its solver "is still found" (review, 2026-10-25).
+        was_found = bool(self._in_use.get(state["key"]))
+        if self._last_plan is not None:
+            self._populate(*self._last_plan)    # the rows as they were
+        self.redetect_btn.setEnabled(not self._busy_key)
+        QtWidgets.QMessageBox.warning(
+            self, "EMStudio — path not saved",
+            "{0}\n\nNothing was saved; {1} {2}.".format(
+                chk.reason, label, "is still found as before" if was_found
+                else "is still not found"))
+
+    def _clear(self, key):
+        """Clear: forget the saved path, then search again."""
+        old = solvers.saved_path(key)
+        solvers.clear_saved_path(key)
+        self.log.appendPlainText(
+            "Cleared the saved path for {0} ({1}); searching again.".format(
+                self._field_label(key), old or "none was saved"))
+        self.refresh()
 
     def _copy_apt(self):
         QtWidgets.QApplication.clipboard().setText(self.apt_edit.text())
@@ -572,6 +902,9 @@ class SolverInstallerDialog(QtWidgets.QDialog):
         # fires _poll_detect against a dialog whose widgets are being torn
         # down. Nothing to confirm with the user: detection has no side effect.
         self._detect_timer.stop()
+        # The same for a path check: its worker writes only its own dict,
+        # and nothing is saved unless _poll_check runs.
+        self._check_timer.stop()
         if self._busy_key:
             answer = QtWidgets.QMessageBox.question(
                 self, "EMStudio", "A build is still running — abort it?",
@@ -580,7 +913,31 @@ class SolverInstallerDialog(QtWidgets.QDialog):
                 event.ignore()
                 return
             self._abort()
+            self._wait_for_stop()
         super().closeEvent(event)
+
+    def _wait_for_stop(self):
+        """Hold the close until the aborted build has really stopped.
+
+        ⚠ Since 2026-10-19 ``abort()`` only ASKS: the build's worker thread
+        stops the step's whole process tree within 0.25 s, then gives it up
+        to ``base._KILL_GRACE_S`` to exit. This dialog is also closed when
+        FreeCAD QUITS, and the worker is a daemon thread that dies with
+        FreeCAD — so returning at once could quit before the stop was ever
+        sent, leaving the build running (reproduced by the review round:
+        a quit within 0.2 s of the abort, 5/5). Bounded: the grace plus 2 s.
+        """
+        state = self._state
+        if state is None:
+            return
+        from emstudio.solvers import base
+        deadline = time.monotonic() + base._KILL_GRACE_S + 2.0
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+        try:
+            while not state["done"] and time.monotonic() < deadline:
+                time.sleep(0.05)
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
 
 
 def maybe_show_first_run(parent=None):

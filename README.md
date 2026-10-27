@@ -5,7 +5,7 @@ engineering approachable**: guided workflows, real calculations, automatic
 meshing, validated solvers, and professional outputs (Touchstone, radiation
 patterns, build specs and BOMs).
 
-> **Status:** v1.14.0 — this line is checked against `package.xml` by the smoke
+> **Status:** v1.15.0 — this line is checked against `package.xml` by the smoke
 > test, so it cannot silently go stale.
 
 > 🎓 **For educational, hobbyist and experimental use — and under active
@@ -38,8 +38,8 @@ No solver code is linked or bundled; each runs under its own licence.
 
 | Backend | Method | Used for |
 |---|---|---|
-| **nec2c** | MoM | wire antennas, ground models, transmission lines |
-| **openEMS** | FDTD | full-wave 3-D antennas, PCB/microstrip S-parameters |
+| **nec2c** | MoM | wire antennas, ground models, transmission lines, lumped loads |
+| **openEMS** | FDTD | full-wave 3-D antennas, PCB/microstrip S-parameters, lumped loads across a gap or to ground |
 | **Elmer** | FEM | magnetics (2-D axisymmetric + general 3-D), thermal |
 | **AWS Palace** | FEM | cavity eigenmodes, driven wave/lumped ports |
 
@@ -72,6 +72,16 @@ agrees with an independent hand-graded mesh to within 0.02 in VSWR from 85 to
 105 MHz (3.62 against 3.51 at the 110 MHz band edge). The
 Results dialog shows a run's own warnings and notes, and its frequency cursor
 can be clicked or dragged.
+
+**Lumped loads (v1.15.0).** A loading coil, a trap, a resistor or a ferrite
+choke at a point on a wire (NEC-2: series or parallel R-L-C, or a fixed
+R + jX — every LPDA element included), and on openEMS as a line or a box across
+a gap. The run notes say where each load landed, and **Results ▸ Loads** gives
+each one's current, voltage, power and share of the delivered power at every
+swept frequency (`loads.csv` too) — the numbers a coil is chosen by. A wire end
+drawn onto the middle of another wire, which NEC-2 silently leaves
+unconnected, gets a run note with the fix. Tutorials 38 and 39 walk through
+both.
 
 Also: **VLF/LF/MF small-antenna analytics** — top-loading capacitance (hats,
 flat-tops, T/inverted-L), a radial-ground estimator with radial-count
@@ -161,8 +171,9 @@ Homebrew formula and are built from source. Detection looks in
 `/opt/homebrew/bin` (Apple Silicon), `/usr/local/bin` (Intel) and
 `/opt/local/bin` (MacPorts) as well as on `PATH`, so a brew-installed solver is
 found even though FreeCAD launched from Finder does not inherit your shell
-profile. If something is installed somewhere else entirely, set its path
-explicitly in the preferences or via `EMSTUDIO_<BACKEND>`.
+profile. If something is installed somewhere else entirely, choose it in
+**Setup ▸ Detect / Install Solvers** with that row's **Browse…** (since
+v1.15.0; it is checked before it is saved), or set `EMSTUDIO_<BACKEND>`.
 
 ## Documentation
 

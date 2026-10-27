@@ -509,6 +509,12 @@ monopole at exactly **twice** that for the same L/λ, and the Chu limit
 **R_r = 31171(A/λ²)²** and scales as **N²** — ten turns is a hundred times the
 radiation resistance.
 
+⛳ **Then put the coil on a solved mast.** Tutorial 38 does it on the shipped
+λ/10 mast at 100 kHz: **Analysis ▸ Lumped Load** places the loading coil, the
+run notes say where it landed, and the results' **Loads** tab splits the
+transmitter's power between the coil and the radiation — this tutorial's
+efficiency, read off a solve.
+
 **Prove it** — `tests/validation/small_antenna.py` (FAST tier, no solver). It
 asserts every closed form above against Balanis, plus the band picker that
 routes a VLF problem to the analytic path rather than to a field solver.
@@ -719,6 +725,19 @@ real defects in the column you are about to read.
 1. **Setup ▸ Detect / Install Solvers**.
 2. Read the table. Each backend is **probed**, not guessed from a version
    string: EMStudio runs the binary and checks it actually works.
+3. Installed one somewhere EMStudio does not search (say
+   `/usr/local/openEMS-custom`)? Press that row's **Browse…** and pick the
+   program itself (`…/bin/openEMS`, not the folder). It is run the way Detect
+   runs it and saved only if it is that solver. Try picking openEMS's own
+   `sar_calc` instead and watch it refused before it is even run: its file name
+   is not one Detect looks for — and its banner says "openEMS" too, which is why
+   the name is checked at all. **Clear** forgets the saved path and searches
+   again.
+4. Look at the row under openEMS, **openEMS Python**: the python whose modules
+   (CSXCAD, openEMS) a run imports, with its own Browse… and Clear. It is
+   checked by running the deck's own first lines under the environment a run
+   gets. The order is the same as every row's: **your saved python wins**, then
+   the `EMSTUDIO_OPENEMS_PYTHON` variable, then a venv beside openEMS.
 
 **You should see** a probed table. **The number to check is the version** —
 each one is parsed out of that backend's own `--version` output:
@@ -730,7 +749,7 @@ each one is parsed out of that backend's own `--version` output:
 | NEC2 (nec2c) | **1.3.1** |
 | openEMS | **0.37.0-rc1** |
 | FastHenry | **3.0.1** |
-| OpenFOAM | **2606** |
+| OpenFOAM | **2512** |
 | Palace | *(blank — it prints no version, and none is invented)* |
 
 ⚠⚠ **Elmer's is the one worth understanding.** `ElmerSolver --version` prints
@@ -749,7 +768,8 @@ would be reported back to us as fact.
 
 | column | what it tells you |
 |---|---|
-| where | the resolved path, so you know *which* copy was found |
+| where | the resolved path and *how* it was found — **found via** your saved path, an `EMSTUDIO_<KEY>` variable, PATH or a standard folder (for openEMS's Python also *venv beside openEMS*) — so you know *which* copy was found and why |
+| your path | **Browse…** / **Clear**: choose the program yourself (checked before it is saved) or forget your choice; OpenFOAM on Windows shows "set by its installer" instead |
 | which fork | ESI vs Foundation for OpenFOAM — they are not interchangeable |
 | tools present | the helpers a backend needs, not just the solver itself |
 | do function objects work | a ~1 s runtime probe |
@@ -759,6 +779,12 @@ v1912 package *installs perfectly* and then aborts with a `sha1` IOstream error
 the moment a function object runs. No version floor would catch that — only
 running it does. The dialog reports the failure and says what to install
 instead.
+
+⛳ **Since v1.15.0 `/opt/openEMS` is searched** (Linux and macOS), after the
+per-user `~/opt/openEMS`: an openEMS built there with upstream's
+`update_openEMS.sh /opt/openEMS --python` is found without a pick, and its
+venv's python with it. A saved path that has gone away is not used, and its row
+says so ("Your saved path … is not being used: it no longer exists").
 
 ⛳ **On Windows, Elmer, gmsh, NEC2, OpenFOAM, openEMS (since v1.8.0) and
 FastHenry (since v1.13.0, EMStudio's own CLI build) have guided install
@@ -790,6 +816,20 @@ actually reached, so "covered 0 of 7" can never read like a clean sweep.
 all six real strings, so it was decoration rather than a tested property. It is
 now pinned by a tool printing a **dotted** date (`built 2026.08.20, version
 1.2.3`), which is the case that separates the two.
+⛳ **Since v1.15.0 the same gate pins the path field** (49 more checks, 71 in
+all on Linux; seven are Linux/macOS only and three Windows only):
+`/opt/openEMS/bin` is searched and brings its venv's python with it; a saved
+path outranks the variable, PATH and the search, and one that has gone away
+falls through AND is said on the row; the openEMS python's order (saved, then
+the variable, then the venv); a pick is saved only when the solver's own probe
+runs and answers like that solver — a sibling tool whose banner names openEMS,
+a program inside FreeCAD's AppImage, one that cannot load, crashes or never
+answers, a bare number from anything but gmsh, and one that names the solver
+only by echoing its own path are all refused; and detection writes nothing,
+even with a solver planted where it must be found. Mutation-tested: every new
+check is failed by at least one mutant, all caught by named checks.
+`openfoam_setup.py` gates the bashrc field the same way (12 more checks, 78 in
+all), and `gui_smoke` presses Browse… and Clear in the real dialog.
 Also: `openfoam_setup.py` and `cht_setup.py` pin the fork detection and probe
 logic, and `gui_smoke` asserts the guided-install buttons appear on Windows.
 
@@ -972,7 +1012,7 @@ a real two-station service map.
 **Do**
 1. **Templates ▸ Template: Co-site Antenna Pair**, or place two antennas in one
    analysis.
-2. **Analysis ▸ Antenna Isolation Matrix**. It runs one NEC2 solve per element
+2. **System ▸ Antenna Isolation Matrix**. It runs one NEC2 solve per element
    and assembles the mutual-impedance matrix.
 
 **You should see**, for the shipped pair:
@@ -996,10 +1036,21 @@ lands **+29 dBm** in the neighbouring receiver, which is well past where any
 front end stays linear. Isolation is the number co-site design lives on, and
 close-spaced antennas do not give you much of it for free.
 
+⚠ **What the matrix will not take.** Its drive decks are its own, written one
+antenna at a time, and they carry no transmission line and no lumped load — so
+an analysis holding either is **refused by name before any solve**, rather
+than answered as if the line or the load were not there (until v1.15.0 a line
+was silently left out). An antenna fed through a line (an LPDA, a phased pair)
+therefore cannot be one of its antennas yet. A wire end drawn onto another
+wire gets the same junction note as Run Solver (tutorial 39), in the
+summary.
+
 **Prove it** — `tests/validation/isolation_nec2.py` (SOLVER tier). ⚠ It needs
 FreeCAD, so run it through the gate runner — `freecadcmd tests/run_gate.py
 tests/validation/isolation_nec2.py`. Run directly under plain `python3` it dies
-on a missing `FreeCAD` module, which looks like a defect and is not one.
+on a missing `FreeCAD` module, which looks like a defect and is not one. The
+same gate refuses an analysis holding a transmission line; the refusal of a
+lumped load is pinned in `tests/validation/lumped_load_nec2.py`.
 
 ---
 
@@ -1038,10 +1089,348 @@ d/a 7.90** is correct). The guard written to protect d/a could never fire on the
 path that needed it. Nothing looked wrong; the numbers were simply outside the
 kernel's validity.
 
+⛳ **Where the feed goes.** In free space, on the wire's middle edge — a centre
+feed. A solid standing on the ground (a whip drawn from z = 0), or a wire of
+several edges you drew standing on it, is fed at its **foot** once its solver
+has a ground plane — the edge standing on the ground, at its base — exactly as
+the same whip drawn as one curve is; fed on its middle edge instead it would
+be a gap in mid-air (43.0 + j189.9 Ω at 100 MHz on a 6-turn helical whip,
+against 32.7 + j128.8 Ω at its foot).
+
 **Prove it** — `tests/validation/antenna_from_selection.py` (SOLVER tier, runs
 under `freecadcmd`). It asserts the classification of solids and curves, every
-refusal above, and that a solid's radius is measured from geometry rather than
-requested from the user.
+refusal above, that a solid's radius is measured from geometry rather than
+requested from the user, and where the port goes: the middle edge in free
+space, the foot over a ground plane — for a solid and for a wire you drew.
+
+---
+
+## 38. Base-loading a VLF mast: the coil that makes it resonate, and where the power goes
+
+**Needs:** **NEC2** — `nec2c` on Linux and macOS; on Windows the one-click
+install in Solver Setup (nec2++, see *On Windows* below). EMStudio v1.15.0 or
+newer: **Analysis ▸ Lumped Load** is not in v1.14.0.
+
+⛳ **Where this picks up.** Tutorial 15 worked a 100 m mast at 30 kHz on paper:
+0.04 Ω of radiation resistance, a 48.5 mH coil to resonate it, and efficiency
+turned into an accounting problem. Here you put the coil on a SOLVED antenna,
+a λ/10 mast at 100 kHz — short enough to behave like a VLF antenna, long
+enough that the closed forms start to drift — and check every step against the
+solver: where the coil sits, what you type, what resonance does and does not
+buy, and where the power goes.
+
+**Do**
+1. Open `examples/monopole_vlf_100kHz.FCStd`: a **299.79 m** PEC mast (λ/10 at
+   100 kHz), **0.1 m** radius, fed at its base over a perfect (PEC image)
+   ground, swept **90–110 kHz** in 5 points.
+2. **Run Solver.** The Pattern Frequencies pop-up comes up first with one
+   pattern at every sweep point; press its **Run Solver**. It takes seconds.
+3. Open **Impedance** and click near 0.1 MHz. The cursor snaps to the 100 kHz
+   point and prints R and X.
+4. Work out the coil that cancels X: L = −X / (2πf) = 570.06 / (2π × 100 kHz)
+   = **0.9073 mH**.
+5. Click the mast in the 3-D view so its edge highlights, then **Analysis ▸
+   Lumped Load**. It creates **EMLoad** in *Monopole Analysis*. That edge
+   carries the feed, so the load goes on the feed segment, in series with the
+   source: base loading.
+6. In the property editor leave **LoadType** at *Series R-L-C*, type
+   **`0.9073 mH`** into **Inductance** (it is shown back as 907.30 µH, the same
+   value) and leave **Resistance** and **Capacitance** at 0.
+7. **Run Solver** again. Read the Impedance tab at 0.1 MHz, the summary line
+   under the plots, and the notes beneath it.
+8. Give the coil a loss: type **`2.85 Ohm`** into **Resistance** and run again.
+   That is ωL/Q for Q = 200 (570.1 / 200): an illustrative coil, chosen to make
+   the loss easy to see, not a measured one. Then open the **Loads** tab.
+
+**You should see**
+
+| step | quantity | gate window | reference run |
+|---|---|---|---|
+| 3, bare | Zin at 100 kHz | R **3.75–4.30 Ω**, X below **−400 Ω** | **4.021 − j570.06 Ω** |
+| 7, coil | Zin at 100 kHz | the bare Zin plus jωL, within 2e-4 of the two impedances' sizes + 0.01 Ω, at every swept frequency | **4.021 + j0.017 Ω** |
+| 7 | the placement note | the FEED segment, in series with the source | deck wire 1, segment 1; `0 + j570.1 ohm at 0.1 MHz` |
+| 8, lossy coil | Rin at 100 kHz | the bare R + 2.85 Ω (the same identity) | **6.871 Ω** |
+| 8 | Loads tab: the coil's share of the delivered power | 2.85 / (bare R + 2.85), within 1e-3 | **41.5 %** |
+| 8 | Loads tab: per 1 W delivered | the current is the source current | **0.381 A rms**, **308 V pk** across the coil |
+
+The step 7 note reads in full: `Load 'EMLoad' (Series R-L-C) on 'Monopole Wire'
+Edge1: at (0, 0, 1033.77) mm, on the FEED segment, in series with the source —
+deck wire 1, segment 1, 2068 mm long; 0 + j570.1 ohm at 0.1 MHz`. Read it before
+you believe the plots: it says where the coil went (the middle of the bottom
+2.07 m segment, the one standing on the ground plane) and what impedance NEC-2
+was actually handed.
+
+⛳ **Why the loaded R is exactly the bare R plus the coil's R.** NEC-2's source
+is a voltage across one segment, and Zin is that voltage over the segment's
+current. A load on the same segment is a second series drop, Z_L·I, on the same
+current, so
+
+```
+Zin(loaded) = Zin(bare) + Z_L        at every frequency, not only at resonance
+```
+
+That is why R stays at 4.021 Ω under a lossless coil, why X moves by exactly ωL
+at every swept point, and why the 2.85 Ω adds straight on. ⚠ It holds on the
+feed segment only. A coil part-way up the mast is not in series with the
+source, the current shape changes, and Zin stops being a sum (the manual's
+centre-loaded whip, §6k², needs about twice the base coil's inductance for the
+same resonance).
+
+⚠⚠ **Resonant is not matched.** 4.02 Ω on a 50 Ω port is Γ = (4.02 − 50) /
+(4.02 + 50) = −0.851: −1.40 dB, VSWR 12.4, and the summary line says *never
+matched in this band*. It is right. The coil cancels X and does nothing to R;
+on the Smith tab (tutorial 37) the locus crosses the real axis — resonance — far
+to the left of the centre. Getting 4 Ω up to 50 Ω is a separate network with
+losses of its own. And step 8's loss **"improves" the match**: 6.87 Ω gives
+−2.40 dB and VSWR 7.28, under the dialog's threshold of 10, so *never matched*
+goes away. Nothing got better: 41.5 % of the transmitter's power now heats the
+coil. A VSWR plot rewards loss, which is why a small antenna's efficiency is
+worked out from its resistances and never read off S11.
+
+⛳ **The Loads tab is the accounting tutorial 15 asked for.** The mast is PEC
+and the ground a perfect image, so the bare 4.021 Ω is all radiation
+resistance (closed form 40π²(h/λ)² = 3.948 Ω; NEC-2's figure carries the real
+current shape). The tab's budget line splits the delivered watt into the coil's
+41.5 % and **radiated 58.5 %** — R_r / (R_r + R_coil) = 4.021 / 6.871 — and the
+plot shows the coil's share across the sweep: it peaks at 90 kHz (47.0 % in the
+run note), where R_r is smallest. Type the transmitter's power into
+**Delivered power** and the table scales: at 1 kW the coil carries **12.1 A
+rms** with **9.7 kV peak** across it (the current with √1000, the power with
+1000). Those two are the numbers you buy the coil by — its current rating and
+its voltage breakdown — and the *Element stress* column splits the voltage
+between the coil's L and its R. The same figures are in `loads.csv` in the run
+folder, and the note under the summary gives them at one frequency:
+`Loads at 0.1 MHz (band centre: S11 flat), per 1 W delivered to the feed:
+'EMLoad' 41.5 % (0.381 A rms, 308 V pk).`
+
+⛳ **Tutorial 15's designer, on this mast.** **Tools ▸ Small-Antenna Designer
+(VLF/LF)** sizes the coil from the mast's static capacitance,
+C = 2πε₀h / (ln(2h/a) − 1): 2.17 nF for this 299.79 m mast of 0.1 m radius, so
+−735 Ω at 100 kHz and a **1.17 mH** coil — about 1.3 times what NEC-2 needs.
+The static model is right while h ≪ λ; at λ/10 the mast's own series
+inductance already cancels part of that reactance (NEC-2's −570 Ω), so the
+estimate overshoots and its coil would leave this antenna inductive at
+100 kHz. Use the designer to size the coil former; take the value from the
+solve.
+
+⚠⚠ **Type the unit, then let the notes check that you did.** Two slips the
+notes are built to catch, and what each looks like:
+
+* **The Ω symbol, from a script.** The property editor refuses `Ω`, but in the
+  Python console `load.Resistance = '2.85 Ω'` is accepted — as 2.85 µΩ:
+  FreeCAD does not read the symbol, and takes the 2.85 in its internal unit, a
+  millionth of an ohm. Rin stays at the
+  bare 4.021 Ω, and the run notes say so by name: `Load 'EMLoad': its
+  Resistance is only 2.85e-06 ohm, which adds next to nothing in series — check
+  its units.` (The property editor shows that Resistance as 0.00 Ohm.)
+* **A prefix slip.** `0.9073 uH` where you meant mH is a coil a thousand times
+  too small. X at 100 kHz moves from −570.06 to −569.49 Ω instead of to zero,
+  and the placement note says `0 + j0.5701 ohm` where it should say
+  `0 + j570.1 ohm`. There is no unit note this time: 0.57 Ω is a plausible
+  small coil, above the 0.1 Ω under which a series inductance is called a
+  probable slip. Read the impedance in the placement note; it is there for
+  exactly this.
+
+⚠ **0 means "element absent", NEC-2's convention.** In a series load a C of 0
+is *no capacitor*, a short, not a 0 F capacitor (which would be an open
+circuit). So a pure coil is L with R and C left at 0, which is what step 6
+does. In a parallel load a 0 removes that branch instead. A load with every
+value at 0 is refused rather than run, and so is a negative R, L or C.
+
+⛳ **Then put the real ground back.** Set Resistance back to 0, change
+*SolverNEC2*'s **GroundType** to *Finite (Sommerfeld)* (its defaults, εr 13 and
+σ 5 mS/m, are average ground) and run again. Rin at 100 kHz jumps to
+**79.62 Ω**, and the efficiency R_r / Rin, with R_r the perfect-ground 4.021 Ω,
+falls to **5.05 %**. The Loads tab now names the rest *radiated + absorbed by
+the ground*: NEC-2 cannot tell those two apart, so neither can the tab, and the
+efficiency is still yours to work out from the resistances. Next to that
+ground loss the coil's 2.85 Ω, which cost 41.5 % of the power over a perfect
+ground, is the smaller problem. That is tutorial 15's point, measured: at VLF
+the money goes into the ground system, not the mast.
+
+**What does not work yet, and what to watch**
+
+* **The segments around a load.** NEC-2's answer depends on them: the read-out
+  is only as good as segments either side of the load about as long as its
+  own. On this mast every segment is 2.07 m, the coil's included. On a
+  shorter, higher-frequency whip, raise `SegmentsPerWavelength` until
+  `case.nec` gives the wires either side of the load segments about as long as
+  its own, and check the numbers settle (User Manual §6k²).
+* **Changing the sweep changes the model.** The mast's segment count follows
+  the highest swept frequency, so keep 110 kHz as the top of the sweep or you
+  are solving a slightly different mast from the one above.
+* **openEMS takes loads differently.** There a load is a line drawn across a
+  GAP in the conductor (or a box over its whole cross-section); a load on a
+  NEC-2 wire edge in an openEMS analysis is refused rather than solved without
+  it. User Manual §6k², *Loads on openEMS*; gate `lumped_load_openems.py`.
+  Palace, the Antenna Isolation Matrix and the Pro Array Designer refuse an
+  analysis holding a load, for the same reason.
+* **A document with a load, opened in v1.14.0 or older, solves without it.**
+  The older workbench does not know the object.
+* **On Windows the NEC engine is nec2++ 2.3.4.** It handles loads by the same
+  rules (the same card, the same zero-means-absent convention, loads on one
+  segment adding) and solves the whole model as nec2c does at a frequency
+  14.55 ppm higher, so every resonance, the coil's included, sits about
+  15 ppm lower. The gate below passes on it (measured on the Windows VM).
+
+**Prove it** — `tests/validation/lumped_load_nec2.py` (SOLVER tier; run it
+through the gate runner: `freecadcmd tests/run_gate.py tests/validation/lumped_load_nec2.py`).
+Its anchors 1 and 2 pin the series identity at the feed, a whip fed at its base
+included, at every swept frequency and for all three load types, to the
+tolerance in the table; anchor 9 pins the placement note's segment, position
+and impedance against the gate's own arithmetic; section 9b opens a copy of
+this very example, puts this coil on it with its loss written `'2.85 Ω'` from a
+script, and requires the Resistance note quoted above, through Run as well;
+section 12a holds the Loads tab's share at the feed to R_L / (Re Zin_bare +
+R_L) within 1e-3 and its current to the source current NEC prints; 12e pins
+the finite-ground budget's *radiated + absorbed by the ground*.
+`tests/validation/monopole_nec2.py` solves this λ/10 mast from the template the
+example is generated from, and holds the bare window above and the finite
+ground's (R more than 5 Ω above the perfect-ground R, efficiency 0.5–40 %).
+`tests/validation/load_power_parse.py` (FAST) pins the read-out's arithmetic on
+real nec2c and nec2++ output. The match figures, the designer's coil and the
+1 kW scaling are arithmetic on those gated numbers, not separate checks.
+
+---
+
+## 39. A wire drawn onto another wire: the join NEC-2 cannot see
+
+**Needs:** **NEC2** (`nec2c`; Linux and macOS). On Windows EMStudio's nec2++
+refuses this drawing before it runs — see *On Windows* below.
+
+⛳ **Why this one matters.** Model a feed line in NEC-2 and you draw it the
+obvious way: a wire from the feed point. NEC-2 joins two wires only where
+segment ENDS meet, and a feed sits in the MIDDLE of its segment by
+construction, so the feed point is the one place on a dipole where nothing can
+ever be joined. NEC-2 does not say so. It solves the two wires as if they did
+not touch and hands back an answer that looks complete. EMStudio reads the deck
+it wrote and says so in the results. This tutorial is about recognising that
+note, and about why the numbers around it will not tell you on their own.
+
+**Do**
+1. Open `examples/dipole_300MHz.FCStd` (tutorial 2's dipole) and **File ▸ Save
+   As…** a copy, so the shipped file stays as it is.
+2. Draw the coax. In the **Part** workbench, **Part ▸ Primitives ▸ Create
+   primitives…**, type **Line**, start point **0, 0, 0** mm, end point
+   **−250, 0, 0** mm, **Create**. The dipole stands along Z with its feed at the
+   origin, so a coax leaving the feed at right angles runs along −X. 250 mm is a
+   quarter-wave at 300 MHz: the length at which an unbalanced feed does the
+   most, so the length that shows whether the join is there.
+3. Select the new **Line** in the tree, press **F2** and rename it **Coax
+   shield**. The note uses your names, not FreeCAD's.
+4. Switch to **EMStudio**, click the line in the 3-D view so its edge
+   highlights, then **Analysis ▸ EM Material**. That makes it a PEC wire in the
+   dipole's analysis; leave the default 1 mm radius. Skip this step and the
+   wire is not in the model at all: an edge in no material is left out of the
+   NEC-2 deck, and no note is given.
+5. **Run Solver**, and press **Run Solver** again in the Pattern Frequencies
+   pop-up. It recommends 11 patterns, every 20 MHz from 200 to 400 MHz.
+6. Read the note under the summary. Then open the **Currents** tab and drag its
+   slider across the band.
+
+**You should see** exactly one note, first under the summary:
+
+> 'Coax shield' Edge1 is NOT connected to 'Dipole Wire' Edge1: its end at
+> (0, 0, 0) mm lies part-way along a segment of 'Dipole Wire' Edge1, 8.79 mm
+> from that segment's nearest end, and NEC-2 joins wires only where segment
+> ENDS meet. NEC-2 solves the two as if they did not touch, so the results can
+> look plausible for a structure you did not draw. That segment carries the
+> FEED, and a feed sits in the middle of a segment, where nothing can join it:
+> give the feed its own short edge and join 'Coax shield' Edge1 at one END of
+> that edge. (Deck wire 2, end 1; inside wire 1, segment 14.)
+
+and, around it, tutorial 2's results, unchanged:
+
+| quantity | gate window | reference run |
+|---|---|---|
+| junction notes | exactly one, naming both edges, the point and the FEED fix | as quoted |
+| resonance | 290–303 MHz (tutorial 2's) | 296.3 MHz, as without the wire |
+| feed-point R | 64–79 Ω (tutorial 2's) | 71.9 Ω, as without the wire |
+| current on Coax shield | none: NEC-2 leaves its end free | flat on zero along its 14 segments, at every frequency the slider reaches |
+
+⛳ **Read the note's numbers: they say why.** EMStudio cut the 474.67 mm dipole
+into 27 segments of 17.58 mm and put the feed on the middle one, segment 14,
+which runs from z = −8.79 to +8.79 mm. The line's end at the origin sits inside
+that segment, 8.79 mm from either end, and NEC-2 joins only ends that meet
+within a thousandth of a segment. To NEC-2 the shield is a loose wire lying
+against the feed. The only trace of that in NEC-2's own output is a 0 in the
+I− column of the shield's first segment in its segmentation table; nothing
+warns.
+
+⚠ **Why the results look fine, and why that is the tell.** A braid bonded to
+one side of a dipole's feed is the textbook unbalanced feed: current returns
+down the outside of the shield, the feed-point impedance moves and the pattern
+skews. That is what baluns and chokes are for. Here nothing moved. Do not take
+the flat Currents trace as the diagnosis, though: this shield lies in the
+dipole's plane of symmetry, where even a loose wire picks up nothing. Run a
+loose coax parallel to an element, or down a mast, and it DOES pick up current
+by coupling — the plots look plausible, and the conducted common-mode current,
+the one a choke is there to stop, is simply missing. The note is the only
+warning you get.
+
+⛳ **The fix, and the choke recipe that needs it.** The note's numbers also say
+where a join can go: the feed segment ends at ±8.79 mm, so make those points
+vertices.
+
+* Redraw the dipole as one wire through (0, 0, −237.34), (0, 0, −8.79),
+  (0, 0, 8.79) and (0, 0, 237.34) mm — a Draft Wire through four points.
+* Give it the dipole's material on the **whole** wire: select it in the tree,
+  not in the 3-D view. A click there picks one edge, and edges picked one by
+  one each keep a lone edge's floor of three segments, which on the 17.58 mm
+  feed edge trips the thin-wire warning. (One way: delete **Wire (PEC)**,
+  select the new wire in the tree, **Analysis ▸ EM Material**, and set
+  WireRadius back to **2 mm**.)
+* Put the feed on its middle edge (Edge2): delete **Feed Port**, click that
+  edge in the 3-D view, **Analysis ▸ Lumped Port**. Its defaults, 50 Ω and
+  excited, are the example's.
+* Start the coax at **(0, 0, 8.79)** mm, the end of the feed edge on the side
+  the braid is soldered to.
+
+Run again: **no note**, and on the Currents tab the shield now carries current
+— the unbalanced feed you drew, in the model at last, with a common-mode
+current for a choke to stop — and Zin moves with it. The feed edge is exactly
+one segment long on purpose: a shorter one leaves a source segment shorter
+than its neighbours, which moves the answer by itself. The rest of the recipe —
+the shield's own material at the coax's outer radius, and a short edge in it
+carrying a **Parallel R-L-C** choke (tutorial 38 shows how a load is placed and
+read) — is in the User Manual, §6k² *Example: a choke on the coax*; §6d *Wires
+that touch in the drawing but not in NEC-2* covers the other cases the note
+handles. A choke on a shield NEC-2 has not joined changes nothing, because
+there is no conducted current for it to stop.
+
+**On Windows, and what does not work yet**
+
+* **Windows.** nec2++, the one-click engine there, refuses any wire that ENDS
+  part-way along another, so for EMStudio's own nec2++ build **Run Solver**
+  stops before the run — "nec2++, the NEC-2 engine this run would use, cannot
+  run this model as drawn" — naming both edges and the point (HELP.md,
+  troubleshooting; User Manual *Wires nec2++ refuses*). The fix above, where
+  ends meet ends, is the form nec2++ accepts.
+* **The multi-port tools say it too.** The Antenna Isolation Matrix (and the
+  co-site dialog's *From NEC2 matrix…*) and the Pro Array Designer put the same
+  note in their summaries.
+* **No command splits an edge or gives a feed its own edge.** The fix is a
+  redraw, and the material and port have to be moved to the new wire by hand.
+* **Not noted:** two wires that cross with neither ending there (an insulated
+  crossing is a real thing; nec2++ refuses one), and conductors that only touch
+  side by side, as a close-wound coil's turns do. Two wires drawn in the SAME
+  place — an edge listed twice, a copy, an overlap — are refused before the run
+  on every engine.
+
+**Prove it** — `tests/validation/wire_junction_nec2.py` (SOLVER tier; run it
+through the gate runner: `freecadcmd tests/run_gate.py tests/validation/wire_junction_nec2.py`).
+Its part 3 builds this case end to end — a shield drawn from a dipole's feed
+point — and requires ONE note naming both edges by Label, the point in mm and
+the FEED fix, with the note's distance and deck wire / end / segment equal to
+the gate's own arithmetic on the GW cards; nec2c's own segmentation table
+leaving that end free and the shield carrying ~0 A, through Run as well;
+and the corrected recipe (the feed on its own short edge, the shield at one END
+of it) giving no note, nec2c joining it and the shield carrying current. On
+nec2++ it requires the refusal before any solver process, naming the edges;
+part 5 the same note in the Antenna Isolation Matrix and the Array Designer.
+`tests/validation/dipole_nec2.py` holds tutorial 2's windows on the shipped
+dipole, and `tests/validation/nec2_connection_check.py` the refusal of wires
+drawn in the same place.
 
 ---
 
@@ -1370,9 +1759,24 @@ the suspicious result.
 no longer a log-periodic. The negative-Z0 crossed-line convention is
 load-bearing, and the gate regression-guards exactly that control.
 
+⛳ **A load on an element (v1.15.0).** Every LPDA element is a
+transmission-line end, and **Analysis ▸ Lumped Load** works there too: NEC-2
+puts the load in series with the element's WIRE, the line connecting across
+that segment's gap — so a 50 Ω part on the rear element is a resistor in the
+wire, not a termination across the line (that is the line's own `Y1` / `Y2`
+shunt admittance; the command warns when you put a load on a line end). On the
+fed element, where the source, the line and the load share one segment, the
+load is NOT in series with the source, and the run notes say so with the
+remedy. User Manual §6k².
+
 **Prove it** — `tests/validation/lpda_nec2.py`, which pins the band impedance
 and all three spot-frequency far fields against
-`docs/upstream/lpda-carrel-anchors.md`.
+`docs/upstream/lpda-carrel-anchors.md`. `tests/validation/lumped_load_nec2.py`
+(its section 11b) builds a 7-element LPDA from the same template and predicts
+its input impedance with a load on the rear, middle and fed elements by N-port
+theory from bare decks, and requires
+the wrong rules — the load across the line, ignored, or in series with the
+source — to miss.
 
 ## 30. Ground-wave coverage at LF/MF, where the ground is the circuit
 
@@ -2016,6 +2420,11 @@ radius is caught by *only* that cross-check.
 > the radiating domain that feeds it are reachable from the API and their
 > gates, not from a menu, so there is nothing yet to walk a user through. It
 > earns a tutorial the day it earns a Templates entry.
+> ⚠ Lumped loads on **openEMS** (v1.15.0) are covered in words only: tutorial
+> 38 says how they differ from NEC-2's and points at the manual and the gate
+> (`lumped_load_openems`), but no shipped example has the gap a load is drawn
+> across, so there is no gated number a user can reproduce yet. It earns its
+> own tutorial the day such an example ships.
 
 ⚠ **Do not quote a tutorial COUNT in prose anywhere** — not in a post, not in a
 README, not here. It goes stale the day the next one lands, and it already has:

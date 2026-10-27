@@ -4,8 +4,9 @@
 EMStudio drives external open-source solvers as isolated subprocesses (the CENOS
 licensing model: we never link or bundle GPL solver code). Before a backend can run we
 must locate its executable. This module is deliberately Qt-free and GUI-free so it can
-be exercised headlessly (``freecadcmd``, plain pytest) and reused by the preferences
-page and the guided installer later.
+be exercised headlessly (``freecadcmd``, plain pytest) and reused by Solver Setup
+(including its per-solver path field, which writes the preference below — only
+after the pick passes ``check_path``) and the guided installer.
 
 Resolution order for each binary:
 
@@ -13,7 +14,8 @@ Resolution order for each binary:
    (``User parameter:BaseApp/Preferences/Mod/EMStudio/<key>``), when FreeCAD is present.
 2. The ``EMSTUDIO_<KEY>`` environment variable.
 3. A plain ``shutil.which`` lookup on ``PATH``.
-4. A short list of common platform install locations.
+4. A short list of common platform install locations (``Backend.extra_dirs``,
+   e.g. ``~/opt/openEMS/bin`` then ``/opt/openEMS/bin`` for openEMS).
 
 Nothing here raises on a missing solver; callers inspect the returned
 :class:`SolverInfo` and surface guidance through the UI.
@@ -231,7 +233,12 @@ class SolverInfo:
     """Result of probing a :class:`Backend` on this machine."""
 
     backend: Backend
-    path: str = ""  # resolved absolute path, or "" if not found
+    # Resolved path, or "" if not found. find_backend's generic resolver makes
+    # it ABSOLUTE (see _absolute: every runner starts it from another folder);
+    # this comment has said "absolute" since v0.3.0 (2026-07-05), before any
+    # code made it so.
+    # OpenFOAM's is the bashrc its own resolver (setup/openfoam.py) chose.
+    path: str = ""
     version: str = ""  # first line of `--version` output, best effort
     source: str = ""  # how it was found: pref | env | path | probe
     found: bool = field(init=False, default=False)
@@ -287,7 +294,26 @@ BACKENDS = {
         ),
         homepage="https://www.openems.de/",
         extra_dirs=(
+            # The per-user prefix openEMS's own build instructions use
+            # (`update_openEMS.sh ~/opt/openEMS --python`). FIRST, so every
+            # install that resolved before /opt/openEMS was added below still
+            # resolves to the same binary: a box with both keeps the one the
+            # user built for themselves.
             os.path.expanduser("~/opt/openEMS/bin"),
+            # The SYSTEM-WIDE prefix: `update_openEMS.sh /opt/openEMS
+            # --python` puts the binary at /opt/openEMS/bin/openEMS and the
+            # python venv at /opt/openEMS/venv (build_python.sh's default
+            # venv dir is "venv" under the install path), so
+            # find_openems_python's venv-beside-the-binary probe finds that
+            # venv once this finds the binary. It was never probed: a Linux
+            # user with exactly this install reported "the setup does not
+            # detect that" (GitHub issue on EMStudioFree, 2026-10-21), and a
+            # private-namespace /opt/openEMS reproduced it here (2026-10-25:
+            # found=False, no python). POSIX only — on Windows "/opt/..." is
+            # a drive-relative path that names nothing an installer writes.
+            # No other system prefix is added: none has been reported or
+            # measured, and a guessed one is a folder nobody installs to.
+            *(() if os.name == "nt" else ("/opt/openEMS/bin",)),
             r"C:\opt\openEMS",
             r"C:\openEMS",
         ),
@@ -606,33 +632,89 @@ def _probe_version(path, version_args):
     real version lines begin with "-".
     """
     try:
-        out = subprocess.run(
-            [path, *version_args],
-            capture_output=True,
-            text=True,
-            creationflags=procutil.CREATE_NO_WINDOW,
-            timeout=10,
-        )
-        text = (out.stdout or out.stderr or "").strip()
-        for line in text.splitlines():
-            line = line.strip()
-            if not line or line.startswith("-"):
-                continue
-            if any(c.isdigit() for c in line) and "usage" not in line.lower() \
-                    and "option" not in line.lower():
-                return line[:70]
-        return ""
+        out = _run_version_probe(path, version_args)
+        return _first_version_line((out.stdout or out.stderr or "").strip())
     except Exception:
         return ""
+
+
+#: Seconds a version probe may take. The value detection has always used
+#: (ElmerSolver, the slowest, starts the solver and answers in ~0.7 s here).
+VERSION_PROBE_TIMEOUT_S = 10
+
+
+def _run_version_probe(path, version_args):
+    """The version probe's ONE subprocess call: ``[path, *version_args]``.
+
+    Shared by detection (:func:`_probe_version`) and by Solver Setup's path
+    field (:func:`validate_solver_path`), so a file the field accepts was run
+    exactly the way Detect runs it — the same arguments (``--help`` for
+    openEMS, NEVER ``--version``: see the BACKENDS entry, it aborts), the
+    same timeout, no console window on Windows. Raises what
+    ``subprocess.run`` raises; callers decide what a failure means.
+    """
+    return subprocess.run(
+        [path, *version_args],
+        capture_output=True,
+        text=True,
+        creationflags=procutil.CREATE_NO_WINDOW,
+        timeout=VERSION_PROBE_TIMEOUT_S,
+    )
+
+
+def _first_version_line(text):
+    """The first line of probe output that carries a digit and is not help
+    text (see :func:`_probe_version` for why each rule is there), or ""."""
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("-"):
+            continue
+        if any(c.isdigit() for c in line) and "usage" not in line.lower() \
+                and "option" not in line.lower():
+            return line[:70]
+    return ""
+
+
+#: The preference holding the openEMS PYTHON a user chose in Solver Setup
+#: (same group as the binaries, PREF_GROUP). Not a BACKENDS key: it is the
+#: interpreter the deck runs under, which the binary's resolver cannot find
+#: when the modules live anywhere but a venv beside the binary —
+#: update_openEMS.sh's "--python-venv-mode auto" reuses whatever venv was
+#: ACTIVE during the build, and "disable" installs into the system python.
+OPENEMS_PYTHON_KEY = "openems_python"
 
 
 def find_openems_python():
     """Interpreter carrying the openEMS/CSXCAD python modules, or None.
 
+    The path half of :func:`openems_python_info`; see it for the order.
+    """
+    return openems_python_info()[0] or None
+
+
+def openems_python_info(openems=None):
+    """``(interpreter, source)`` for openEMS's python, or ``("", "")``.
+
+    ``source`` is ``"env"``, ``"pref"`` or ``"venv"`` — the row Solver Setup
+    shows says which, so a user can tell their saved choice from a venv the
+    search found. ``openems`` is an already-probed ``find_backend("openems")``
+    result (Solver Setup passes the one its sweep made, so the binary is not
+    probed twice); omitted, it is probed here.
+
     openEMS is the one backend EMStudio drives through a PYTHON module rather
     than a CLI, so "is openEMS usable?" is a question about an interpreter, not
-    an executable. Order: ``EMSTUDIO_OPENEMS_PYTHON`` -> a venv beside the
+    an executable. Order: the interpreter saved in Solver Setup (preference
+    ``openems_python``) -> ``EMSTUDIO_OPENEMS_PYTHON`` -> a venv beside the
     detected openEMS binary (the layout the guided install produces) -> None.
+
+    The SAME order as every binary (find_backend: preference, then
+    environment), by AJ's ruling of 2026-10-25. The first build put the
+    variable first (it was the only override for two years); the ruling was
+    that one rule on every Solver Setup row beats an exception a user has to
+    remember. Nobody loses a setting: the saved field is new in v1.15.0, so
+    no existing setup has both, and a user who saves a python in the dialog
+    has just chosen it. A saved path that cannot be used falls through to
+    the variable, and the row says so (saved_path_note).
 
     It lives HERE, in the FreeCAD-free resolver, rather than in the openEMS
     runner: importing that runner drags in ``writer`` -> ``objects.analysis``
@@ -645,10 +727,20 @@ def find_openems_python():
     and only the POSIX one was ever checked — so a working Windows openEMS
     install could never be found.
     """
+    # The saved choice first. Only a FILE counts: a saved interpreter that
+    # has since been deleted (a venv rebuilt elsewhere) must fall through to
+    # the variable and the search rather than hand the runner a path that
+    # cannot start. Solver Setup tells the user it was skipped
+    # (saved_path_note), so the fall-through is not silent.
+    pref = _pref_path(OPENEMS_PYTHON_KEY)
+    if pref and os.path.isfile(pref):
+        # Absolute for the reason find_backend's paths are (see _absolute):
+        # the openEMS runner starts this interpreter IN the run's folder.
+        return _absolute(pref), "pref"
     env = os.environ.get("EMSTUDIO_OPENEMS_PYTHON", "")
     if env and os.path.isfile(env):
-        return env
-    info = find_backend("openems")
+        return _absolute(env), "env"
+    info = openems if openems is not None else find_backend("openems")
     if info.found:
         # TWO prefix candidates per binary (W1 of docs/OPENEMS_WINDOWS_PLAN.md):
         # the exe's OWN directory first — the FLAT layouts the Windows zip and
@@ -665,12 +757,88 @@ def find_openems_python():
                           ("venv", "bin", "python.exe")):
                 cand = os.path.join(prefix, *parts)
                 if os.path.isfile(cand):
-                    return cand
-    return None
+                    return cand, "venv"
+    return "", ""
+
+
+def _absolute(path):
+    """``path`` made absolute against the current directory; as given if it
+    already is, if it is empty, or if the working folder has been deleted.
+
+    ⚠ Every runner starts its solver IN the run's folder
+    (``SolverJob(..., cwd=workdir)``), and on Linux and macOS a relative
+    program path is looked up relative to THAT folder. So a solver found by a
+    relative path — a relative ``EMSTUDIO_<KEY>``, a relative path
+    preference (the solver's key under BaseApp/Preferences/Mod/EMStudio, set
+    in FreeCAD's parameter editor), or a relative PATH entry such as ``bin``
+    — was "found" (Solver Setup even showed its version: find_backend's file
+    check and the ``--version`` probe both run from the folder FreeCAD was
+    started from, its working folder) and then could not start: "could not
+    start elmbin/ElmerGrid: [Errno 2] No such file or directory", measured
+    2026-10-20 for every generic backend and on the real Elmer 3-D and
+    axisymmetric pipelines. Until then only the Elmer 3-D gmsh step made its
+    path absolute (gmsh_3d.mesh_3d).
+
+    The base is the working folder, the one the ``isfile``/``access`` checks
+    in find_backend have just used, so the result names the file that was
+    checked. That holds for a BARE name too (``EMSTUDIO_NEC2=nec2c``, the
+    file in the working folder): left bare, the run searches PATH for that
+    name instead, so it starts whatever program of that name PATH holds, or
+    none ("could not start", measured with a name PATH did not hold).
+
+    An absolute path is returned UNCHANGED, byte for byte — no normalising —
+    so every setup that works today runs, and is shown, exactly the path it
+    always was.
+    """
+    # An absolute path leaves here untouched. On Windows that guard is what
+    # keeps abspath (below) from tidying it; on Linux and macOS the join
+    # would hand it back as is anyway, and this also skips getcwd().
+    if not path or os.path.isabs(path):
+        return path
+    try:
+        if os.name == "nt":
+            # Windows (only): abspath. It collapses ".." by text, which is
+            # what Windows itself does to a path before the file system sees
+            # it, so it names the file the check found; and it is the only
+            # spelling that completes a drive-relative "C:bin\\x.exe" (each
+            # drive keeps its own working folder there).
+            return os.path.abspath(path)
+        # Linux AND macOS: the working folder JOINED on, nothing tidied.
+        # ⚠ Not abspath: that collapses "link/.." by text, but the kernel
+        # reads ".." after a symlinked folder as the parent of the link's
+        # TARGET. "link/../bin/nec2c" (link -> real/a/b) is real/a/bin/nec2c
+        # to the kernel and <here>/bin/nec2c to abspath — a file that does
+        # not exist, which Solver Setup then showed as found (no version)
+        # and every run failed to start (measured 2026-10-20 with nec2c, the
+        # review round). os.getcwd() is the PHYSICAL folder (no symlinks in
+        # it, on Linux and on macOS, both measured), so the joined text
+        # resolves exactly as the relative one just did.
+        return os.path.join(os.getcwd(), path)
+    except OSError:
+        # The working folder has been DELETED (FreeCAD started from a folder
+        # removed since). getcwd() then raises FileNotFoundError, yet the
+        # kernel still resolves "../bin/x" from it (Linux and macOS, both
+        # measured), so find_backend's check passed. Raising here would make
+        # Solver Setup show that error in place of EVERY solver (its worker
+        # catches it for the whole table); the path as given only fails this
+        # one solver's runs, with "could not start", as before the fix.
+        return path
+
+
+def _found(backend, path, source):
+    """The :class:`SolverInfo` for a hit: the path made absolute FIRST, so the
+    version Solver Setup shows is probed from the same file the runs start."""
+    path = _absolute(path)
+    return SolverInfo(backend, path, _probe_version(path, backend.version_args),
+                      source)
 
 
 def find_backend(key):
-    """Locate a single backend by registry key. Returns a :class:`SolverInfo`."""
+    """Locate a single backend by registry key. Returns a :class:`SolverInfo`.
+
+    The path of a hit is absolute (see ``_absolute``), whichever of the four
+    routes found it. OpenFOAM is resolved by its own module and is not.
+    """
     backend = BACKENDS[key]
 
     # OpenFOAM is a suite behind a sourced environment, not an executable —
@@ -686,21 +854,26 @@ def find_backend(key):
                               rich.source)
         return SolverInfo(backend, "")
 
+    # Every hit below goes through _found, which makes its path absolute: a
+    # relative one could not start from the run's folder (see _absolute).
+
     # 1) explicit FreeCAD preference
     pref = _pref_path(key)
     if pref and os.path.isfile(pref) and os.access(pref, os.X_OK):
-        return SolverInfo(backend, pref, _probe_version(pref, backend.version_args), "pref")
+        return _found(backend, pref, "pref")
 
     # 2) environment override
     env = os.environ.get("EMSTUDIO_" + key.upper(), "")
     if env and os.path.isfile(env) and os.access(env, os.X_OK):
-        return SolverInfo(backend, env, _probe_version(env, backend.version_args), "env")
+        return _found(backend, env, "env")
 
-    # 3) PATH lookup on each candidate name
+    # 3) PATH lookup on each candidate name. shutil.which returns a RELATIVE
+    #    path for a relative PATH entry ("bin" gives "bin/nec2c") and a bare
+    #    name for an empty one (a trailing ":" in PATH means "here").
     for name in backend.executables:
         hit = shutil.which(name)
         if hit:
-            return SolverInfo(backend, hit, _probe_version(hit, backend.version_args), "path")
+            return _found(backend, hit, "path")
 
     # 4) common platform-specific directories (probe .exe/.bat variants on
     #    Windows), plus the per-user managed dirs the guided Windows installer
@@ -712,9 +885,11 @@ def find_backend(key):
             for sfx in suffixes:
                 cand = os.path.join(directory, name + sfx)
                 if os.path.isfile(cand) and os.access(cand, os.X_OK):
-                    return SolverInfo(
-                        backend, cand, _probe_version(cand, backend.version_args), "probe"
-                    )
+                    # These folders are absolute as written; _found keeps
+                    # that true even if one is built from a relative value
+                    # (the managed dirs follow LOCALAPPDATA, which a user
+                    # could set to a relative path).
+                    return _found(backend, cand, "probe")
 
     return SolverInfo(backend, "")
 
@@ -734,6 +909,497 @@ def detect_all():
 def is_ephemeral_path(path):
     """True if a detected path lives in a transient location (AppImage mount)."""
     return path.startswith("/tmp/.mount_")
+
+
+# --- Solver Setup's path field ------------------------------------------------
+# A user with openEMS in /opt/openEMS asked for "a field, where you can add
+# the path to the installation" (GitHub issue on EMStudioFree, 2026-10-21).
+# The RESOLVER already honoured one — find_backend reads the backend's key
+# under PREF_GROUP before anything else — but nothing in the GUI could set
+# it: the only way in was Tools > Edit parameters, by hand, knowing the key.
+#
+# Everything the dialog needs lives HERE, Qt-free, so a FAST gate can drive
+# it with stand-ins and no FreeCAD: where a path came from, whether a pick is
+# the solver (validate_*), and the two preference writes. The dialog only
+# shows and asks.
+#
+# ⚠⚠ ONLY A PICK THAT PASSED ITS CHECK IS EVER WRITTEN (save_path takes the
+# PathCheck, not a path). Detection never writes — see the CAUTION on
+# detect_all: a detected path can be an AppImage mount that is gone next
+# launch, and a preference outranks everything, so a saved stale path would
+# shadow the next session's correct detection. A wrong saved path is worse
+# than none for the same reason: it is consulted FIRST.
+
+#: Words for where a path came from, shown on the Solver Setup row's
+#: Status cell ("found via ..."). The keys are the ``source`` values the
+#: resolvers return. SHORT on purpose: that cell is sized to its text so it
+#: never elides, and every word it takes is taken from the path beside it.
+_SOURCE_WORDS = {
+    "pref": "your saved path",
+    "path": "PATH",
+    "probe": "standard folder",
+    "venv": "venv beside openEMS",
+}
+
+#: Windows program suffixes a pick may carry — the ones find_backend's own
+#: probe tries there. Windows has no execute bit (os.access X_OK is true for
+#: any file that exists), so the suffix is what says "a program".
+_WIN_PROGRAM_SUFFIXES = (".exe", ".bat", ".cmd")
+
+#: A bare version as the WHOLE first line (gmsh's --version prints exactly
+#: "4.12.1", measured; it is the one backend whose probe never names itself).
+_BARE_VERSION = re.compile(r"^v?\d+(?:\.\d+)+\S*$")
+
+#: The backends whose probe answer may be a bare version INSTEAD of naming
+#: the program — gmsh alone. Every other backend's answer names itself
+#: (see version_number's table), so for them a bare number is no evidence
+#: at all: a script called openEMS that printed "1.0" was ACCEPTED as
+#: openEMS v1.0 while this rule covered every backend (review, 2026-10-25).
+_BARE_VERSION_KEYS = frozenset({"gmsh"})
+
+#: Exit codes after which a probe's output cannot vouch for the program:
+#: 126/127 are the dynamic loader's "cannot execute" / "not found" — what a
+#: binary missing one of its shared libraries returns, and the loader's
+#: message NAMES the binary, so its output would otherwise pass the
+#: identity check below.
+_POSIX_COULD_NOT_RUN = (126, 127)
+
+#: NTSTATUS error severity: Windows reports a process that died before or
+#: while running (0xC0000135 a missing DLL, 0xC000007B the wrong
+#: architecture, 0xC0000005 a crash) as a large positive exit code.
+_NTSTATUS_ERROR = 0xC0000000
+
+#: Seconds the openEMS python check may take to import the modules. The
+#: import is ~0.2 s here (venv on an NVMe disk, measured 2026-10-25), but
+#: the first import on Windows loads ~70 DLLs that an antivirus scans on
+#: first touch; generous, because it runs off the GUI thread and a refusal
+#: caused by a slow disk would be refusing a correct pick.
+OPENEMS_IMPORT_TIMEOUT_S = 60
+
+#: The names a python interpreter goes by: a venv's ``python``/``python3``,
+#: a versioned ``python3.12``, Windows' ``python.exe``/``pythonw.exe`` (the
+#: suffix is stripped there before matching). Case-insensitive: Windows and
+#: macOS file systems ignore case.
+_PYTHON_NAME = re.compile(r"^pythonw?(\d+(\.\d+)*)?$", re.I)
+
+#: Printed by the openEMS python check only after every import succeeded; a
+#: zero exit WITHOUT it (a wrapper that never ran the code) is not a pass.
+_OPENEMS_IMPORT_MARK = "EMSTUDIO-OPENEMS-IMPORT-OK"
+
+#: The deck's own Windows DLL wiring and imports, as writer.py writes them
+#: (its lines before ``sim_path = ...``), so the check imports the modules
+#: exactly the way a run will — on Windows the upstream wheels import only
+#: after os.add_dll_directory (see writer.py). REPEATED, not imported:
+#: writer.py needs FreeCAD and this module must not. The solver_versions
+#: gate reads writer.py's lines from ``import os, sys`` up to ``sim_path``
+#: and requires them to equal this tuple IN ORDER AND IN FULL — a line added
+#: there, or the DLL wiring moved below the imports, fails it. (It checked
+#: only that each line here appeared somewhere there until the review round,
+#: 2026-10-25: an extra import added to writer.py passed.)
+_OPENEMS_DECK_PREAMBLE = (
+    "import os, sys",
+    "if sys.platform == 'win32':",
+    "    for _d in (os.environ.get('EMSTUDIO_OPENEMS_DLL_DIR', ''),",
+    "               os.path.dirname(os.path.dirname(os.path.dirname(",
+    "                   os.path.abspath(sys.executable))))):",
+    "        if _d and os.path.isfile(os.path.join(_d, 'CSXCAD.dll')):",
+    "            os.add_dll_directory(_d)",
+    "import numpy as np",
+    "from CSXCAD import ContinuousStructure",
+    "from openEMS import openEMS",
+)
+
+
+@dataclass(frozen=True)
+class PathCheck:
+    """The verdict on a path picked in Solver Setup.
+
+    ``reason`` is plain words either way: on a refusal it is what the user
+    is told (and nothing is saved); on a pass, what was accepted.
+    """
+
+    key: str        # backend key, or OPENEMS_PYTHON_KEY
+    path: str       # exactly as picked
+    ok: bool
+    reason: str
+    version: str = ""
+
+
+def source_words(key, source):
+    """Where a path in use came from, in words for the Solver Setup row."""
+    if source == "env":
+        return ("EMSTUDIO_OPENEMS_PYTHON" if key == OPENEMS_PYTHON_KEY
+                else "EMSTUDIO_" + key.upper())
+    if source in _SOURCE_WORDS:
+        return _SOURCE_WORDS[source]
+    # OpenFOAM's own discovery sources (setup/openfoam.py OpenFoamInfo).
+    if source.startswith("wsl:"):
+        return "WSL distro " + source.split(":", 1)[1]
+    if source.startswith("win-native:"):
+        return "native install"
+    if source in ("apt-esi", "apt-foundation", "distro", "source", "app"):
+        return _SOURCE_WORDS["probe"]
+    return source
+
+
+def path_field_note(key):
+    """``""`` when Solver Setup offers a path field for ``key``; otherwise
+    the reason it does not, in words for the row.
+
+    Only OpenFOAM on Windows has none. Its resolver reads the ``openfoam``
+    preference as a bashrc path on Linux and macOS only (find_openfoam's
+    ``os.name != "nt"`` guard): on Windows the install is EMStudio's own
+    native tree or a WSL2 distro, found where its installer put it, and a
+    bashrc path names nothing Windows can source. A field there would save
+    a value nothing reads — a control that does nothing.
+    """
+    if key == "openfoam" and os.name == "nt":
+        return ("On Windows OpenFOAM is found where its installer put it "
+                "(EMStudio's native install, or its WSL2 distro); a bashrc "
+                "path is only read on Linux and macOS.")
+    return ""
+
+
+def saved_path(key):
+    """The path saved in Solver Setup for ``key`` (``""`` if none)."""
+    return _pref_path(key)
+
+
+def saved_path_note(key, source):
+    """One sentence when a SAVED path exists but is not the one in use.
+
+    Every resolver silently skips a saved path it cannot use (deleted, not
+    executable) and carries on searching — correct for the run, and exactly
+    the silent absence this project keeps paying for in the dialog: the row
+    would show some other path with no word about the one the user saved.
+    """
+    saved = _pref_path(key)
+    if not saved or source == "pref":
+        return ""
+    if key == "openfoam" and os.name == "nt":
+        # This row has NO Browse…/Clear on Windows (path_field_note), so the
+        # common tail below would send the user to buttons that are not
+        # there (review, 2026-10-25). The value is harmless — nothing reads
+        # it on Windows — and only a hand edit can have put it there, so
+        # the hand route out is named instead.
+        return ("Your saved path {0} is not being used: a bashrc path is "
+                "not read on Windows. It does no harm; to remove it, delete "
+                "the 'openfoam' entry under Tools ▸ Edit parameters… ▸ "
+                "BaseApp/Preferences/Mod/EMStudio.".format(saved))
+    # No "the variable comes first" case: since 2026-10-25 a usable saved
+    # python always wins (openems_python_info), so a saved path that is not
+    # in use is one the file checks below can name.
+    if not os.path.exists(saved):
+        why = "it no longer exists"
+    elif os.path.isdir(saved):
+        why = "it is a folder, not a file"
+    elif key == "openfoam":
+        why = "OpenFOAM's own check did not accept it"
+    elif key != OPENEMS_PYTHON_KEY and not os.access(saved, os.X_OK):
+        why = "it is not executable"
+    else:
+        why = "it was not usable"
+    return ("Your saved path {0} is not being used: {1}. Clear it, or "
+            "Browse… to another.".format(saved, why))
+
+
+def _refuse(key, path, reason):
+    return PathCheck(key, path, False, reason)
+
+
+def _file_refusal(key, path, program=True):
+    """The refusal for a path that is not a runnable file, or None."""
+    if not path:
+        return _refuse(key, path, "No file was chosen.")
+    # FIRST, before anything else is looked at or run: a file inside an
+    # AppImage's mount. FreeCAD 1.x's AppImage mounts itself at
+    # /tmp/.mount_<random> — a NEW folder every launch — and its bundled
+    # tools (gmsh) live there, which is exactly the path the CAUTION on
+    # detect_all says must never become a preference. Measured in review
+    # (2026-10-25, the 1.1.4 AppImage): find_backend('gmsh') answered
+    # /tmp/.mount_FreeCA…/usr/bin/gmsh, this check ACCEPTED it, and from
+    # the next launch the row said the saved path "no longer exists" in
+    # every session until the user pressed Clear. The rule is this
+    # module's own (is_ephemeral_path), on the path as picked and as made
+    # absolute (a relative pick resolves against FreeCAD's working folder).
+    if is_ephemeral_path(path) or is_ephemeral_path(os.path.abspath(path)):
+        return _refuse(key, path, (
+            "{0} is inside FreeCAD's AppImage, which is mounted at a new "
+            "folder every launch, so it cannot be saved. Choose a copy "
+            "installed on the system; while FreeCAD runs from the AppImage, "
+            "Detect still finds the bundled one for that session.").format(
+                path))
+    if os.path.isdir(path):
+        return _refuse(key, path, "{0} is a folder. Choose the program file "
+                       "inside it.".format(path))
+    if not os.path.isfile(path):
+        return _refuse(key, path, "{0} does not exist.".format(path))
+    if not program:
+        return None
+    if os.name == "nt":
+        if os.path.splitext(path)[1].lower() not in _WIN_PROGRAM_SUFFIXES:
+            return _refuse(key, path, "{0} is not a program Windows can run "
+                           "(it should end in .exe).".format(
+                               os.path.basename(path)))
+    elif not os.access(path, os.X_OK):
+        return _refuse(key, path, "{0} is not executable. If it is the right "
+                       "file, make it executable (chmod +x) and choose it "
+                       "again.".format(path))
+    return None
+
+
+def _ran_badly(path, args, rc, text):
+    """Why a probe's exit says the program did not really run, or ""."""
+    shown = "{0} {1}".format(os.path.basename(path), " ".join(args)).strip()
+    first = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+    if rc < 0:
+        from emstudio.solvers.base import describe_exit
+        return "it crashed answering `{0}`{1}.".format(
+            shown, describe_exit(rc) or " (signal {0})".format(-rc))
+    if os.name != "nt" and rc in _POSIX_COULD_NOT_RUN:
+        return "it could not run here (exit {0}): {1}".format(
+            rc, first or "no message")
+    if os.name == "nt" and (rc & 0xFFFFFFFF) >= _NTSTATUS_ERROR:
+        return ("it could not run here (exit 0x{0:08X}; on Windows that is "
+                "usually a DLL it needs that is missing).".format(
+                    rc & 0xFFFFFFFF))
+    return ""
+
+
+def validate_solver_path(key, path):
+    """Is ``path`` this backend's program? A :class:`PathCheck`. Never raises.
+
+    Refuses, in words, unless ALL of these hold:
+
+    1. it is a file (not a folder) that exists, and not inside an AppImage
+       mount (a new folder every launch — see ``_file_refusal``);
+    2. it can be run: executable on Linux/macOS, a ``.exe``/``.bat``/``.cmd``
+       on Windows;
+    3. it has a name detection itself looks for (``Backend.executables``;
+       ``.exe`` etc. allowed on Windows) — measured necessary, not
+       pedantry: openEMS's own ``sar_calc --help`` prints "SAR calculation
+       for openEMS" and ``nf2ff --help`` "... transformation for openEMS",
+       and ``ElmerGrid --version`` names Elmer, so no output-only rule could
+       tell them from the solver (2026-10-25);
+    4. the solver's OWN version probe runs it (``_run_version_probe``: the
+       same arguments and timeout detection uses) and it answers: started,
+       finished in time, not crashed, not a loader failure;
+    5. the answer identifies it: names the program (path removed first, so
+       a loader message quoting the path cannot pass), or — for gmsh ONLY,
+       whose answer never names itself — is a bare version number.
+    """
+    try:
+        return _validate_solver_path(key, path)
+    except Exception as exc:                  # noqa: BLE001 — the verdict
+        return _refuse(key, path, "The check itself failed: {0}".format(exc))
+
+
+def _validate_solver_path(key, path):
+    backend = BACKENDS[key]
+    path = (path or "").strip()
+    refused = _file_refusal(key, path)
+    if refused is not None:
+        return refused
+    base = os.path.basename(path)
+    name = os.path.splitext(base)[0] if os.name == "nt" else base
+    # Windows and macOS file systems ignore case by default, so a name that
+    # differs only in case IS the file detection would have found there.
+    fold = os.name == "nt" or _is_mac()
+    wanted = [n.lower() if fold else n for n in backend.executables]
+    if (name.lower() if fold else name) not in wanted:
+        return _refuse(key, path, (
+            "EMStudio runs {0} as {1}, and this file is called {2}. Choose "
+            "the {3} program itself.").format(
+                backend.label, " or ".join(backend.executables), base,
+                backend.executables[0]))
+    args = list(backend.version_args)
+    shown = "{0} {1}".format(base, " ".join(args)).strip()
+    try:
+        out = _run_version_probe(path, args)
+    except subprocess.TimeoutExpired:
+        return _refuse(key, path, "{0} did not answer `{1}` within {2} s, so "
+                       "it was not saved.".format(path, shown,
+                                                  VERSION_PROBE_TIMEOUT_S))
+    except OSError as exc:
+        # e.g. "[Errno 8] Exec format error": built for another kind of
+        # computer, or a script whose interpreter line names nothing.
+        return _refuse(key, path, "{0} could not be started: {1}".format(
+            path, exc))
+    text = "\n".join(s for s in (out.stdout, out.stderr) if s)
+    bad = _ran_badly(path, args, out.returncode, text)
+    if bad:
+        return _refuse(key, path, "{0} is not usable: {1}".format(path, bad))
+    # Identity. The path is cut out FIRST: loaders and some solvers
+    # (FastHenry's usage line) echo argv[0], and the path holds the
+    # program's own name. Spaces, "_" and "-" are squashed so Elmer's
+    # "ELMER SOLVER (v 26.2)" banner matches "ElmerSolver". On Windows and
+    # macOS the path is cut regardless of case: the file system ignores it,
+    # so a program may echo its own path in a case the pick did not use.
+    def squash(s):
+        return re.sub(r"[\s_\-]+", "", s).lower()
+    said = text
+    for spelled in {path, os.path.abspath(path)}:
+        said = re.sub(re.escape(spelled), "", said, flags=re.I if fold else 0)
+    names = [squash(os.path.splitext(n)[0]) for n in backend.executables]
+    first = next((ln.strip() for ln in (out.stdout or "").splitlines()
+                  if ln.strip()), "")
+    # The bare-number escape is gmsh's ONLY (_BARE_VERSION_KEYS): for any
+    # other backend a lone number proves nothing about what answered.
+    if not any(n and n in squash(said) for n in names) \
+            and not (key in _BARE_VERSION_KEYS and _BARE_VERSION.match(first)):
+        return _refuse(key, path, (
+            "{0} ran, but its answer to `{1}` does not mention {2}, so it "
+            "does not look like {2}{3}").format(
+                path, shown, backend.executables[0],
+                (": " + first[:80]) if first else " (it printed nothing)."))
+    version = version_number(_first_version_line(
+        (out.stdout or out.stderr or "").strip()))
+    return PathCheck(key, path, True, "{0}{1} — {2}".format(
+        backend.label, (" v" + version) if version else "", path), version)
+
+
+def validate_openems_python(path):
+    """Can ``path`` run an openEMS deck? A :class:`PathCheck`. Never raises.
+
+    The check is the deck's own first lines (``_OPENEMS_DECK_PREAMBLE``:
+    the Windows DLL wiring, numpy, CSXCAD, openEMS) run by that interpreter
+    with the environment the runner gives it (``foreign_python_env`` — under
+    the FreeCAD 1.1.4 AppImage an inherited PYTHONHOME kills a venv python
+    before its first line, measured 2026-10-17, so a check without it would
+    refuse a correct pick there). A pass needs a python's NAME (checked
+    before anything runs), exit 0, AND the marker the code prints after the
+    last import.
+    """
+    key = OPENEMS_PYTHON_KEY
+    try:
+        path = (path or "").strip()
+        refused = _file_refusal(key, path)
+        if refused is not None:
+            return refused
+        # A python, by NAME, before anything is run with "-c": the check
+        # hands the file python source code, and a program that is not a
+        # python takes "-c" as an option it does not know. Measured
+        # 2026-10-25: the openEMS binary picked here ABORTED on "-c"
+        # (SIGABRT, a core dump kept by systemd-coredump — the very crash
+        # the openEMS --help probe exists to avoid).
+        base = os.path.basename(path)
+        stem = os.path.splitext(base)[0] if os.name == "nt" else base
+        if not _PYTHON_NAME.match(stem):
+            return _refuse(key, path, (
+                "{0} is not a python interpreter (EMStudio needs the python "
+                "the openEMS modules were installed for — usually "
+                "<openEMS prefix>/venv/bin/python, or venv\\Scripts\\"
+                "python.exe on Windows).").format(base))
+        from emstudio.solvers.base import foreign_python_env
+        code = "\n".join(_OPENEMS_DECK_PREAMBLE + (
+            "import openEMS as _m",
+            "print({0!r}, getattr(_m, '__version__', ''))".format(
+                _OPENEMS_IMPORT_MARK),))
+        try:
+            out = subprocess.run(
+                [path, "-c", code], capture_output=True, text=True,
+                stdin=subprocess.DEVNULL,
+                env=foreign_python_env(os.environ),
+                creationflags=procutil.CREATE_NO_WINDOW,
+                timeout=OPENEMS_IMPORT_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            return _refuse(key, path, "{0} did not finish importing the "
+                           "openEMS modules within {1} s.".format(
+                               path, OPENEMS_IMPORT_TIMEOUT_S))
+        except OSError as exc:
+            return _refuse(key, path, "{0} could not be started: {1}".format(
+                path, exc))
+        mark = next((ln for ln in (out.stdout or "").splitlines()
+                     if ln.startswith(_OPENEMS_IMPORT_MARK)), None)
+        if out.returncode != 0 or mark is None:
+            last = [ln.strip() for ln in (out.stderr or "").splitlines()
+                    if ln.strip()]
+            why = last[-1] if last else "exit {0} and no answer".format(
+                out.returncode)
+            # Windows' "DLL load failed" means the modules ARE installed for
+            # this python but openEMS's DLLs were not found — the deck (and
+            # so this check) looks for CSXCAD.dll only three folders above
+            # the interpreter (the venv-beside-openEMS layout the guided
+            # install makes) or in EMSTUDIO_OPENEMS_DLL_DIR. A python kept
+            # anywhere else is refused with only the import's own words
+            # unless the remedy is said here (review, 2026-10-25).
+            if "DLL load failed" in why:
+                why += (" — openEMS's DLLs were not found. A run looks for "
+                        "CSXCAD.dll three folders above this python (a venv "
+                        "inside the openEMS folder) or in the folder named "
+                        "by the EMSTUDIO_OPENEMS_DLL_DIR variable.")
+            return _refuse(key, path, (
+                "{0} cannot run an openEMS model: {1}").format(path, why))
+        version = mark[len(_OPENEMS_IMPORT_MARK):].strip()
+        return PathCheck(key, path, True, "python with openEMS{0} — {1}".format(
+            (" " + version) if version else "", path), version)
+    except Exception as exc:                  # noqa: BLE001 — the verdict
+        return _refuse(key, path, "The check itself failed: {0}".format(exc))
+
+
+def validate_openfoam_bashrc(path):
+    """Is ``path`` an OpenFOAM ``etc/bashrc`` EMStudio can drive?
+
+    Refused unless OpenFOAM's OWN discovery, run on exactly this file the
+    way it would run on it as the ``openfoam`` preference
+    (``openfoam.inspect_bashrc``: fork, required tools, and the runtime
+    probe that runs a function object), calls it USABLE. Saving anything
+    less would be worse than saving nothing: that preference REPLACES the
+    search AND the EMSTUDIO_OPENFOAM variable (find_openfoam looks no
+    further once it names a file — the order every other backend has), so
+    a Foundation or defective bashrc there would hide a working install.
+    """
+    key = "openfoam"
+    try:
+        note = path_field_note(key)
+        if note:
+            return _refuse(key, path, note)
+        path = (path or "").strip()
+        refused = _file_refusal(key, path, program=False)
+        if refused is not None:
+            return refused
+        info = _openfoam.inspect_bashrc(path)
+        if not info.version:
+            return _refuse(key, path, (
+                "{0} does not look like an OpenFOAM etc/bashrc: it sets no "
+                "WM_PROJECT_VERSION.").format(path))
+        if not info.usable:
+            return _refuse(key, path, _openfoam.note_for(info) or (
+                "{0} is not usable.".format(path)))
+        return PathCheck(key, path, True, "{0} — {1}".format(
+            info.describe(), path), info.version)
+    except Exception as exc:                  # noqa: BLE001 — the verdict
+        return _refuse(key, path, "The check itself failed: {0}".format(exc))
+
+
+def check_path(key, path):
+    """The check for whichever field ``key`` names (dispatch only)."""
+    if key == OPENEMS_PYTHON_KEY:
+        return validate_openems_python(path)
+    if key == "openfoam":
+        return validate_openfoam_bashrc(path)
+    return validate_solver_path(key, path)
+
+
+def _params():
+    import FreeCAD  # noqa: PLC0415  (only the dialog writes; it has FreeCAD)
+    return FreeCAD.ParamGet(PREF_GROUP)
+
+
+def save_path(check):
+    """Save a pick that PASSED its check. The ONLY writer of these keys.
+
+    Takes the :class:`PathCheck`, not a path, so nothing can be saved that
+    was not checked: a refused or forged check raises instead of writing.
+    """
+    if not (isinstance(check, PathCheck) and check.ok and check.path):
+        raise ValueError("only a pick that passed its check can be saved")
+    _params().SetString(check.key, check.path)
+
+
+def clear_saved_path(key):
+    """Remove the saved path for ``key`` (the resolver searches again)."""
+    _params().RemString(key)
 
 
 def openfoam_status_note():

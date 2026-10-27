@@ -29,6 +29,24 @@ What this pins
    test is deliberately NOT used and must not be reintroduced: it reports
    EMStudio's own closed template tube as genus-0, because OCC's seam edges
    break the naive V-E+F count (measured, same day).
+
+Pass: exit 0 and 'COIL INDUCTANCE GATE PASSED'.
+
+What may be a skip, and what may not
+------------------------------------
+Only an ABSENT backend (ElmerSolver or gmsh, PROBED UP FRONT by
+``missing_backends``) may be reported as "not run": the gate then prints
+'COIL INDUCTANCE GATE SKIPPED' and exits 2, never the PASS token. Anything
+else the live solve raises is a FAILURE.
+
+⚠ Until 2026-10-20 the live tier sat inside a bare ``except Exception``:
+every failure of the real solve was printed as "skip  live tier — 3-D Elmer
+run unavailable", its five checks never ran, and the gate printed COIL
+INDUCTANCE GATE PASSED with exit 0 on the eight pure checks alone (measured
+with the solve made to raise, Elmer and gmsh installed:
+build-logs/test-gaps-2026-10-20/). The exception type cannot tell a missing
+ElmerSolver from a failed solve (both are ``SolverError``), so the question
+is asked directly, as solenoid3d_elmer.py and whitney3d_elmer.py do.
 """
 
 from __future__ import annotations
@@ -215,21 +233,42 @@ def gate_pure():
           "genus" not in deck.lower())
 
 
+#: The backends the live tier drives. ``run_model3d`` meshes with gmsh, then
+#: converts and solves with the Elmer suite — the absence of either is the
+#: ONLY condition that may be reported as "not run" rather than as a failure.
+_LIVE_BACKENDS = ("elmer", "gmsh")
+
+
+def missing_backends():
+    """Backend keys the live tier needs and this box does not have —
+    probed up front, because the same ``SolverError`` means "ElmerSolver is
+    not installed" and "ElmerSolver failed" (see the module docstring)."""
+    from emstudio.setup import solvers as solver_setup
+    return [k for k in _LIVE_BACKENDS
+            if not solver_setup.find_backend(k).found]
+
+
 def gate_live():
-    """The real solve: L against the analytic loop."""
+    """The real solve: L against the analytic loop. Returns a skip REASON,
+    or None if it ran."""
     from emstudio.solvers.elmer.runner3d import run_model3d
 
-    try:
-        res = run_model3d(ring_model(), workdir=None)
-    except Exception as exc:                                    # noqa: BLE001
-        print("  skip  live tier — 3-D Elmer run unavailable: {0}".format(exc))
-        return
+    missing = missing_backends()
+    if missing:
+        reason = "backend(s) not installed: {0}".format(", ".join(missing))
+        print("  SKIP  live tier NOT RUN — {0}".format(reason))
+        return reason
+
+    # No try/except: with the backends present, a solve that raises IS a
+    # failure of this gate. It propagates out of main() and the interpreter
+    # exits non-zero with the traceback.
+    res = run_model3d(ring_model(), workdir=None)
 
     W = res.get("energy_j")
     check("the run reports a field energy (not the old hard-coded 0.0)",
           W is not None and W > 0.0, W)
     if W is None:
-        return
+        return None     # that check FAILED above; L cannot be formed
     L_fem = 2.0 * W / (I_A * I_A)
     L_ana = analytic_loop_h(R_M, C_M)
     err = L_fem / L_ana - 1.0
@@ -251,18 +290,32 @@ def gate_live():
               frac, warn[0][:40] if warn else "no warning"))
     check("live solve converged cleanly", not res["solver_warnings"],
           "; ".join(res["solver_warnings"][:2]))
+    return None
 
 
 def main():
     print("EMStudio 3-D coil inductance + delivery gate")
     gate_pure()
-    gate_live()
+    skipped = gate_live()
     print("-------------------")
     if FAILURES:
         raise SystemExit("COIL INDUCTANCE GATE FAILED: " + "; ".join(FAILURES))
+    if skipped:
+        # Exit 2, NOT 0, and not the PASS token: run_battery.py declares no
+        # SOLVER_REQS entry for this gate, so a silent zero here would read
+        # "ok" in the battery for a run in which no solver started.
+        print("COIL INDUCTANCE GATE SKIPPED — live tier did not run ({0}); "
+              "the deck and guard checks are green but NO solve ran and the "
+              "inductance was not compared".format(skipped))
+        return 2
     print("COIL INDUCTANCE GATE PASSED")
     return 0
 
 
 if __name__ == "__main__" or "FreeCAD" in sys.modules:
-    sys.exit(main())
+    _rc = main()
+    if _rc == 2:
+        # SystemExit(int): what tests/run_gate.py raises and maps back out,
+        # so the 2 survives both the direct and the freecadcmd route.
+        raise SystemExit(2)
+    sys.exit(_rc)

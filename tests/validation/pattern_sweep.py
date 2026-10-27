@@ -428,6 +428,10 @@ def _drive_runner(n_pat, band=(0.0, 0.0)):
     class _StubInfo:
         found = True
         path = "nec2-stub"
+        # SolverInfo's version line: the runner names the NEC-2 engine from
+        # path AND version (base.nec2_engine — nec2++ gets its intersection
+        # check), so a stand-in must carry both fields, as find_backend's do.
+        version = ""
         backend = "nec2"
 
     class _StubSetup:
@@ -441,14 +445,18 @@ def _drive_runner(n_pat, band=(0.0, 0.0)):
 
     class _StubWriter:
         @staticmethod
-        def write_nec(_ana, _solver, path, report=None):
+        def write_nec(_ana, _solver, path, report=None, engine=None):
+            # ``engine``: the writer's API since 2026-10-20 (the runner
+            # passes the engine it resolved; nec2++ adds its intersection
+            # refusal) — accepted, not used: there are no wires here.
             open(path, "w", encoding="utf-8").write("CM stub deck\nCE\nEN\n")
             if report is not None:
                 report["thin_wire"] = {"ok": True, "ratio": 9.0, "segments": 11}
             return None, (200e6, 400e6, 2), 50.0
 
         @staticmethod
-        def write_nec_farfield(_ana, _solver, path, f_hz, npts=1, f2_hz=None):
+        def write_nec_farfield(_ana, _solver, path, f_hz, npts=1, f2_hz=None,
+                               engine=None):
             calls.append({"f_hz": f_hz, "npts": npts, "f2_hz": f2_hz})
             open(path, "w", encoding="utf-8").write("CM stub ff deck\nCE\nEN\n")
 
@@ -457,7 +465,8 @@ def _drive_runner(n_pat, band=(0.0, 0.0)):
 
         duration_s = 0.0
 
-        def __init__(self, argv, cwd=None, line_callback=None):
+        def __init__(self, argv, cwd=None, line_callback=None,
+                     report_file=None, encoding=None, errors=None):
             # ⚠ nec2_argv passes BASENAMES and relies on cwd — macOS temp paths
             # overflow nec2c's fixed filename buffer. A stub that ignores cwd
             # writes the canned output into the wrong directory and the run

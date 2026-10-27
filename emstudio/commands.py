@@ -20,6 +20,7 @@ CMD_ANALYSIS = "EMStudio_Analysis"
 CMD_ANTENNA_FROM_SEL = "EMStudio_AntennaFromSelection"
 CMD_MATERIAL = "EMStudio_Material"
 CMD_PORT = "EMStudio_LumpedPort"
+CMD_LOAD = "EMStudio_LumpedLoad"
 CMD_WAVE_PORTS = "EMStudio_WavePortsFromSelection"
 CMD_COIL = "EMStudio_Coil"
 CMD_SOLVER_NEC2 = "EMStudio_SolverNEC2"
@@ -73,6 +74,7 @@ ALL_COMMANDS = [
     CMD_ANALYSIS,
     CMD_MATERIAL,
     CMD_PORT,
+    CMD_LOAD,
     CMD_WAVE_PORTS,
     CMD_COIL,
     CMD_SOLVER_NEC2,
@@ -132,7 +134,8 @@ ALL_COMMANDS = [
 COMMAND_GROUPS = [
     ("Analysis", [
         CMD_ANTENNA_FROM_SEL, "Separator",
-        CMD_ANALYSIS, CMD_MATERIAL, CMD_PORT, CMD_WAVE_PORTS, CMD_COIL, "Separator",
+        CMD_ANALYSIS, CMD_MATERIAL, CMD_PORT, CMD_LOAD, CMD_WAVE_PORTS, CMD_COIL,
+        "Separator",
         CMD_SOLVER_NEC2, CMD_SOLVER_OPENEMS, CMD_SOLVER_ELMER, CMD_SOLVER_PALACE,
         CMD_SOLVER_OPENFOAM, CMD_CONVECTION, CMD_CONVECTION_FIELD,
         CMD_SOLID_CONVECTION, CMD_CHT, CMD_WIND,
@@ -411,6 +414,300 @@ class _CreatePort:
         FreeCADGui.Selection.clearSelection()
         FreeCADGui.Selection.addSelection(obj)
         FreeCAD.ActiveDocument.recompute()
+
+
+class _CreateLoad:
+    """A lumped R-L-C / R + jX load: on the selected wire edge (NEC-2 LD
+    card), or on a line drawn across a gap / a box over a conductor (openEMS
+    lumped element, since v1.15.0).
+
+    Refuses anything but ONE edge, ONE face or ONE whole line/box object up
+    front, rather than creating an object the writer will refuse at Run
+    time: the moment of selection is when the user can still act on "pick
+    the edge, not the vertex".
+    """
+
+    def GetResources(self):
+        return {
+            "Pixmap": icon_path("emstudio_load.svg"),
+            "MenuText": "Lumped Load",
+            "ToolTip": "Put a lumped load on the selected wire EDGE, at its "
+                       "centre (NEC-2; on an edge carrying the excited port, "
+                       "its feed segment; on an edge standing on the ground "
+                       "where a transmission line ends, its base, with the "
+                       "line end), or on a straight line drawn across a "
+                       "gap in a conductor / a box over it (openEMS): series "
+                       "or parallel R-L-C (NEC-2 also fixed R + jX) — a "
+                       "loading coil, a trap, a resistor, a ferrite choke",
+        }
+
+    def IsActive(self):
+        return FreeCAD.ActiveDocument is not None
+
+    @staticmethod
+    def _line_or_box(obj):
+        """A WHOLE object that can carry a load: one straight edge and no
+        face (a Part::Line — an openEMS gap line), one face, or a solid (an
+        openEMS box). A multi-edge wire is still refused here, as before:
+        NEC-2 needs ONE of its edges."""
+        try:
+            shp = obj.Shape
+            return bool(shp.Solids) or len(shp.Faces) == 1 or (
+                not shp.Faces and len(shp.Edges) == 1)
+        except Exception:                                  # noqa: BLE001
+            return False
+
+    @staticmethod
+    def _is_solid(obj):
+        """True when ``obj``'s shape holds a solid (a load BOX)."""
+        try:
+            return bool(obj.Shape.Solids)
+        except Exception:                                  # noqa: BLE001
+            return False
+
+    @staticmethod
+    def _owning_analysis(doc, picked, chosen, sub=""):
+        """(analysis, None) or (None, why) for a load on ``picked``.
+
+        A wire is not a member of any analysis, so the usual "selected
+        analysis, else the first one" rule put a load into the FIRST analysis
+        of a two-analysis document, whichever one solves that wire — and that
+        one then ran without it, silently (review, 2026-10-18). The analysis
+        whose material covers the picked object is the one meant; an
+        analysis selected together with the edge settles any doubt.
+
+        ⚠ An openEMS gap LINE is covered by NO material (it is drawn in the
+        gap, between the conductors), so it used to fall through to "the
+        first analysis" — in a document with a NEC-2 and an openEMS analysis
+        the load could land in the NEC-2 one, which refuses it, while the
+        openEMS one ran WITHOUT it and said nothing (critic, 2026-10-20).
+        Now the analysis whose conductors the line's ENDS touch is the one
+        meant; when that is not exactly one and the document has more than
+        one analysis, the user is asked to select it.
+        """
+        from emstudio.objects import query
+
+        if len(chosen) > 1:
+            return None, ("Two analyses are selected ({0}); select at most "
+                          "one with the edge.".format(
+                              ", ".join("'%s'" % a.Label for a in chosen)))
+        if chosen:
+            return chosen[0], None
+        owners = []
+        for a in query.find_analyses(doc):
+            for mat in query.get_materials(a):
+                if any(link is picked for link, _shp, _sub
+                       in query.resolved_references(mat)):
+                    owners.append(a)
+                    break
+        if len(owners) > 1:
+            return None, ("'{0}' is in {1} analyses ({2}). Select the "
+                          "analysis the load belongs to together with the "
+                          "edge.".format(picked.Label, len(owners), ", ".join(
+                              "'%s'" % a.Label for a in owners)))
+        if owners:
+            return owners[0], None
+        analyses = query.find_analyses(doc)
+        if len(analyses) <= 1:
+            # One analysis (or none yet): no doubt about where it goes. The
+            # writer refuses the load at run time until it can model it.
+            return _active_analysis(create=True), None
+        touched = _CreateLoad._touching_analyses(analyses, picked, sub)
+        if len(touched) == 1:
+            return touched[0], None
+        return None, (
+            "'{0}' is not part of any analysis' material, and it touches "
+            "the conductors of {1}. Select the analysis the load belongs to "
+            "together with the line or box.\n\nAn analysis that holds both "
+            "a NEC-2 and an openEMS solver cannot use one load for both "
+            "(NEC-2 loads a wire edge, openEMS a line across a gap): split "
+            "it into one analysis per solver, each with its own "
+            "load.".format(
+                picked.Label,
+                "{0} analyses ({1})".format(len(touched), ", ".join(
+                    "'%s'" % a.Label for a in touched)) if touched
+                else "no analysis"))
+
+    @staticmethod
+    def _touching_analyses(analyses, picked, sub):
+        """The analyses with a material part touching the picked load
+        geometry, within a micrometre: either END of a line, or anywhere on
+        a box / rectangle.
+
+        A LINE is probed at its end vertices: its ends are where it joins
+        the conductors, and its interior must touch no metal at all (the
+        writer refuses a line that runs on or into metal). A BOX or a face
+        is probed WHOLE. ⚠ Probing a box at its corners missed the
+        commonest box of all — one drawn over an uncut strip: its corners
+        sit off the metal (half the box's thickness above and below a
+        sheet), so in a two-analysis document the load was refused as
+        touching "no analysis" (reproduced 2026-10-21 on the resumed
+        build: build-logs/.../resume2/logs/box_touch_before.txt)."""
+        import Part
+
+        from emstudio.objects import query
+
+        try:
+            shape = picked.Shape.getElement(sub) if sub else picked.Shape
+            if list(getattr(shape, "Faces", None) or []):
+                # A box or a rectangle: any contact or overlap with the
+                # metal counts (distToShape is 0 for shapes that intersect).
+                probe = [shape]
+            else:
+                ends = [v.Point for v in shape.Vertexes] or []
+                probe = [Part.Vertex(p) for p in ends] if ends else [shape]
+        except Exception:                                  # noqa: BLE001
+            return []
+        out = []
+        for a in analyses:
+            hit = False
+            for mat in query.get_materials(a):
+                leaves, _issues = query.reference_leaves(mat)
+                for rec in leaves:
+                    geo = rec.get("shape")
+                    if geo is None:
+                        continue
+                    for pr in probe:
+                        try:
+                            if geo.distToShape(pr)[0] <= 1e-3:
+                                hit = True
+                                break
+                        except Exception:                  # noqa: BLE001
+                            continue
+                    if hit:
+                        break
+                if hit:
+                    break
+            if not hit:
+                # ⚠ An MSL port MAKES its strip (no material holds it): a
+                # load between two port-made strips - the shipped
+                # msl_filter template's line is made that way - touches no
+                # material at all, so without these it was refused as
+                # touching "no analysis" in a several-analysis document
+                # (review, 2026-10-21).
+                try:
+                    from emstudio.solvers.openems import writer as _oew
+                    rects = _oew.msl_strip_rects(a)
+                except Exception:                          # noqa: BLE001
+                    rects = []
+                for lo, hi, _lab in rects:
+                    try:
+                        geo = _oew._occ_box(lo, hi)
+                    except Exception:                      # noqa: BLE001
+                        continue
+                    for pr in probe:
+                        try:
+                            if geo.distToShape(pr)[0] <= 1e-3:
+                                hit = True
+                                break
+                        except Exception:                  # noqa: BLE001
+                            continue
+                    if hit:
+                        break
+            if hit:
+                out.append(a)
+        return out
+
+    def Activated(self):
+        from emstudio.objects import load
+        from emstudio.objects import query
+
+        sel = FreeCADGui.Selection.getSelectionEx()
+        chosen = [x.Object for x in sel
+                  if query.is_em_type(x.Object, "EMStudio::Analysis")]
+        geo = [x for x in sel
+               if not query.is_em_type(x.Object, "EMStudio::Analysis")]
+        refs = [(x.Object, tuple(n for n in x.SubElementNames if n) or ("",))
+                for x in geo]
+        subs = [n for _o, ns in refs for n in ns]
+        ok = len(subs) == 1 and (subs[0].startswith("Edge")
+                                 or subs[0].startswith("Face")
+                                 or (subs[0] == ""
+                                     and self._line_or_box(refs[0][0])))
+        whole_note = ""
+        if ok and subs[0].startswith("Face") and self._is_solid(refs[0][0]):
+            # ⚠ A click on a load BOX in the 3-D view selects one of its
+            # FACES - and a face is a flat load of its own: MEASURED (review,
+            # 2026-10-21), the side face of a box over an uncut strip put the
+            # element in air beside the strip, bypassed (the load's share
+            # 0.000 against 0.348), with no warning. A face of a SOLID is
+            # never the load meant: the box is - so the load references it
+            # whole (the openEMS writer refuses a face of a solid made any
+            # other way).
+            refs = [(refs[0][0], ("",))]
+            subs = [""]
+            whole_note = " (the whole box: you clicked one of its faces)"
+        if not ok:
+            got = ", ".join(n or "a whole object" for n in subs) or "nothing"
+            # "in series with the source" has one exception since 2026-10-21:
+            # a feed segment that is also a transmission-line end (an LPDA's
+            # fed element), where NEC-2 puts the load in series with the
+            # wire only. Named here so this text stays true.
+            _warn("Select ONE wire EDGE in the 3-D view first (you selected "
+                  "{0}).\n\nNEC-2: the load sits at the centre of that edge "
+                  "— or on the feed, in series with the source, if the edge "
+                  "carries the excited port (unless a transmission line also "
+                  "ends on that segment). To place it part-way along a "
+                  "long wire, draw the wire with a short edge at that spot; a "
+                  "choke or a coil has a real length, and that edge can be "
+                  "it.\n\nopenEMS: select ONE straight line drawn across a "
+                  "gap in the conductor (from one conductor's face to the "
+                  "other's), or ONE box over the conductor's whole "
+                  "cross-section. (You may also select the analysis it "
+                  "belongs to.)".format(got))
+            return
+        ana, why = self._owning_analysis(FreeCAD.ActiveDocument,
+                                         refs[0][0], chosen, subs[0])
+        if ana is None:
+            _warn(why)
+            return
+        obj = load.makeLumpedLoad(FreeCAD.ActiveDocument, ana, references=refs)
+        FreeCADGui.Selection.clearSelection()
+        FreeCADGui.Selection.addSelection(obj)
+        FreeCAD.ActiveDocument.recompute()
+        FreeCAD.Console.PrintMessage(
+            "EMStudio: load '{0}' created in '{1}' on '{2}' {3}. Set its "
+            "LoadType and values in the property editor, typing the unit "
+            "('50 Ohm', '2.5 uH', '10 pF') — a 0 means 'element absent' "
+            "(NEC-2's convention: a series C of 0 is a SHORT). For an "
+            "openEMS BOX also set its Axis.\n".format(
+                obj.Label, ana.Label, refs[0][0].Label,
+                (subs[0] or "(whole object)") + whole_note))
+        kinds = {query.em_type(s) for s in query.get_solvers(ana)}
+        if {"EMStudio::SolverNEC2", "EMStudio::SolverOpenEMS"} <= kinds:
+            FreeCAD.Console.PrintWarning(
+                "EMStudio: '{0}' holds both a NEC-2 and an openEMS solver. "
+                "One load cannot serve both (NEC-2 loads a wire edge, openEMS "
+                "a line across a gap): split it into one analysis per solver, "
+                "each with its own load.\n".format(ana.Label))
+        # On a transmission-line END (every LPDA element) the load is allowed
+        # (2026-10-21) and is in series with the WIRE. The likeliest reason to
+        # put a resistor on an LPDA's rear element is a termination ACROSS the
+        # feeder, which a load is not — and it would solve, without a word,
+        # as something else. So it is said NOW, while the user can still put
+        # the part where it belongs (the owner's ruling, 2026-10-20). After
+        # the load exists (it is kept: a series part there is legitimate),
+        # and in the Report view too, which outlives the dialog.
+        # An openEMS pick (a whole line or box: subs[0] == "") goes through
+        # this too (integration of the openEMS lumped element with the
+        # line-end warning, 2026-10-25): a TransmissionLine is NEC-2's TL
+        # card and the openEMS writer refuses one, so a working openEMS
+        # analysis has no line end to find and this says nothing - and the
+        # "could not check" text below names the whole object rather than
+        # printing an empty sub-name.
+        from emstudio.solvers.nec2 import writer as _wr
+
+        try:
+            line_warning = _wr.line_end_load_warning(ana, refs[0][0], subs[0])
+        except Exception as exc:              # noqa: BLE001 — never block it
+            line_warning = None
+            FreeCAD.Console.PrintWarning(
+                "EMStudio: could not check '{0}' {1} for a transmission-line "
+                "end: {2}\n".format(refs[0][0].Label,
+                                    subs[0] or "(whole object)", exc))
+        if line_warning:
+            FreeCAD.Console.PrintWarning("EMStudio: " + line_warning + "\n")
+            _warn(line_warning)
 
 
 class _WavePortsFromSelection:
@@ -739,27 +1036,46 @@ class _ConvectionField:
                   "directory is stored when the solve finishes.")
             return
 
-        try:
-            vtu = vtk_export.convert(case_dir)
-            patches = vtk_export.boundary_vtps(case_dir)
-            objs = vtk_out.show_foam_case(
-                vtu, patches, doc,
-                label_prefix="Convection {0}".format(
-                    os.path.basename(case_dir.rstrip("\\/"))))
-        except Exception as exc:                # noqa: BLE001 — surfaced
-            _warn("Could not show the convection field: {0}".format(exc))
-            return
-        obj = objs[0]
-        FreeCAD.Console.PrintMessage(
-            "EMStudio: convection field loaded from %s (%d boundary "
-            "patch(es))\n" % (vtu, len(objs) - 1))
-        try:
-            import FreeCADGui as _Gui
+        from emstudio.ui import run_gui
 
-            _Gui.SendMsgToActiveView("ViewFit")
-        except Exception:                       # noqa: BLE001 — cosmetic
-            pass
-        return obj
+        name = os.path.basename(case_dir.rstrip("\\/"))
+
+        # ⚠ The conversion runs OFF the GUI thread, behind a progress dialog
+        # whose Cancel stops foamToVTK (see vtk_export): on the GUI thread it
+        # froze FreeCAD for its whole run, about 36 s on a 2.9M-cell case
+        # (measured 2026-10-19), with no way out. Loading the result is
+        # document work and stays on the GUI thread (``done``).
+        def work(_analysis, _solver, log):
+            vtu = vtk_export.convert(case_dir, line_callback=log)
+            return vtu, vtk_export.boundary_vtps(case_dir)
+
+        def done(result):
+            vtu, patches = result
+            try:
+                objs = vtk_out.show_foam_case(
+                    vtu, patches, doc,
+                    label_prefix="Convection {0}".format(name))
+            except Exception as exc:            # noqa: BLE001 — surfaced
+                _warn("Could not show the convection field: {0}".format(exc))
+                return
+            FreeCAD.Console.PrintMessage(
+                "EMStudio: convection field loaded from %s (%d boundary "
+                "patch(es))\n" % (vtu, len(objs) - 1))
+            try:
+                FreeCADGui.SendMsgToActiveView("ViewFit")
+            except Exception:                   # noqa: BLE001 — cosmetic
+                pass
+
+        def failed(exc):
+            # run_generic_gui has already shown the conversion's error in a
+            # box; a second box with the same text would be one too many.
+            FreeCAD.Console.PrintWarning(
+                "EMStudio: could not show the convection field: "
+                "{0}\n".format(exc))
+
+        run_gui.run_generic_gui("Converting {0} to VTK".format(name), work,
+                                done, parent=FreeCADGui.getMainWindow(),
+                                on_error=failed)
 
 
 class _WindLoading:
@@ -1172,11 +1488,59 @@ class _RunSolver:
         from PySide import QtWidgets
 
         from emstudio.antenna import from_selection as fs
+        from emstudio.setup import solvers as solver_setup
+        from emstudio.solvers.base import nec2_engine
         from emstudio.solvers.nec2 import writer as wr
 
+        # The engine the run will start, resolved as the runner resolves it:
+        # nec2++ refuses wires that end part-way along another or cross it,
+        # which nec2c runs, so the preflight must judge the model by the
+        # engine's rules or it waves through a run the runner then refuses.
+        # Nothing found: None (nec2c's rules) — the run itself then says
+        # what to install.
+        info = solver_setup.find_backend("nec2")
+        engine = nec2_engine(info.path, info.version) if info.found else None
+        # FEED IT AT ITS FOOT (AJ's rulings of 2026-10-26: "Feed it at its
+        # foot", "Accept it", "Same treatment") — the port EMStudio placed on
+        # a wire model it derived from a solid, or on a multi-edge wire the
+        # user drew and picked for Antenna from Selection. Antenna from
+        # Selection makes a FREE-SPACE analysis, so it feeds the middle edge;
+        # a user who then gives this solver a ground plane would be fed in
+        # mid-air — the model builds, so the solid repair below never runs
+        # again, and the writer feeds a straight edge where it is. So, before
+        # the model is built, every port still exactly where EMStudio put it
+        # (its mark) is re-placed for THIS run's ground (its foot over a
+        # ground plane, the middle edge in free space) and the move is said
+        # in the Report view, with why; a port the user moved is never
+        # touched, one with a load or line the user attached on its edge is
+        # left (and that is said), and the user's wire is never edited
+        # (from_selection.place_default_feeds). One helper for every path
+        # that solves the analysis — this preflight, the Matching Designer's
+        # antenna sweep, the Antenna Isolation Matrix (review 4, 2026-10-26:
+        # an inline block here left the other paths solving the port
+        # wherever it was last left). It never raises and never stops a run.
+        fs.say_default_feeds(ana, solver)
         try:
-            wr.build_wire_model(ana, solver)
+            wr.build_wire_model(ana, solver, engine=engine)
             return True                       # already runnable, say nothing
+        except (wr.LoadModelError, wr.ConnectionModelError,
+                wr.SweepModelError, wr.FeedModelError) as exc:
+            # A LOAD's problem (values never filled in, a vertex picked...) is
+            # never the solid repair's to fix: that repair re-points every
+            # material and port, and the load is still refused afterwards.
+            # Before this, a fresh all-zero load in an analysis that also
+            # referenced a solid offered exactly that (review, 2026-10-18).
+            # Nor is a connection NEC-2 cannot solve (two ends that nearly
+            # meet, a wire under the ground plane, a T or a crossing nec2++
+            # refuses): the fix is an END the user drew, which the repair
+            # leaves where it was. Nor a sweep at or below 0 Hz (2026-10-21):
+            # the fix is the analysis's FrequencyStart / FrequencyStop, which
+            # the repair keeps. Nor a fed curve EMStudio will not guess a
+            # feed for (2026-10-26: an excited arch standing on the ground at
+            # both ends): the fix is the curve the user drew, which the
+            # repair leaves as it was.
+            _warn(str(exc))
+            return False
         except Exception as exc:              # noqa: BLE001 — reported below
             problem = str(exc)
 
@@ -1207,8 +1571,10 @@ class _RunSolver:
             return False
 
         try:
+            # The ground of the solver this run starts decides the feed: the
+            # middle link, or the wire model's foot over a ground plane.
             info = fs.repair_for_wire_solver(FreeCAD.ActiveDocument, ana,
-                                             source_obj=solid)
+                                             source_obj=solid, solver=solver)
         except Exception as exc:              # noqa: BLE001
             _warn("Could not derive the wire model from '{0}':\n\n{1}"
                   .format(solid.Label, exc))
@@ -1255,6 +1621,29 @@ class _RunSolver:
                 return
 
         stype = query.em_type(solver)
+        # A load openEMS cannot take (a NEC-2 wire edge, a Fixed R + jX, an
+        # all-zero one, a slanted line...) and a TransmissionLine object are
+        # refused by the openEMS writer; any load is refused by Palace. Say
+        # so HERE, before the pattern and cost dialogs ask the user to
+        # confirm a run that cannot happen.
+        if stype == "EMStudio::SolverOpenEMS":
+            from emstudio.solvers.openems import writer as _oew
+
+            why = _oew.loads_preflight(ana)
+            if why:
+                _warn(why)
+                return
+        if stype == "EMStudio::SolverPalace":
+            why = query.loads_refusal(
+                ana, "Palace",
+                remedy="Palace's own lumped element would be a parallel "
+                       "R-L-C on a mesh face, which EMStudio does not build "
+                       "yet. Remove the load(s), or solve this analysis with "
+                       "NEC-2 (a load on a wire edge) or openEMS (a load "
+                       "across a gap).")
+            if why:
+                _warn(why)
+                return
         if stype == "EMStudio::SolverNEC2":
             from emstudio.solvers import nec2
 
@@ -1693,7 +2082,10 @@ class _IsolationMatrix:
             "MenuText": "Antenna Isolation Matrix",
             "ToolTip": "Extract the antenna-to-antenna isolation/coupling matrix of "
                        "the active analysis (needs 2+ ports on wire antennas; NEC2 "
-                       "Y-matrix, one solve per port) — the co-site coupling input",
+                       "Y-matrix, one solve per port) — the co-site coupling input. "
+                       "An analysis holding a transmission line or a lumped load "
+                       "is refused, naming it: the drive decks are wires and "
+                       "feeds only",
         }
 
     def IsActive(self):
@@ -1717,10 +2109,26 @@ class _IsolationMatrix:
             _warn("Add a NEC2 solver to the analysis first.")
             return
         solver = solvers[0]
+        from emstudio.cosite import isolation
+
+        # A TransmissionLine in the analysis is refused HERE, in the
+        # builder's own words, before the user is asked to confirm N solves
+        # that could only end in the same refusal (isolation.lines_refusal:
+        # the drive decks carry no TL card, and the matrix used to come back
+        # without the line, unsaid).
+        why = isolation.lines_refusal(ana)
+        if why:
+            _warn("Antenna Isolation Matrix: " + why)
+            return
+        # The port EMStudio placed (Antenna from Selection's) follows THIS
+        # solver's ground plane, as in Run Solver — here, on the GUI thread,
+        # before the confirm box and the worker (review 4, 2026-10-26: the
+        # matrix solved the port wherever it was last left).
+        from emstudio.antenna import from_selection as fs
+
+        fs.say_default_feeds(ana, solver)
 
         def run_iso(_a, _s, cb):
-            from emstudio.cosite import isolation
-
             return isolation.isolation_matrix(ana, solver, line_callback=cb)
 
         def on_success(result):
@@ -2091,6 +2499,7 @@ def register():
     FreeCADGui.addCommand(CMD_ANALYSIS, _CreateAnalysis())
     FreeCADGui.addCommand(CMD_MATERIAL, _CreateMaterial())
     FreeCADGui.addCommand(CMD_PORT, _CreatePort())
+    FreeCADGui.addCommand(CMD_LOAD, _CreateLoad())
     FreeCADGui.addCommand(CMD_WAVE_PORTS, _WavePortsFromSelection())
     FreeCADGui.addCommand(CMD_COIL, _CreateCoil())
     FreeCADGui.addCommand(CMD_SOLVER_NEC2, _AddSolverNEC2())

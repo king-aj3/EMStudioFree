@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!-- Lumped load: a wire (blue, the port's colour) broken by a coil (red).
+       Three humps, not four, at the coil icon's 16-unit pitch — a tighter
+       pitch antialiases into a solid slab at 16 px. -->
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <g stroke="#2b8cff" stroke-width="6">
+      <line x1="4" y1="40" x2="12" y2="40"/>
+      <line x1="52" y1="40" x2="60" y2="40"/>
+    </g>
+    <path d="M12 40 A6.67 10 0 0 1 25.33 40 A6.67 10 0 0 1 38.67 40 A6.67 10 0 0 1 52 40"
+          stroke="#ff5a5f" stroke-width="6"/>
+  </g>
+</svg>

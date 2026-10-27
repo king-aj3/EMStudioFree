@@ -8,6 +8,7 @@ system, 1.1 AppImage = 3.11).
 
 from __future__ import annotations
 
+import math
 import os
 import re
 
@@ -18,7 +19,7 @@ from emstudio.solvers import progress
 from emstudio.solvers.base import (GRID_PREFIX, SolverError, SolverJob,
                                    foreign_python_env, make_workdir)
 
-from . import writer
+from . import lumped, writer
 
 
 #: What openEMS writes (to stderr, openems.cpp RunFDTD) when it stops at NrTS
@@ -119,6 +120,21 @@ class _DeckWatch(object):
 
     def __init__(self, downstream):
         self._down = downstream
+        #: ``(timestep or None, openEMS line)`` once the field energy is NaN
+        #: (or infinite): the run is aborted on the spot — see __call__.
+        self.nan_energy = None
+        #: The deck's lumped-load guard line, parsed (lumped.parse_guard_line)
+        #: — what each load needs of the time step openEMS really uses.
+        self.load_guard = None
+        #: openEMS's own time step, from "FDTD timestep is: ..." (s).
+        self.dt_actual = None
+        #: Loads whose stability the ACTUAL time step breaks, found before
+        #: the first timestep: [(property name, ratio, needed)]. The run is
+        #: stopped and set up again with the measured step (_run_watched).
+        self.dt_violations = []
+        #: ``(load number, openEMS line)`` for every warning openEMS printed
+        #: about a load: the element in the run is not the one typed.
+        self.load_faults = []
         self.grid_line = None
         self.nrts = None
         self.end_criteria = None
@@ -141,10 +157,26 @@ class _DeckWatch(object):
     def __call__(self, line):
         if line.startswith(GRID_PREFIX):
             self.grid_line = line
+        elif line.startswith(lumped.GUARD_PREFIX):
+            self.load_guard = lumped.parse_guard_line(line)
+        elif lumped.NAN_ENERGY_RE.search(line):
+            # ⚠⚠ A NaN (or infinite) field energy is never recoverable: every
+            # number the run would produce is NaN. openEMS prints it from its
+            # FIRST progress line, exits 0 and warns nothing; until v1.15.0
+            # this watch read "-nan (- 0.00dB)" as a 0 dB decay, let the run
+            # burn every remaining timestep (390 s for one 200,000-step
+            # probe) and then blamed a port "never in the simulation". Stop
+            # NOW, for every openEMS run, loaded or not.
+            if self.nan_energy is None:
+                m = re.search(r"Timestep:?\s+(\d+)", line)
+                self.nan_energy = (int(m.group(1)) if m else None,
+                                   line.strip())
+                if self.job is not None:
+                    self.job.abort()
         elif _NRTS_HIT in line:
             self.nrts_hit = True
         elif _ENGINE_START in line:
-            if self.port_faults and self.job is not None:
+            if (self.port_faults or self.load_faults) and self.job is not None:
                 # ⛳ Fail FAST. The forum J-pole at MeshResolution 60 would
                 # otherwise have spent its full 30000 timesteps (and a
                 # far-field transform) computing a model with no source.
@@ -152,10 +184,28 @@ class _DeckWatch(object):
                 self.job.abort()
         elif _SETUP_FAILED in line:
             self.port_faults.append((None, line.strip()))
+        elif "@ Property: load_" in line or "property: load_" in line:
+            m = lumped.LOAD_FAULT_RE.search(line) or \
+                lumped.LOAD_UNUSED_RE.search(line)
+            if m:
+                self.load_faults.append((int(m.group(1)), line.strip()))
         elif "Lumped" in line or "Unused primitive" in line:
             m = _LUMPED_FAULT_RE.search(line) or _UNUSED_PORT_RE.search(line)
             if m:
                 self.port_faults.append((int(m.group(1)), line.strip()))
+        elif "FDTD timestep is:" in line:
+            m = lumped.TIMESTEP_RE.search(line)
+            if m:
+                self.dt_actual = float(m.group(1))
+                # The deck guarded its loads with its own copy of openEMS's
+                # time-step formula, exact without a dielectric. Here is the
+                # step openEMS really uses: a load it breaks would go NaN, so
+                # the run stops BEFORE the first timestep and is set up again
+                # with this step (_run_watched).
+                self.dt_violations = lumped.guard_violations(
+                    self.load_guard, self.dt_actual)
+                if self.dt_violations and self.job is not None:
+                    self.job.abort()
         else:
             for rx, attr in ((_ENERGY_RE, "last_decay_db"),
                              (_EXC_RATIO_RE, "exc_ratio"),
@@ -175,13 +225,31 @@ class _DeckWatch(object):
         if self._down is not None:
             self._down(line)
 
-    def fault_error(self, label=""):
-        """A :class:`SolverError` naming the dropped port(s), or None.
+    def fault_error(self, label="", loads=None):
+        """A :class:`SolverError` naming the dropped port(s), a NaN field, or
+        a load openEMS did not build as typed — or None.
 
         The headline says WHICH port and what that does to the result; the
         openEMS lines follow verbatim (at most six — every one names its
         property, so more add nothing), then what to look at in the model.
+        ``loads`` is the deck's loads_info.json (or None), for the labels.
         """
+        if self.nan_energy is not None:
+            return SolverError(_nan_message(self.nan_energy, label, loads))
+        if self.load_faults:
+            names = _load_labels(loads)
+            nrs = sorted({nr for nr, _ in self.load_faults})
+            quoted = [ln for _, ln in self.load_faults][:6]
+            return SolverError(
+                "openEMS did not build load{s} {who}{lbl} as written, so the "
+                "run would not describe the model (openEMS itself only warns "
+                "and carries on).\nopenEMS said:\n  {lines}\nCheck that the "
+                "load spans its gap from one conductor to the other, inside "
+                "the simulation domain.".format(
+                    s="s" if len(nrs) > 1 else "",
+                    who=", ".join("'{0}'".format(names.get(n, "load_%d" % n))
+                                  for n in nrs),
+                    lbl=label, lines="\n  ".join(quoted)))
         if not self.port_faults:
             return None
         nrs = sorted({nr for nr, _ in self.port_faults if nr is not None})
@@ -211,21 +279,41 @@ class _DeckWatch(object):
             return 10.0 * math.log10(self.end_criteria)
         return float(getattr(solver, "EndCriteriaDB", -40.0))
 
+    def _nrts_source(self, solver):
+        """Where this run's NrTS came from, in words. ⚠ With a lumped
+        load the deck's stability guard may have lowered the time step and
+        raised NrTS by 1/t (lumped._ld_build), so the cap openEMS ran to is
+        NOT the MaxTimesteps the user typed: "NrTS = 144928, from
+        MaxTimesteps" sent the user looking for a setting that holds 60,000
+        (review, 2026-10-21)."""
+        t = (self.load_guard or {}).get("t")
+        if t and 0.0 < t < 1.0:
+            try:
+                m = max(1000, int(getattr(solver, "MaxTimesteps", 0) or 0))
+            except (TypeError, ValueError):
+                m = "?"
+            return ("MaxTimesteps {0} raised by 1/t = {1:.3g} because the "
+                    "lumped-load stability guard lowered the time step to "
+                    "t = {2:.3g} x openEMS's own".format(m, 1.0 / t, t))
+        return "from MaxTimesteps"
+
     def warning(self, solver, label=""):
         """``("warning" | "note", text)`` for a run that hit NrTS, or None."""
         if not self.nrts_hit:
             return None
         n = self.nrts if self.nrts else "?"
+        src = self._nrts_source(solver)
         crit = self._crit_db(solver)
         if self.last_decay_db is not None:
             return "warning", (
                 "EMStudio: WARNING - openEMS stopped at its timestep limit{lbl} "
-                "(NrTS = {n}, from MaxTimesteps) with the field energy last "
+                "(NrTS = {n}, {src}) with the field energy last "
                 "measured at -{dec:.1f} dB, short of EndCriteriaDB ({crit:.0f} "
                 "dB). The S-parameters come from a truncated time signal and "
                 "can be wrong, most of all near a sharp resonance. Raise "
                 "MaxTimesteps and re-run.".format(
-                    lbl=label, n=n, dec=self.last_decay_db, crit=crit))
+                    lbl=label, n=n, src=src, dec=self.last_decay_db,
+                    crit=crit))
         if self.pulse_needed:
             return "warning", (
                 "EMStudio: WARNING - openEMS had to CUT its excitation pulse"
@@ -238,18 +326,92 @@ class _DeckWatch(object):
         if self.exc_ratio is not None and self.exc_ratio < _MIN_EXC_RATIO:
             return "warning", (
                 "EMStudio: WARNING - openEMS stopped at its timestep limit{lbl} "
-                "(NrTS = {n}, from MaxTimesteps), only {r:.2g} x the length of "
+                "(NrTS = {n}, {src}), only {r:.2g} x the length of "
                 "its own excitation pulse - openEMS asks for at least {mn:g} x. "
                 "The S-parameters come from a truncated time signal and are "
                 "not to be trusted. Raise MaxTimesteps and re-run.".format(
-                    lbl=label, n=n, r=self.exc_ratio, mn=_MIN_EXC_RATIO))
+                    lbl=label, n=n, src=src, r=self.exc_ratio,
+                    mn=_MIN_EXC_RATIO))
         return "note", (
-            "EMStudio: NOTE - openEMS ran all {n} timesteps{lbl} (MaxTimesteps) "
+            "EMStudio: NOTE - openEMS ran all {n} timesteps{lbl} ({src}) "
             "without measuring the field energy: it measures only every ~4 s "
             "of run time and this run was shorter, so the EndCriteriaDB "
             "({crit:.0f} dB) decay was not confirmed. If S11 looks rippled or "
             "noisy, raise MaxTimesteps and re-run.".format(
-                lbl=label, n=n, crit=crit))
+                lbl=label, n=n, src=("MaxTimesteps" if src ==
+                                     "from MaxTimesteps" else src),
+                crit=crit))
+
+
+def _load_labels(loads):
+    """{load number: the user's label} from loads_info.json, or {}."""
+    out = {}
+    for rec in (loads or {}).get("loads") or ():
+        try:
+            out[int(rec["k"])] = str(rec["label"])
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+def _read_loads_info(workdir):
+    """The deck's loads_info.json (written before openEMS starts), or None."""
+    import json
+
+    path = os.path.join(workdir or "", lumped.INFO_FILE)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def _nan_message(nan, label, loads):
+    """The error for a run whose field energy went NaN.
+
+    ⚠ Its geometry advice is the deck refusal's in substance
+    (lumped._ld_build). The review round (2026-10-21) found the advice
+    contradicting itself — the refusal said "draw its gap longer (more cells
+    along it)", the manual "one cell keeps the part lumped" — and a few-kohm
+    choke spread over three cells is exactly the msl_RL case whose read-out
+    is NaN everywhere. openEMS's own rule: the cut cell's headroom grows
+    with the gap's LENGTH, not with how many cells it is split into."""
+    ts, line = nan
+    head = ("openEMS's field energy is not a number (NaN){lbl} at {when}: the "
+            "simulation became numerically unstable, so every result it "
+            "would produce is NaN. EMStudio stopped it there instead of "
+            "letting it run every remaining timestep.\nopenEMS said:\n  "
+            "{line}\n").format(
+                lbl=label, line=line,
+                when=("timestep {0}, its first progress report".format(ts)
+                      if ts is not None else "its first progress report"))
+    recs = (loads or {}).get("loads") or ()
+    if recs:
+        who = "; ".join(
+            "'{0}' ({1}, {2} on {3})".format(
+                r.get("label"), r.get("load_type"),
+                r.get("form", "?") + " element", r.get("edge"))
+            for r in recs)
+        guard = (loads or {}).get("guard")
+        return head + (
+            "This model holds lumped load(s): {who}. A high-impedance load in "
+            "a small grid cell is the usual cause: openEMS cuts the cell's "
+            "own capacitance below what its time step can carry.{g} Give the "
+            "load more room: a longer gap (the gap's LENGTH is what counts, "
+            "not how many grid cells it spans; one cell keeps the part "
+            "lumped), a line instead of a box (more headroom, at the cost of "
+            "the box's accuracy on a wide conductor), or a lower "
+            "impedance.".format(
+                who=who,
+                g=(" EMStudio's stability guard was OFF for this run (a test "
+                   "hook)." if guard == "off" else
+                   " EMStudio's stability guard ran with a time-step factor "
+                   "of {0:.3g}; this model needs more than it can tell from "
+                   "the grid.".format(float((loads or {}).get("t", 1.0))))))
+    return head + (
+        "No lumped load is in this model. Look for a material with an "
+        "extreme value (a huge permittivity, conductivity or permeability "
+        "in a tiny cell) or an STL part openEMS could not read cleanly.")
 
 
 #: Re-exported for every existing caller. The implementation LIVES in
@@ -269,18 +431,98 @@ def _run_watched(job, watch, label=""):
     as "solver run aborted", and the port error replaces it. A fault in a run
     that finished anyway (exit 0, which is what openEMS does) is raised too:
     exit status says nothing about whether the port was in the model.
+
+    ⚠ LUMPED LOADS: the deck guards each load with its own copy of openEMS's
+    time-step formula, exact on a grid with no dielectric. A substrate under
+    the smallest cells makes openEMS's real step larger (2.10x measured at
+    eps_r 4.4); the watch compares the two before the first timestep and
+    stops the run if a load would go NaN at the real one. It is then set up
+    ONCE more, with openEMS's measured step handed to the deck
+    (lumped.LOAD_DT_ENV), so the guard is exact the second time. A second
+    shortfall is an error, never a third run.
+    Returns the job that completed (a retry replaces the one passed in).
     """
     watch.job = job
-    try:
-        job.run_blocking(timeout=4 * 3600)
-    except SolverError as exc:
-        err = watch.fault_error(label)
-        if err is not None:
-            raise err from exc
-        raise
-    err = watch.fault_error(label)
+    for attempt in (0, 1):
+        try:
+            job.run_blocking(timeout=4 * 3600)
+        except SolverError as exc:
+            if watch.dt_violations and attempt == 0 and \
+                    not (job.aborted and watch.nan_energy) and \
+                    _guard_retry_ok(watch):
+                job = _retry_job(job, watch)
+                continue
+            err = watch.fault_error(label, _read_loads_info(job.cwd))
+            if err is None and watch.dt_violations:
+                err = SolverError(_dt_message(watch, label))
+            if err is not None:
+                raise err from exc
+            raise
+        break
+    err = watch.fault_error(label, _read_loads_info(job.cwd))
     if err is not None:
         raise err
+    return job
+
+
+def _guard_retry_ok(watch):
+    """True when a re-run with openEMS's measured step can fix the shortfall
+    (the deck computed its own step; a deck already given the measured one
+    that still falls short is an error, not a loop)."""
+    return bool(watch.load_guard) and \
+        watch.load_guard.get("src") == "replica" and \
+        watch.dt_actual is not None and watch.load_guard.get("t", 0) > 0
+
+
+def _retry_job(job, watch):
+    """The same deck, run again with openEMS's measured time step (before
+    any TimeStepFactor) for the guard; the watch is reset for it."""
+    dt0 = watch.dt_actual / float(watch.load_guard["t"])
+    env = dict(job.env or {})
+    env[lumped.LOAD_DT_ENV] = "{0:.9e}".format(dt0)
+    for attr, val in (("nan_energy", None), ("load_guard", None),
+                      ("dt_actual", None), ("dt_violations", []),
+                      ("load_faults", []), ("port_faults", []),
+                      ("nrts_hit", False), ("last_decay_db", None),
+                      ("stopped_for_fault", False)):
+        setattr(watch, attr, val)
+    # The progress bar learned its total from the first banner; the re-run
+    # announces a larger one (a smaller step, NrTS raised by 1/t), so let it
+    # learn again — it never moves backwards (StreamProgress keeps its last
+    # fraction).
+    down = getattr(watch, "_down", None)
+    if isinstance(down, progress.StreamProgress):
+        down._total = 0
+    # Every setting of the first job carried over (decoding included: a
+    # caller that needed errors="replace" for a path in the output needs it
+    # on the re-run too), only the environment gains the measured step.
+    new = SolverJob(job.cmd, cwd=job.cwd, env=env,
+                    line_callback=job.line_callback,
+                    env_filter=job.env_filter,
+                    report_file=getattr(job, "report_file", None),
+                    encoding=getattr(job, "encoding", None),
+                    errors=getattr(job, "errors", None))
+    watch.job = new
+    try:
+        new.line_callback(
+            "EMStudio: re-running with openEMS's own time step for this "
+            "model ({0:.4g} ps): the lumped-load guard's air value was too "
+            "small for it.".format(dt0 * 1e12))
+    except Exception:                                          # noqa: BLE001
+        pass
+    return new
+
+
+def _dt_message(watch, label):
+    """The error when even openEMS's measured time step leaves a load short."""
+    v = watch.dt_violations
+    return ("openEMS's time step for this model ({0:.4g} ps) is too large for "
+            "lumped load property {1}{2}: it needs its cell's capacitance at "
+            "{3:.3g} of the vacuum value and has {4:.3g}, so the run would go "
+            "NaN. Give the load more room (a longer gap, a line instead of a "
+            "box) or lower its impedance.".format(
+                (watch.dt_actual or 0.0) * 1e12, v[0][0], label, v[0][2],
+                v[0][1]))
 
 
 def _below_cutoff(path, analysis):
@@ -350,6 +592,21 @@ def _load_port_csv(path, port_nr, label="", analysis=None):
         if cut is not None:
             raise _cutoff_error("the result for port {0}{1}".format(
                 port_nr, label), exc, cut) from exc
+        loads = _read_loads_info(os.path.dirname(path))
+        if loads and loads.get("loads"):
+            # A loaded model's NaN is most likely the load making the run
+            # unstable (the watch stops a NaN energy at once, so this is the
+            # backstop for a deck run without it) — never "the port".
+            raise SolverError(
+                "openEMS finished, but the result for port {0}{1} is not a "
+                "number ({2}). This model holds lumped load(s) ({3}): a load "
+                "that made the simulation unstable gives exactly this. Give "
+                "it more room (a longer gap, a line instead of a box) or "
+                "lower its impedance; if the loads are not the cause, check "
+                "the port's ends reach the grid.".format(
+                    port_nr, label, exc, ", ".join(
+                        "'{0}'".format(r.get("label"))
+                        for r in loads["loads"]))) from exc
         raise SolverError(
             "openEMS finished, but the result for port {0}{1} is not a "
             "number ({2}). That is what openEMS returns when the port was "
@@ -426,6 +683,168 @@ def _note_capped(result, watch, solver, line_callback, label):
             pass                        # a broken log sink must not fail a solve
 
 
+def _attach_loads(result, workdir, n_ports=1):
+    """A loaded run's per-load facts into the result: the deck's grid notes
+    (where each load landed, the capacitance across it, any time-step
+    reduction) into ``result.meta["notes"]`` / ``["warnings"]``, the
+    time-step factor the load guard applied as
+    ``result.meta["openems_time_step_factor"]`` (the run's history is priced
+    with it — run_gui.record_solve), and the per-load read-out as
+    ``result.load_power`` (load_readout.build — the shared contract the
+    NEC-2 read-out is built to as well), with its one note line and
+    ``loads.csv`` in the run folder (:func:`_load_readout_outputs`, as the
+    NEC-2 runner writes them). Nothing for a run with no load:
+    ``result.load_power`` is then None. ``n_ports``: the analysis' port
+    count (the read-out's remainder then names the other ports'
+    terminations).
+
+    A read-out that cannot be built at all (a probe file missing) is a
+    WARNING on a result whose S-parameters are still good — never a
+    silently absent table: the warning says the loads' numbers are missing.
+    """
+    from . import load_readout
+
+    result.load_power = None
+    info = _read_loads_info(workdir)
+    if not info:
+        return
+    for text in info.get("notes") or ():
+        key = "warnings" if str(text).startswith("EMStudio: WARNING") \
+            else "notes"
+        items = result.meta.setdefault(key, [])
+        if text not in items:
+            items.append(text)
+    try:
+        t = float(info.get("t", 1.0))
+    except (TypeError, ValueError):
+        t = 1.0
+    if 0.0 < t < 1.0:
+        result.meta["openems_time_step_factor"] = t
+    try:
+        result.load_power = load_readout.read_run(workdir, n_ports=n_ports)
+    except (OSError, ValueError, KeyError, IndexError) as exc:
+        result.meta.setdefault("warnings", []).append(
+            "EMStudio: WARNING - the per-load current and power read-out "
+            "could not be built ({0}); the S-parameters above do not depend "
+            "on it.".format(exc))
+        return
+    chk = result.load_power["check"]
+    if not all(chk["ok_per_freq"]):
+        bad = sum(1 for ok in chk["ok_per_freq"] if not ok)
+        # The hint is measured: a high-impedance load's band-top read-out
+        # failed at 3 frequencies with the run stopped at -60 dB and at none
+        # at -80 dB (the excitation is weakest at the band edges, so a
+        # truncated signal shows there first; lumped_load_openems sg_on);
+        # a sharp resonance of a high-Q load rings longest and is the other
+        # place a truncated signal shows first. Across the whole band it is
+        # a part spread over several cells (the multi-cell note).
+        result.meta.setdefault("warnings", []).append(
+            "EMStudio: WARNING - the per-load read-out failed its own check "
+            "at {0} of {1} frequencies, which carry no number (NaN) rather "
+            "than a wrong one: {2}. At a band edge, or at a sharp resonance "
+            "of a high-Q load, the run usually stopped too early: a deeper "
+            "EndCriteriaDB (e.g. -60 or -80 dB) clears it. Across the band, "
+            "see the load's notes (a part spread over several grid cells is "
+            "not lumped)."
+            .format(bad, len(chk["ok_per_freq"]), chk["reason"]))
+    # ...then what the NEC-2 runner writes from ITS read-out (AJ,
+    # 2026-10-25: openEMS runs with loads get the same): the one "Loads at
+    # ..." note line and loads.csv in the run folder.
+    _load_readout_outputs(result, workdir, n_ports=n_ports)
+
+
+def _s11_on_readout(lp, result):
+    """|S11| at each of the read-out's OWN frequencies, from the run's
+    port sweep — or None when the two lists are not the same frequencies
+    (to the 1e-6 the read-out pairs its own probe files by,
+    load_readout.build) or a value is not finite: then loads.csv's
+    ``s11_abs`` stays empty and its header says "not available", rather
+    than carry a number from another frequency, or a NaN."""
+    try:
+        f = [float(x) for x in result.freq]
+        s = [abs(complex(x)) for x in result.s11]
+    except (AttributeError, TypeError, ValueError):
+        return None
+    fl = [float(x) for x in lp["freq_hz"]]
+    if len(f) != len(fl) or len(s) != len(f) or any(
+            abs(a - b) > 1e-6 * max(1.0, abs(b)) for a, b in zip(f, fl)):
+        return None
+    if not all(math.isfinite(v) for v in s):
+        return None
+    return s
+
+
+def _load_readout_outputs(result, workdir, n_ports=1):
+    """The per-load read-out's two outputs, as the NEC-2 runner writes them
+    (nec2.runner.read_load_power): the ONE "Loads at ..." line appended to
+    ``result.meta["notes"]`` (the results pane shows it under the summary;
+    echoed to the Report view as the NEC-2 notes are) and ``loads.csv`` in
+    the run folder. The SAME functions on the same contract dict —
+    emstudio.post.load_power.pattern_note (the frequency AND its words) and
+    write_csv — so the two solvers' lines and files cannot drift apart, and
+    the CSV is byte for byte what Results ▸ Loads ▸ Export CSV… writes at
+    1 W. Until v1.15.0's integration only the NEC-2 runner wrote either: an
+    openEMS run's loads were in the Loads tab and ``result.load_power``
+    alone (AJ's ruling, 2026-10-25: parity).
+
+    ``s11_abs`` (since 2026-10-26, the engine review's parity finding): on
+    a run of an analysis with ONE port, the port's |S11| at each of the
+    read-out's frequencies goes into the read-out — so loads.csv and the
+    tab's Export CSV… both carry it, for forward power = delivered / (1 -
+    |S11|^2), as a single-port NEC-2 run's do. With more ports it stays
+    empty, as on NEC-2 ("single-port runs only", the file's header says):
+    the header's one-port wording would not hold. :func:`_s11_on_readout`
+    leaves it empty, too, where the port's sweep is not the read-out's
+    frequency list.
+
+    The note's frequency is the NEC-2 runner's: the sweep point
+    ``result.pattern_frequency()`` names (the best match, or the band centre
+    on a flat S11, in its own words), taken on the read-out's OWN frequency
+    list — nearest it, never assumed to be the port file's index. A
+    frequency the read-out's check refused carries no numbers: note_line
+    then says "not shown" and why, write_csv leaves that row's value cells
+    empty with the reason under ``refused`` — exactly the NEC-2 path's
+    behaviour, from the same code.
+
+    NON-FATAL, on purpose: the S-parameters, the far field and the Loads tab
+    do not depend on either output, so a line or a file that cannot be made
+    becomes a WARNING in ``result.meta["warnings"]`` (the dialog's amber
+    channel, in this runner's "EMStudio: WARNING - " form), never a failed
+    run. Nothing for a run with no read-out."""
+    lp = getattr(result, "load_power", None)
+    if not lp or not lp.get("loads"):
+        return
+    from emstudio.post import load_power
+
+    if n_ports <= 1 and lp.get("s11_abs") is None:
+        s11 = _s11_on_readout(lp, result)
+        if s11 is not None:
+            lp["s11_abs"] = s11
+    try:
+        note = load_power.pattern_note(lp, result)
+    except Exception as exc:                                 # noqa: BLE001
+        result.meta.setdefault("warnings", []).append(
+            "EMStudio: WARNING - the per-load read-out's note line could not "
+            "be made ({0}: {1}); Results > Loads still shows every frequency, "
+            "and the S-parameters do not depend on it.".format(
+                type(exc).__name__, exc))
+    else:
+        result.meta.setdefault("notes", []).append(note)
+        try:
+            import FreeCAD
+            FreeCAD.Console.PrintMessage("EMStudio: " + note + "\n")
+        except Exception:                                    # noqa: BLE001
+            pass                    # a broken log sink must not fail a solve
+    try:
+        load_power.write_csv(lp, os.path.join(workdir, "loads.csv"))
+    except Exception as exc:                                 # noqa: BLE001
+        result.meta.setdefault("warnings", []).append(
+            "EMStudio: WARNING - loads.csv could not be written in the run "
+            "folder ({0}: {1}); Results > Loads > Export CSV... writes the "
+            "same table, and the S-parameters do not depend on it.".format(
+                type(exc).__name__, exc))
+
+
 def _analysis_port_numbers(analysis):
     """The port numbers this analysis carries, ascending.
 
@@ -479,7 +898,7 @@ def _add_excitations(analysis, solver, workdir, python, result, line_callback,
         job = SolverJob([python, deck], cwd=sub, line_callback=watch,
                         env_filter=foreign_python_env)
         label = " (excitation of port {0})".format(driven)
-        _run_watched(job, watch, label)
+        job = _run_watched(job, watch, label)
         _note_capped(result, watch, solver, line_callback,
                      " on the excitation of port {0}".format(driven))
 
@@ -525,10 +944,18 @@ def run(analysis, solver, workdir=None, line_callback=None, full_smatrix=False):
     python = find_openems_python()
     if not python:
         info = solver_setup.find_backend("openems")
+        # The Solver Setup path field (v1.15.0) is named FIRST: a user whose
+        # openEMS python is not on any searched path can now pick it once in
+        # the dialog, and the variable is the scripted route. Until then this
+        # sentence pointed only at the variable — the review of the path
+        # field's change found it (solver-path-field docs §8; that chain did
+        # not own this file, so it was applied at the v1.15.0 integration).
         raise SolverError(
             "openEMS python environment not found.\n"
             + solver_setup.install_hint(info.backend)
-            + "\n(or set EMSTUDIO_OPENEMS_PYTHON to a python with the openEMS module)"
+            + "\n(or choose it in Setup ▸ Detect / Install Solvers, row 'openEMS "
+              "Python' ▸ Browse…, or set EMSTUDIO_OPENEMS_PYTHON to a python "
+              "with the openEMS module)"
         )
 
     workdir = make_workdir("emstudio_openems_", base=workdir)
@@ -565,7 +992,7 @@ def run(analysis, solver, workdir=None, line_callback=None, full_smatrix=False):
                     env_filter=foreign_python_env)
     # ⚠ Not a bare run_blocking: openEMS exits 0 after DROPPING a port it
     # could not place, so the exit code cannot be the whole verdict.
-    _run_watched(job, watch)
+    job = _run_watched(job, watch)
     progress.report(line_callback, 0.90, "Reading results")
 
     csv_path = os.path.join(workdir, "port_{0}.csv".format(port_nr))
@@ -581,6 +1008,8 @@ def run(analysis, solver, workdir=None, line_callback=None, full_smatrix=False):
         result.meta["fdtd_grid"] = watch.grid_line
     _note_capped(result, watch, solver, line_callback, "")
     _copy_model_notes(result, deck)
+    _attach_loads(result, workdir,
+                  n_ports=len(_analysis_port_numbers(analysis)) or 1)
     # (Touchstone is written at the end, once the port count is known.)
 
     # optional far field written by the deck (ComputeFarField)

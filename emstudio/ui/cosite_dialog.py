@@ -67,6 +67,13 @@ class CositeDialog(QtWidgets.QDialog):
         params = QtWidgets.QGroupBox("Coupling & junction")
         pform = QtWidgets.QFormLayout(params)
         self._iso_pairs = None   # {(i, j): dB} from the NEC2 isolation matrix
+        # ...and that matrix's run notes (isolation_matrix's res["notes"]: a
+        # wire end NEC-2 left unconnected, a base written onto the ground).
+        # Kept WITH the pairs and cleared with them, because they qualify the
+        # numbers in use: until 2026-10-20 they reached only FreeCAD's Report
+        # view, so a user who never opened it adopted isolation figures from
+        # a model with a loose wire and was told nothing in this dialog.
+        self._iso_notes = []
         iso_row = QtWidgets.QHBoxLayout()
         self.isolation = QtWidgets.QDoubleSpinBox()
         self.isolation.setRange(0.0, 200.0)
@@ -183,15 +190,53 @@ class CositeDialog(QtWidgets.QDialog):
         return self._iso_pairs if self._iso_pairs else self.isolation.value()
 
     def _clear_iso_pairs(self, _v=None):
+        # Read BEFORE the state goes: the head exactly as _run_analysis
+        # wrote it, so it can be taken off the report below.
+        head = self._iso_notes_head()
         if self._iso_pairs:
             self._iso_pairs = None
             self.iso_status.setText("scalar (all pairs)")
+        # The notes go with the matrix they describe: a scalar typed in has
+        # no NEC-2 model behind it, so the next Analyze must not print them.
+        self._iso_notes = []
+        # ...and they leave the Report tab NOW, not at the next Analyze
+        # (review, 2026-10-20: the status line said "scalar (all pairs)"
+        # while the tab still opened with notes on a matrix no longer in
+        # use). Only the head comes off: the rest of the report stays as it
+        # was until Analyze, as it does for every other input edited. The
+        # text is ours, so an exact prefix match is enough; if it does not
+        # match (the report was replaced since), there is nothing to remove.
+        if head:
+            text = self.report_view.toPlainText()
+            if text.startswith(head):
+                self.report_view.setPlainText(text[len(head):])
 
-    def _apply_iso_pairs(self, pairs, note):
-        """Adopt a per-pair isolation dict (row order = antenna order)."""
+    def _apply_iso_pairs(self, pairs, note, notes=()):
+        """Adopt a per-pair isolation dict (row order = antenna order), and
+        the isolation run's notes, shown at the head of the Report tab for as
+        long as the matrix is in use."""
         self._iso_pairs = dict(pairs)
-        self.iso_status.setText("per-pair NEC2 matrix: {0}".format(note))
+        self._iso_notes = [str(n) for n in (notes or ())]
+        status = "per-pair NEC2 matrix: {0}".format(note)
+        if self._iso_notes:
+            # The status line is the one place in view whichever tab is
+            # showing (the Frequency map hides the report), so it says the
+            # notes exist and where they are.
+            status += " — {0} NEC-2 model note{1}, see the Report tab".format(
+                len(self._iso_notes), "" if len(self._iso_notes) == 1 else "s")
+        self.iso_status.setText(status)
         self._analyze()
+
+    def _iso_notes_head(self):
+        """The isolation run's notes as the Report tab's opening lines —
+        "NOTE: " each, as isolation.summary_text prints them — or "" when no
+        imported matrix is in use or it has none."""
+        if not (self._iso_pairs and self._iso_notes):
+            return ""
+        lines = ["Isolation from the NEC2 matrix — notes on the model it "
+                 "solved:"]
+        lines += ["NOTE: " + n for n in self._iso_notes]
+        return "\n".join(lines) + "\n\n"
 
     def _iso_from_matrix(self):
         import FreeCAD
@@ -218,6 +263,23 @@ class CositeDialog(QtWidgets.QDialog):
             QtWidgets.QMessageBox.information(
                 self, "EMStudio", "Add a NEC2 solver to the analysis first.")
             return
+        from emstudio.cosite import isolation as _iso
+
+        # Refused before the confirm box, in the matrix builder's own words
+        # (isolation.lines_refusal): its drive decks carry no TL card, and a
+        # line between the antennas used to be left out of the per-pair
+        # figures this button adopts, unsaid.
+        why = _iso.lines_refusal(ana)
+        if why:
+            QtWidgets.QMessageBox.warning(
+                self, "EMStudio", "Isolation matrix: " + why)
+            return
+        # The port EMStudio placed (Antenna from Selection's) follows THIS
+        # solver's ground plane, as in Run Solver — on the GUI thread, before
+        # the confirm box and the worker (review 4, 2026-10-26).
+        from emstudio.antenna import from_selection as fs
+
+        fs.say_default_feeds(ana, solvers[0])
 
         def run_iso(_a, _s, cb):
             from emstudio.cosite import isolation
@@ -230,7 +292,8 @@ class CositeDialog(QtWidgets.QDialog):
             self._apply_iso_pairs(
                 isolation.isolation_pairs_db(res),
                 "{0} antennas ({1})".format(len(res["labels"]),
-                                            ", ".join(res["labels"])))
+                                            ", ".join(res["labels"])),
+                notes=res.get("notes") or ())
 
         from emstudio.ui import run_gui
 
@@ -243,6 +306,16 @@ class CositeDialog(QtWidgets.QDialog):
 
     # ---------------- analysis ----------------
     def _analyze(self):
+        # No argument on purpose: the Analyze button's clicked(bool) is
+        # connected here, and PySide would hand its `checked` to an optional
+        # parameter — so the optimizer's lead text goes through
+        # _run_analysis instead.
+        self._run_analysis()
+
+    def _run_analysis(self, lead=""):
+        """Analyze and write the report: the isolation notes' head first
+        (while an imported matrix with notes is in use), then ``lead`` (the
+        optimizer's plan summary), then the analysis — or its failure."""
         from emstudio.cosite import interference as ci
 
         radios = self._radios()
@@ -251,10 +324,21 @@ class CositeDialog(QtWidgets.QDialog):
                                   junction_ip3_dbm=self.ip3.value(),
                                   max_order=self.order.value())
         except Exception as exc:  # noqa: BLE001
-            self.report_view.setPlainText("Analysis failed: {0}".format(exc))
+            # The notes stay at the head even here: the matrix is still in
+            # use, and the status line still points at the Report tab.
+            self.report_view.setPlainText(
+                self._iso_notes_head() + lead
+                + "Analysis failed: {0}".format(exc))
             return
         self._rep = rep
-        self.report_view.setPlainText(ci.summary_text(rep))
+        # Here, not only when the matrix is adopted: every Analyze (and the
+        # optimizer, which re-runs this) REPLACES the report text, so notes
+        # written once would vanish at the next click while the matrix they
+        # qualify stayed in use. Head FIRST, above the optimizer's summary
+        # too (review, 2026-10-20: it used to be prepended after this ran,
+        # which pushed the notes below the plan).
+        self.report_view.setPlainText(self._iso_notes_head() + lead
+                                      + ci.summary_text(rep))
         self._draw_map(radios, rep)
 
     def _optimize(self):
@@ -263,7 +347,12 @@ class CositeDialog(QtWidgets.QDialog):
         radios = self._radios()
         tx_idx = [i for i, r in enumerate(radios) if r.tx_freq_hz > 0]
         if not tx_idx:
-            self.report_view.setPlainText("No transmitters to optimize.")
+            # The notes' head stays above every message that replaces the
+            # report while the matrix is in use (review, 2026-10-20: this
+            # one wiped them while the status line still said "see the
+            # Report tab").
+            self.report_view.setPlainText(self._iso_notes_head()
+                                          + "No transmitters to optimize.")
             return
         rx_bws = [r.rx_bw_hz for r in radios if r.rx_freq_hz > 0]
         step = max(min(rx_bws) if rx_bws else 25e3, 12.5e3)
@@ -278,7 +367,9 @@ class CositeDialog(QtWidgets.QDialog):
                 isolation_db=self._iso_value(),
                 junction_ip3_dbm=self.ip3.value(), max_order=self.order.value())
         except Exception as exc:  # noqa: BLE001
-            self.report_view.setPlainText("Optimization failed: {0}".format(exc))
+            self.report_view.setPlainText(
+                self._iso_notes_head()
+                + "Optimization failed: {0}".format(exc))
             return
         # apply the winning plan to the table, then re-analyze
         changes = []
@@ -287,15 +378,16 @@ class CositeDialog(QtWidgets.QDialog):
                 changes.append("  {0}: {1:.4f} -> {2:.4f} MHz".format(
                     radios[i].label, radios[i].tx_freq_hz / 1e6, f / 1e6))
             self.table.setItem(i, 1, QtWidgets.QTableWidgetItem("{0:.4f}".format(f / 1e6)))
-        self._analyze()
         note = ["Frequency plan optimized: cost {0:.1f} -> {1:.1f}  ({2}, {3} plans "
                 "evaluated{4})".format(opt["baseline_cost"], opt["cost"],
                                        opt["method"], opt["evaluated"],
                                        ", capped" if opt["capped"] else "")]
         note += changes or ["  (no retune improved on the current plan)"]
         note.append("")
-        self.report_view.setPlainText("\n".join(note) + "\n" +
-                                      self.report_view.toPlainText())
+        # The same text as before (plan summary, blank line, analysis), built
+        # BEFORE the analysis instead of prepended after it, so the notes'
+        # head can go above it — nothing in it reads the new analysis.
+        self._run_analysis(lead="\n".join(note) + "\n")
 
     def _draw_map(self, radios, rep):
         self.fig.clear()

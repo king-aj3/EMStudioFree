@@ -792,13 +792,23 @@ def find_openfoam(refresh=False):
         return _cache
 
     # 1) explicit overrides: FreeCAD pref, then environment. Both name a
-    #    bashrc PATH (posix platforms; on Windows the pref names a distro,
-    #    handled in _windows_candidates).
+    #    bashrc PATH (posix platforms; on Windows the distro override is a
+    #    separate preference, handled in _windows_candidates).
+    #    ⚠ The FIRST one that names a file is the ONLY candidate: the
+    #    preference outranks the variable, as it does for every other
+    #    backend (solvers.find_backend). Until v1.15.0 both became candidates
+    #    and _pick_best kept the newer — harmless while the preference could
+    #    only be typed in by hand, wrong once Solver Setup's path field
+    #    saves it: a pick that PASSED its check was saved, the log said so,
+    #    and the next sweep used the variable's newer install while the row
+    #    claimed "OpenFOAM's own check did not accept" the saved one
+    #    (measured in review, 2026-10-25, a v2412 pick vs a v2512 variable).
     cands = []
     for value, source in ((_pref_string(_PREF_BASHRC_KEY), "pref"),
                           (os.environ.get("EMSTUDIO_OPENFOAM", ""), "env")):
         if value and os.name != "nt" and os.path.isfile(value):
-            cands.append(_candidate(value, source))
+            cands.append(_override_candidate(value, source))
+            break
     if not cands:
         if os.name == "nt":
             cands = _windows_candidates()
@@ -812,6 +822,38 @@ def find_openfoam(refresh=False):
         _cache = OpenFoamInfo()
         return _cache
 
+    _cache = _inspect(best)
+    return _cache
+
+
+def _override_candidate(bashrc, source):
+    """The candidate for a bashrc NAMED by the preference or the variable.
+
+    A bashrc inside a macOS OpenFOAM-vXXXX.app is a mount-then-source shim
+    with no WM_PROJECT_VERSION of its own (see _macos_candidates), so read
+    statically it had no version, its fork came out "unknown", the runtime
+    probe was skipped (it runs for ESI only) and a CORRECT app named here
+    could never be usable. The version is taken from the app's name, as
+    _macos_candidates does; anywhere else ``_candidate`` reads the file.
+    """
+    m = _MACOS_APP_VERSION_RE.search(os.path.dirname(os.path.dirname(
+        os.path.dirname(os.path.dirname(os.path.abspath(bashrc))))))
+    return _candidate(bashrc, source, m.group(1) if m else "")
+
+
+def inspect_bashrc(path):
+    """What discovery concludes about THIS bashrc, were it the ``openfoam``
+    preference — fork, version, required tools, and the runtime probe that
+    runs a function object. Solver Setup's path field asks this before it
+    saves a pick (``solvers.validate_openfoam_bashrc``). The session cache
+    is not touched: a pick being checked is not the install in use."""
+    return _inspect(_override_candidate(path, "pref"))
+
+
+def _inspect(best):
+    """An :class:`OpenFoamInfo` for one chosen candidate (the second half of
+    :func:`find_openfoam`, shared with :func:`inspect_bashrc` so a pick is
+    judged by exactly the rules discovery applies)."""
     info = OpenFoamInfo(
         bashrc=best.bashrc,
         prefix=os.path.dirname(os.path.dirname(best.bashrc)),
@@ -858,7 +900,6 @@ def find_openfoam(refresh=False):
                 t for t in WANTED_TOOLS if t in parsed["missing"])
             info.function_objects = _classify_probe(parsed)
 
-    _cache = info
     return info
 
 
@@ -870,14 +911,22 @@ def status_note():
     function objects abort" is exactly the difference between running an
     installer and filing a bug on us.
     """
-    info = find_openfoam()
+    return note_for(find_openfoam())
+
+
+def note_for(info):
+    """:func:`status_note`'s sentence for any :class:`OpenFoamInfo` — the
+    discovered install, or a bashrc picked in Solver Setup (whose refusal
+    says why in these same words)."""
     if not info.found or info.usable:
         return ""
     where = "{0} at {1}".format(info.describe(), info.prefix or info.bashrc)
     if info.fork != "esi":
-        return ("{0} is the {1} fork — EMStudio's cases need the ESI "
+        # "is the Foundation fork" / "is an unidentified fork": this said
+        # "is the an unidentified fork" for every install it could not name.
+        return ("{0} is {1} fork — EMStudio's cases need the ESI "
                 "(openfoam.com) build; see the install guidance."
-                .format(where, "Foundation" if info.fork == "foundation"
+                .format(where, "the Foundation" if info.fork == "foundation"
                         else "an unidentified"))
     if info.missing_required:
         return ("{0} lacks required tools: {1} — install the complete "
@@ -890,8 +939,17 @@ def status_note():
                 "setup); install the ESI build instead."
                 .format(where))
     if info.function_objects in ("failed", "broken"):
+        if os.name == "nt":
+            # No bashrc preference is read on Windows (find_openfoam's
+            # os.name guard; Solver Setup has no path field there), so
+            # advising one sent the user to a setting that does nothing
+            # (review, 2026-10-25). The route there is the row's Install….
+            return ("{0} failed the runtime probe ({1}) — reinstall it "
+                    "with this row's Install… button.".format(
+                        where, info.function_objects))
         return ("{0} failed the runtime probe ({1}) — reinstall or point "
-                "the '{2}' preference at a working etc/bashrc."
+                "the '{2}' preference at a working etc/bashrc (Solver "
+                "Setup's Browse… on this row)."
                 .format(where, info.function_objects, _PREF_BASHRC_KEY))
     return ""
 

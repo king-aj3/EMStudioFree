@@ -22,7 +22,11 @@ What this gate pins
 3. **The feed lands on the chord nearest the EDGE midpoint** — where the
    excitation sat when a curved edge was a single wire. A curve now yields
    many wires under one key, and the source must not drift to whichever chord
-   happens to be enumerated last.
+   happens to be enumerated last. (In free space, as here — and clear of a
+   ground plane. A curve STANDING on a ground plane is fed at its FOOT chord
+   since AJ's ruling of 2026-10-26, "Feed it at its foot"; that, and that a
+   free-space or lifted curve still is not, is gated in lumped_load_nec2,
+   section 11c.)
 
 4. **Convergence, against an analytic answer.** A small circular loop's
    radiation resistance is R = 31171 (A/lambda^2)^2 to leading order. The

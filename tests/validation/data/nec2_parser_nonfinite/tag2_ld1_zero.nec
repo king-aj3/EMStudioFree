@@ -1,0 +1,10 @@
+CM all-zero parallel load on the SECOND wire, which is the fed one
+CE
+GW 1,21,0.3,0,-0.5,0.3,0,0.5,0.001
+GW 2,21,0,0,-0.5,0,0,0.5,0.001
+GE 0
+LD 1,2,11,11,0,0,0
+EX 0,2,11,0,1.,0.
+FR 0,1,0,0,140.,10.
+XQ
+EN

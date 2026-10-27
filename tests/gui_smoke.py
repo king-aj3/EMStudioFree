@@ -2729,8 +2729,80 @@ def _isolation_matrix():
         s21_db = 20.0 * np.log10(abs(res["s"][1, 0]))
         assert -14.8 <= s21_db <= -12.8, "isolation |S21| off: {0:.2f} dB".format(s21_db)
         assert res["reciprocity_err"] < 1e-6, "reciprocity broken"
-        return "|S21| {0:.2f} dB ({1} antennas)".format(s21_db, len(res["labels"]))
     finally:
+        FreeCAD.closeDocument(doc.Name)
+    moved = _isolation_command_replaces_feed()
+    return "|S21| {0:.2f} dB ({1} antennas); {2}".format(
+        s21_db, len(res["labels"]), moved)
+
+
+def _isolation_command_replaces_feed():
+    """The Antenna Isolation Matrix COMMAND re-places the port EMStudio
+    placed for its solver's ground plane before its confirm box (review 4 of
+    2026-10-26, finding 2: the matrix solved the port wherever it was last
+    left). Here, not in tests/validation/antenna_from_selection.py with the
+    Matching Designer's and the co-site button's paths, because the command
+    reads FreeCADGui's selection and main window, which freecadcmd lacks.
+    The confirm box is stubbed to record where the port is and to cancel;
+    the solve is recorded, never run."""
+    import math
+
+    import FreeCAD
+    import FreeCADGui
+    import Part
+
+    from emstudio import commands as cmds
+    from emstudio.antenna import from_selection as fs
+    from emstudio.objects import ports as P
+    from emstudio.objects import query
+    from emstudio.ui import run_gui
+
+    whip = [FreeCAD.Vector(30.0 * math.cos(2 * math.pi * k / 16),
+                           30.0 * math.sin(2 * math.pi * k / 16),
+                           80.0 * k / 16) for k in range(33)]
+    doc = FreeCAD.newDocument("gui_iso_feed")
+    real = (run_gui.confirm_solve_work, run_gui.run_generic_gui, cmds._warn)
+    try:
+        src = doc.addObject("Part::Feature", "Drawn")
+        src.Shape = Part.makePolygon(whip)
+        ana, wire = fs.build(doc, src, {
+            "points": whip, "radius_mm": 3.0, "f1_hz": 200e6,
+            "f2_hz": 300e6, "solver": "nec2"})
+        other = doc.addObject("Part::Feature", "Other")
+        other.Shape = Part.makePolygon([FreeCAD.Vector(600.0, 0, 200.0),
+                                        FreeCAD.Vector(600.0, 0, 800.0)])
+        mat = query.get_materials(ana)[0]
+        mat.References = list(mat.References) + [(other, "")]
+        P.makeLumpedPort(doc, ana, references=[(other, "Edge1")])
+        port = [p for p in query.get_ports(ana)
+                if getattr(p, fs.FEED_MARK, "")][0]
+        query.get_solvers(ana)[0].GroundType = "Perfect (PEC image)"
+        doc.recompute()
+        FreeCAD.setActiveDocument(doc.Name)
+        FreeCADGui.Selection.clearSelection()
+        before = [list(s) for _o, s in port.References]
+        at_confirm, ran, warned = [], [], []
+
+        def confirm(*a, **k):
+            at_confirm.append([list(s) for _o, s in port.References])
+            return False
+
+        run_gui.confirm_solve_work = confirm
+        run_gui.run_generic_gui = lambda *a, **k: ran.append(a[:1])
+        cmds._warn = warned.append
+        cmds._IsolationMatrix().Activated()
+        mid = "Edge{0}".format(len(wire.Shape.Edges) // 2 + 1)
+        assert before == [[mid]] and at_confirm == [[["Edge1"]]] \
+            and not ran and not warned, \
+            "the Antenna Isolation Matrix command must move the port " \
+            "EMStudio placed to the whip's foot (Edge1) over a ground plane " \
+            "BEFORE its confirm box: before {0}, at the confirm {1}, solves " \
+            "started {2}, warnings {3}".format(
+                before, at_confirm, len(ran), [w[:80] for w in warned])
+        return "the command moved EMStudio's port {0} -> Edge1 before its " \
+               "confirm box".format(mid)
+    finally:
+        run_gui.confirm_solve_work, run_gui.run_generic_gui, cmds._warn = real
         FreeCAD.closeDocument(doc.Name)
 
 
@@ -3343,9 +3415,12 @@ def _cable_designer_dialog():
 def _cosite_dialog():
     """The co-site interference dialog constructs + analyzes under the GUI.
 
-    No document needed. Constructing it runs a full analyze() over the default
-    radio list (IMD products + desense + spectrum plot), guarding that the whole
-    view wires up headlessly.
+    No document needed for the first half. Constructing it runs a full
+    analyze() over the default radio list (IMD products + desense + spectrum
+    plot), guarding that the whole view wires up headlessly. The second half
+    (``_cosite_dialog_shows_isolation_notes``) presses the "From NEC2
+    matrix…" button on a real two-port document and reads the isolation run's
+    notes back out of the dialog.
     """
     from emstudio.ui.cosite_dialog import CositeDialog
 
@@ -3369,8 +3444,300 @@ def _cosite_dialog():
     dlg.isolation.setValue(31.0)   # scalar edit clears the imported matrix
     assert dlg._iso_pairs is None and "scalar" in dlg.iso_status.text(), \
         "scalar edit did not clear the matrix"
-    return "report + map + optimizer + pair-matrix import OK ({0} IMD)".format(
-        len(dlg._rep["imd"]))
+    n_imd = len(dlg._rep["imd"])    # before the NEC2 run re-analyses
+    n_notes = _cosite_dialog_shows_isolation_notes(dlg)
+    return ("report + map + optimizer + pair-matrix import OK ({0} IMD); the "
+            "NEC2 matrix button's {1} run notes at the head of the Report "
+            "tab through Analyze/Optimize/failures, replaced by a clean "
+            "re-import, cleared with the matrix; a TransmissionLine refused "
+            "by that button and by the Antenna Isolation Matrix command, "
+            "in words, before any solve".format(n_imd, n_notes))
+
+
+#: The co-site dialog's notes header, written HERE as a literal rather than
+#: read from the dialog, so a changed or vanished header fails the check
+#: instead of moving with it. The em dash is ESCAPED so this line means the
+#: same whatever encoding reads the file (measured on the Windows VM,
+#: 2026-10-20: this file exec'd after a plain open(), i.e. cp1252, turned a
+#: literal em dash into three characters and failed a correct dialog).
+_ISO_HEAD = "Isolation from the NEC2 matrix \u2014 notes on the model it solved:"
+
+
+def _cosite_iso_doc(name, base_z_mm, strap):
+    """A two-whip co-site document for the dialog's "From NEC2 matrix…"
+    button: whips A and B 1 m tall, 2 m apart, on a perfect ground, 70-80
+    MHz, 1 mm wire, 20 segments per wavelength (7 a whip), a port on each.
+
+    ``base_z_mm`` > 0 draws both bases that far ABOVE the ground (the snap
+    writes them on it, one note each). ``strap`` adds a 300 mm strap at
+    z = 40 mm whose end sits 1.5 mm OFF whip A's axis — inside its drawn
+    conductor (the two 1 mm radii reach 2 mm), in its feed segment (over
+    ground the base one, 0-143 mm): a junction note with the FEED fix.
+
+    WHY 1.5 mm OFF THE AXIS, not on it (review, 2026-10-20): nec2++ 2.3.4,
+    the NEC engine EMStudio installs on Windows, refuses any wire that ENDS
+    on another wire's axis part-way along it — "GEOMETRY DATA ERROR -- WIRE
+    #1 INTERSECTS WIRE #3", exit 1 — so the on-axis strap this check first
+    used made gui_smoke's co-site check go red on native Windows while
+    nec2c solved it on Linux. Measured on the VM: 0.5 mm off the axis is
+    still refused, 1.5 mm solves; nec2c leaves the end free either way. The
+    note is the product's off-axis wording and still carries the FEED fix,
+    so every path below runs on both engines."""
+    import FreeCAD
+    import Part
+
+    from emstudio.objects import analysis as A
+    from emstudio.objects import material as M
+    from emstudio.objects import ports as P
+    from emstudio.objects import solver_objs as SO
+
+    doc = FreeCAD.newDocument(name)
+    objs = []
+    lines = [("WhipA", (0, 0, base_z_mm), (0, 0, 1000)),
+             ("WhipB", (2000, 0, base_z_mm), (2000, 0, 1000))]
+    if strap:
+        lines.append(("Strap", (1.5, 0, 40), (300, 0, 40)))
+    for nm, p1, p2 in lines:
+        o = doc.addObject("Part::Feature", nm)
+        o.Shape = Part.makeLine(FreeCAD.Vector(*p1), FreeCAD.Vector(*p2))
+        objs.append(o)
+    ana = A.makeAnalysis(doc)
+    ana.FrequencyStart = "70000000.0 Hz"
+    ana.FrequencyStop = "80000000.0 Hz"
+    ana.FrequencyPoints = 3
+    mat = M.makeMaterial(doc, ana)
+    mat.References = [(o, "") for o in objs]
+    mat.WireRadius = "1 mm"
+    for o in objs[:2]:
+        P.makeLumpedPort(doc, ana).References = [(o, "Edge1")]
+    sol = SO.makeSolverNEC2(doc, ana)
+    sol.SegmentsPerWavelength = 20
+    sol.GroundType = "Perfect (PEC image)"
+    doc.recompute()
+    return doc
+
+
+def _cosite_dialog_shows_isolation_notes(dlg):
+    """The dialog's OWN "From NEC2 matrix…" slot, end to end on a real NEC-2
+    isolation solve whose result carries notes, and the notes in the dialog.
+
+    WHY (2026-10-20): the slot adopted the per-pair isolation and dropped
+    ``res["notes"]`` — a wire end NEC-2 leaves unconnected, a base written
+    onto the ground — so they reached only FreeCAD's Report view while the
+    dialog applied numbers from a model with a loose wire. The document
+    (``_cosite_iso_doc``) gives three: the junction note first, then one
+    per snapped base. The confirm box is answered Yes and the background
+    runner made synchronous; everything between — the slot's closure, the
+    real ``isolation_matrix`` on the installed NEC engine, ``on_ok`` — is
+    the product's. The slot's refusal boxes RAISE here: offscreen a modal
+    box nobody can dismiss hangs gui_smoke with no FAIL line (review: a
+    broken analysis lookup did exactly that).
+
+    Asserted (each a review finding, 2026-10-20): the Report tab OPENS with
+    the header and the notes in order — the head, not just somewhere — and
+    keeps them there through a re-Analyze, an Optimize (above the plan
+    summary), an Optimize with no transmitter, and a failed Analyze or
+    Optimize; a second press on a clean document REPLACES them (none left);
+    and a scalar typed in takes them off the tab at once, not at the next
+    Analyze. Returns the number of notes shown.
+    """
+    import FreeCAD
+    import FreeCADGui
+    from PySide import QtGui as QtWidgets  # noqa: N813
+
+    from emstudio.cosite import interference as ci
+    from emstudio.ui import run_gui
+
+    real = (run_gui.confirm_solve_work, run_gui.run_generic_gui)
+    box = QtWidgets.QMessageBox
+    real_boxes = {k: getattr(box, k)
+                  for k in ("information", "warning", "critical")}
+    real_ci = (ci.analyze_site, ci.optimize_frequency_plan)
+    got = {}
+    docs = []
+
+    def refused(*a, **k):
+        raise AssertionError("the matrix button refused: {0!r}".format(
+            a[2] if len(a) > 2 else a))
+
+    def run_now(label, run_fn, on_ok, parent=None, on_error=None,
+                on_cancel=None):
+        got["res"] = run_fn(None, None, None)
+        on_ok(got["res"])
+
+    def press(doc):
+        FreeCAD.setActiveDocument(doc.Name)
+        got.pop("res", None)
+        dlg._iso_from_matrix()
+        assert "res" in got, "the matrix button ran no isolation solve"
+        return got["res"].get("notes") or []
+
+    def text():
+        return dlg.report_view.toPlainText()
+
+    def boom(*a, **k):
+        raise RuntimeError("gui_smoke probe")
+
+    try:
+        run_gui.confirm_solve_work = lambda *a, **k: True
+        run_gui.run_generic_gui = run_now
+        for k in real_boxes:
+            setattr(box, k, staticmethod(refused))
+
+        docs.append(_cosite_iso_doc("gui_cosite_iso", 0.3, True))
+        notes = press(docs[-1])
+        assert len(notes) == 3 and "is NOT connected to" in notes[0] \
+            and "inside the drawn conductor" in notes[0] \
+            and "That segment carries the FEED" in notes[0] \
+            and all("ground plane" in n and "is NOT connected" not in n
+                    for n in notes[1:]), \
+            "the isolation solve should give a junction note then two " \
+            "ground notes: {0}".format([n[:60] for n in notes])
+        assert dlg._iso_pairs and len(dlg._iso_pairs) == 2, \
+            "the matrix button did not adopt the per-pair isolation"
+        want = [_ISO_HEAD] + ["NOTE: " + n for n in notes]
+        head = "\n".join(want) + "\n\n"
+
+        def at_head(after, where):
+            lines = text().splitlines()
+            assert lines[:len(want) + 1] == want + [""], \
+                "{0}: the Report tab must OPEN with the header and every " \
+                "note, in order: {1}".format(
+                    where, [s[:50] for s in lines[:len(want) + 1]])
+            assert lines[len(want) + 1].startswith(after), \
+                "{0}: after the notes {1!r} expected, got {2!r}".format(
+                    where, after, lines[len(want) + 1][:60])
+
+        at_head("CO-SITE INTERFERENCE REPORT", "adopted")
+        assert "3 NEC-2 model notes, see the Report tab" in \
+            dlg.iso_status.text(), "the status line must say the notes " \
+            "exist: {0!r}".format(dlg.iso_status.text())
+        # Analyze REPLACES the report: the notes come back with it...
+        dlg._analyze()
+        at_head("CO-SITE INTERFERENCE REPORT", "re-Analyze")
+        # ...above the optimizer's plan summary too...
+        dlg._optimize()
+        at_head("Frequency plan optimized:", "Optimize")
+        # ...and above every message that replaces the whole report.
+        cells = [dlg.table.item(r, 1) for r in range(dlg.table.rowCount())]
+        tx = [c.text() if c is not None else None for c in cells]
+        for c in cells:
+            if c is not None:
+                c.setText("")      # a blank TX column: no transmitter
+        dlg._optimize()
+        assert text() == head + "No transmitters to optimize.", \
+            "Optimize with no transmitter dropped the notes: {0!r}".format(
+                text()[:80])
+        for c, t in zip(cells, tx):
+            if c is not None:
+                c.setText(t)
+        ci.analyze_site = boom
+        dlg._analyze()
+        ci.analyze_site = real_ci[0]
+        assert text() == head + "Analysis failed: gui_smoke probe", \
+            "a failed Analyze dropped the notes: {0!r}".format(text()[:80])
+        ci.optimize_frequency_plan = boom
+        dlg._optimize()
+        ci.optimize_frequency_plan = real_ci[1]
+        assert text() == head + "Optimization failed: gui_smoke probe", \
+            "a failed Optimize dropped the notes: {0!r}".format(text()[:80])
+
+        # A second press, on a CLEAN model (bases on the ground, no strap),
+        # REPLACES the notes: the user fixed the drawing and re-ran.
+        docs.append(_cosite_iso_doc("gui_cosite_clean", 0.0, False))
+        clean = press(docs[-1])
+        assert clean == [] and dlg._iso_pairs and dlg._iso_notes == [] \
+            and _ISO_HEAD not in text() and "NOTE: " not in text() \
+            and "model note" not in dlg.iso_status.text(), \
+            "a re-import with no notes kept the old ones: {0!r} / {1!r}" \
+            .format(dlg._iso_notes[:1], dlg.iso_status.text())
+
+        # A TransmissionLine joining the two whips (v1.15.0, AJ's ruling of
+        # 2026-10-25): the matrix's drive decks carry no TL card, so the
+        # button REFUSES — in the builder's own words, naming the line —
+        # BEFORE the confirm box: no solve runs, and the matrix adopted
+        # above is kept. The System menu's Antenna Isolation Matrix command
+        # refuses the same way. (Until then both solved without the line and
+        # reported the coupling as complete — measured on two crossed
+        # dipoles, which do not couple on their own, joined by a 300 ohm
+        # line: Z12 1e-17 ohm, the matrix with the line deleted.)
+        from emstudio import commands as cmds
+        from emstudio.objects import query as q
+        from emstudio.objects import transmission_line as tlm
+
+        docs.append(_cosite_iso_doc("gui_cosite_line", 0.0, False))
+        dl = docs[-1]
+        ana_l = q.find_analyses(dl)[0]
+        tlm.makeTransmissionLine(dl, ana_l, references=[
+            (dl.getObject("WhipA"), "Edge1"), (dl.getObject("WhipB"),
+                                               "Edge1")],
+            z0_ohm=300.0).Label = "Iso line"
+        dl.recompute()
+        said, asked, warned, ran = [], [], [], []
+        box.warning = staticmethod(
+            lambda *a, **k: said.append(a[2] if len(a) > 2 else repr(a)))
+        run_gui.confirm_solve_work = lambda *a, **k: asked.append(a) or True
+        kept = dict(dlg._iso_pairs)
+        FreeCAD.setActiveDocument(dl.Name)
+        got.pop("res", None)
+        dlg._iso_from_matrix()
+        # The button's and the command's confirm boxes go to ONE recorder:
+        # each is judged on its OWN share of it (the gate review of
+        # 2026-10-25: a command that confirmed before refusing failed here
+        # under the BUTTON's message).
+        n_asked = len(asked)
+        real_warn = cmds._warn
+        cmds._warn = warned.append
+        # The command's own solve is RECORDED, never run: a command that no
+        # longer refused would otherwise solve and open its result dialog,
+        # a modal box nobody can dismiss offscreen — gui_smoke would hang
+        # with no FAIL line (measured: a mutant that disabled both refusals
+        # hung it for 15 minutes, 2026-10-25).
+        run_gui.run_generic_gui = lambda *a, **k: ran.append(a[:1])
+        try:
+            FreeCADGui.Selection.clearSelection()
+            cmds._IsolationMatrix().Activated()
+        finally:
+            cmds._warn = real_warn
+            box.warning = staticmethod(refused)
+            run_gui.confirm_solve_work = lambda *a, **k: True
+            run_gui.run_generic_gui = run_now
+        want_line = "this analysis holds transmission line(s) 'Iso line'"
+        assert "res" not in got and not asked[:n_asked] and len(said) == 1 \
+            and said[0].startswith("Isolation matrix: " + want_line) \
+            and "carry no TL card" in said[0] and dlg._iso_pairs == kept, \
+            "the matrix button must refuse a TransmissionLine in words " \
+            "before the confirm box: said {0!r}, asked {1}, solved {2}" \
+            .format([s[:80] for s in said], n_asked, "res" in got)
+        assert len(warned) == 1 and not ran and not asked[n_asked:] \
+            and warned[0].startswith(
+            "Antenna Isolation Matrix: " + want_line), \
+            "the Antenna Isolation Matrix command must refuse a " \
+            "TransmissionLine in words, before its confirm box and its " \
+            "solve: {0!r}, confirm boxes {1}, solves started {2}".format(
+                [w[:80] for w in warned], len(asked) - n_asked, len(ran))
+    finally:
+        run_gui.confirm_solve_work, run_gui.run_generic_gui = real
+        for k, v in real_boxes.items():
+            setattr(box, k, v)
+        ci.analyze_site, ci.optimize_frequency_plan = real_ci
+        for d in docs:
+            FreeCAD.closeDocument(d.Name)
+
+    # The notes go with the matrix: a scalar typed in has no model behind
+    # it, so they leave the Report tab AT ONCE, not at the next Analyze.
+    dlg._apply_iso_pairs(dlg._iso_pairs, "re-adopted", notes=notes)
+    at_head("CO-SITE INTERFERENCE REPORT", "re-adopted")
+    dlg.isolation.setValue(dlg.isolation.value() + 1.0)
+    assert dlg._iso_pairs is None and dlg._iso_notes == [] \
+        and _ISO_HEAD not in text() and "NOTE: " not in text() \
+        and dlg.iso_status.text() == "scalar (all pairs)", \
+        "the notes outlived the matrix they describe: {0!r}".format(
+            text()[:80])
+    dlg._analyze()
+    assert "NOTE: " not in text() and _ISO_HEAD not in text(), \
+        "Analyze brought back the notes of a matrix no longer in use"
+    return len(notes)
 
 
 def _link_budget_dialog():
@@ -4307,6 +4674,2372 @@ def _solid_convection_selection():
         FreeCAD.closeDocument(doc.Name)
 
 
+def _lumped_load_command():
+    """Lumped Load refuses anything but ONE edge, and builds the load on one.
+
+    WHY THIS EXISTS: the command is the user's only way to place a load, and
+    "pick the edge, not the vertex" is only actionable at the moment of
+    selection — so the refusal is asserted HERE, at the selection seam, with
+    the warning stubbed like the other selection commands. The deck half
+    (where the load lands, what nec2c does with it) is the lumped_load_nec2
+    gate's; this proves the GUI hands the writer the right reference — and,
+    since the 2026-10-18 review, the three GUI paths it found wrong: an
+    all-zero load sent to the destructive solid repair, openEMS refusing only
+    AFTER its dialogs, and a load put into the first of two analyses. Since
+    2026-10-21 also: a load on a transmission-line END (allowed now) draws a
+    warning naming the line's Y1/Y2 — where a termination across it belongs
+    — and a load on any other wire does not (fix tl-end-loads).
+    """
+    import FreeCAD
+    import FreeCADGui
+
+    from emstudio import commands as _cmds
+    from emstudio.objects import analysis as _an
+    from emstudio.objects import query
+    from emstudio.solvers.nec2 import writer as _w
+    from emstudio.templates import dipole
+
+    doc = FreeCAD.newDocument("gui_lumped_load")
+    real_warn = _cmds._warn
+    warnings = []
+    try:
+        # An EMPTY analysis FIRST in the document: the old "first analysis"
+        # rule would put the load here, where nothing solves the wire.
+        first = _an.makeAnalysis(doc)
+        ana = dipole.makeDipole(doc, f0_hz=300e6)
+        wire = doc.getObject("DipoleWire")
+        _cmds._warn = lambda msg: warnings.append(msg)
+
+        for sub in (None, "Vertex1"):
+            FreeCADGui.Selection.clearSelection()
+            if sub:
+                FreeCADGui.Selection.addSelection(wire, sub)
+            _cmds._CreateLoad().Activated()
+            assert not query.get_loads(ana), (
+                "a load was created from {0}".format(sub or "no selection"))
+            assert warnings and "ONE wire EDGE" in warnings[-1], (
+                "selection {0!r} did not refuse with instructions: {1}".format(
+                    sub, warnings))
+
+        FreeCADGui.Selection.clearSelection()
+        FreeCADGui.Selection.addSelection(wire, "Edge1")
+        _cmds._CreateLoad().Activated()
+        loads = query.get_loads(ana)
+        assert len(loads) == 1, "{0} loads after one click".format(len(loads))
+        refs = [(o.Name, tuple(s)) for o, s in loads[0].References]
+        assert refs == [("DipoleWire", ("Edge1",))], refs
+        # Run Solver's preflight with the load still ALL ZERO (as every new
+        # load is) in an analysis that also references a SOLID: it must show
+        # the load's own message, never offer the solid repair, which
+        # rewrites every material and port (review finding, 2026-10-18). The
+        # message box is a recorder, so a regression cannot block on a modal.
+        from PySide import QtWidgets as _QW
+        from emstudio.antenna import from_selection as _fs
+
+        boxes = []
+
+        class _Box(object):
+            Question = AcceptRole = Cancel = Warning = DestructiveRole = 0
+
+            def __init__(self, *a, **k):
+                boxes.append(a)
+
+            def __getattr__(self, name):
+                return lambda *a, **k: None
+
+            def clickedButton(self):
+                return object()          # never the repair button
+
+        real_box, real_find = _QW.QMessageBox, _fs.find_solid_reference
+        solid = doc.addObject("Part::Box", "SolidOnTheSide")
+        try:
+            _QW.QMessageBox = _Box
+            _fs.find_solid_reference = lambda _a: solid
+            n_warn = len(warnings)
+            go = _cmds._RunSolver._nec2_preflight(
+                ana, query.get_solvers(ana)[0])
+        finally:
+            _QW.QMessageBox, _fs.find_solid_reference = real_box, real_find
+        assert go is False and not boxes, (
+            "an all-zero load sent the preflight to the solid repair "
+            "({0} box(es))".format(len(boxes)))
+        assert len(warnings) > n_warn and "all 0" in warnings[-1], warnings
+        loads[0].Inductance = "47 nH"
+        wires, _feeds, _sw = _w.build_wire_model_multi(
+            ana, query.get_solvers(ana)[0])
+        cards = _w._ld_cards(wires)
+        assert cards == ["LD 0,1,14,14,0,4.7e-08,0"], cards
+
+        # openEMS cannot model a load on a NEC-2 WIRE edge (it has no bare-
+        # wire metal; its own loads span a gap): Run Solver says so BEFORE
+        # its pattern / cost dialogs, and never reaches a run.
+        from emstudio.objects import solver_objs as _so
+        from emstudio.ui import run_gui as _rg
+        oe = _so.makeSolverOpenEMS(doc, ana)
+        oe.ComputeFarField = True
+        calls = []
+        # __dict__, not getattr: getattr unwraps the staticmethod, and putting
+        # the bare function back would turn it into an instance method for
+        # every later check.
+        real_pre = _cmds._RunSolver.__dict__["_pattern_freq_prerun"]
+        real_run = _rg.run_solver_gui
+        try:
+            _cmds._RunSolver._pattern_freq_prerun = staticmethod(
+                lambda *a: calls.append("prerun") or False)
+            _rg.run_solver_gui = lambda *a, **k: calls.append("run")
+            FreeCADGui.Selection.clearSelection()
+            FreeCADGui.Selection.addSelection(oe)
+            n_warn = len(warnings)
+            _cmds._RunSolver().Activated()
+        finally:
+            _cmds._RunSolver._pattern_freq_prerun = real_pre
+            _rg.run_solver_gui = real_run
+        assert not calls, "openEMS went on to {0} with a load present".format(
+            calls)
+        assert len(warnings) > n_warn and "NEC-2 load" in warnings[-1], (
+            warnings[-1:])
+        doc.removeObject(oe.Name)
+
+        # TWO analyses: the load goes to the one whose material covers the
+        # picked wire, not to the first in the document (which ran without
+        # it, silently) — and an analysis selected WITH the edge wins.
+        doc.removeObject(loads[0].Name)
+        order = [a.Name for a in query.find_analyses(doc)]
+        FreeCADGui.Selection.clearSelection()
+        FreeCADGui.Selection.addSelection(wire, "Edge1")
+        _cmds._CreateLoad().Activated()
+        assert len(query.get_loads(ana)) == 1 and not query.get_loads(first), (
+            "load landed in {0} (analyses {1})".format(
+                [a.Label for a in query.find_analyses(doc)
+                 if query.get_loads(a)], order))
+        FreeCADGui.Selection.clearSelection()
+        FreeCADGui.Selection.addSelection(first)
+        FreeCADGui.Selection.addSelection(wire, "Edge1")
+        _cmds._CreateLoad().Activated()
+        assert len(query.get_loads(first)) == 1, (
+            "the analysis selected with the edge was not used")
+        oe_txt = _openems_gap_load(doc, warnings)
+
+        # A transmission-line END (2026-10-21: allowed, measured — NEC-2 puts
+        # the load in series with the WIRE). The likeliest reason to put a
+        # resistor on an LPDA's rear element is a termination ACROSS the
+        # feeder, which a load is not, so the command must say so WHILE the
+        # user can still act on it: the load is created, and the warning
+        # names the line and the end's own Y property ('Feeder 2-1' has
+        # Element 1 as its SECOND reference: Y2), with the resistor-only
+        # caveat. Every load above sat on a wire that is no line end, and
+        # none of them may have drawn it (the warning is keyed on the edge).
+        # That includes the openEMS gap lines and boxes just made (whole
+        # objects, no edge picked): the command runs the line-end check on
+        # them too (v1.15.0 integration, 2026-10-25), and it must stay
+        # silent there. They come FIRST because their routing checks count
+        # the document's analyses, and the LPDA below adds one.
+        assert not any("shunt admittance" in w for w in warnings), (
+            "a load on a wire that is no line end drew the line warning")
+        from emstudio.templates import lpda as _lpda
+        lp = _lpda.makeLPDA(doc, f_lo_hz=130e6, f_hi_hz=170e6)
+        rear = [o for o in doc.Objects if o.Label == "Element 1"][0]
+        FreeCADGui.Selection.clearSelection()
+        FreeCADGui.Selection.addSelection(rear, "Edge1")
+        n_warn = len(warnings)
+        _cmds._CreateLoad().Activated()
+        assert len(query.get_loads(lp)) == 1, (
+            "no load created on the LPDA's rear element (a line end)")
+        line_warns = warnings[n_warn:]
+        # EXACTLY that one property on that one line (review round,
+        # 2026-10-25): a substring test passed a warning that ALSO sent the
+        # user to Y1 — the line's other end, Element 2 — or named every
+        # line in the LPDA.
+        import re as _re
+        y_named = (_re.findall(r"Y([12])Real / Y\1Imag on '([^']*)'",
+                               line_warns[0]) if line_warns else None)
+        lines_named = (_re.findall(r"transmission lines? ((?:'[^']*'"
+                                   r"(?:, | and )?)+)", line_warns[0])
+                       if line_warns else None)
+        assert (len(line_warns) == 1
+                and y_named == [("2", "Feeder 2-1")]
+                and lines_named == ["'Feeder 2-1'"]
+                and "in series with the WIRE, not across the line"
+                in line_warns[0]
+                and "right for a resistor" in line_warns[0]
+                and "excited port" not in line_warns[0]), line_warns
+        return ("refused no selection and a vertex; Edge1 -> {0}; an all-zero "
+                "load is not sent to the solid repair; openEMS refuses a wire "
+                "load before its dialogs; the owning analysis is chosen; {1}; "
+                "a load on an LPDA line end warns of the line's Y2"
+                .format(cards[0], oe_txt))
+    finally:
+        _cmds._warn = real_warn
+        FreeCADGui.Selection.clearSelection()
+        FreeCAD.closeDocument(doc.Name)
+
+
+def _openems_gap_load(doc, warnings):
+    """The openEMS half of the Lumped Load command (v1.15.0): a line drawn
+    across a gap goes to the analysis whose conductors its ends touch (it is
+    covered by no material, and the old "first analysis" rule put it in the
+    wrong one of several — critic, 2026-10-20); a line touching nothing in a
+    several-analysis document is refused with the advice to split a
+    two-solver analysis; and Run Solver's openEMS preflight LETS a valid gap
+    load through to its dialogs (it used to refuse every load)."""
+    import FreeCAD
+    import FreeCADGui
+    import Part
+
+    from emstudio import commands as _cmds
+    from emstudio.objects import analysis as _an
+    from emstudio.objects import material as _mat
+    from emstudio.objects import ports as _po
+    from emstudio.objects import query
+    from emstudio.objects import solver_objs as _so
+    from emstudio.ui import run_gui as _rg
+
+    V = FreeCAD.Vector
+
+    def sheet(name, z0, z1):
+        o = doc.addObject("Part::Feature", name)
+        o.Shape = Part.Face(Part.makePolygon(
+            [V(-1, 0, z0), V(1, 0, z0), V(1, 0, z1), V(-1, 0, z1),
+             V(-1, 0, z0)]))
+        return o
+
+    def line(name, a, b):
+        o = doc.addObject("Part::Feature", name)
+        o.Shape = Part.makeLine(V(*a), V(*b))
+        return o
+
+    strip = _an.makeAnalysis(doc)
+    strip.Label = "Strip openEMS"
+    strip.FrequencyStart = "300 MHz"
+    strip.FrequencyStop = "1500 MHz"
+    arms = [sheet("GArmLow", -75, -0.5), sheet("GArmUp1", 0.5, 36.0),
+            sheet("GArmUp2", 37.0, 75)]
+    m = _mat.makeMaterial(doc, strip)
+    m.References = [(a, "") for a in arms]
+    feed = line("GFeed", (0, 0, -0.5), (0, 0, 0.5))
+    p = _po.makeLumpedPort(doc, strip)
+    p.References = [(feed, "Edge1")]
+    oe = _so.makeSolverOpenEMS(doc, strip)
+    gap = line("GGap", (0, 0, 36.0), (0, 0, 37.0))
+    doc.recompute()
+    n_ana = len(query.find_analyses(doc))
+    FreeCADGui.Selection.clearSelection()
+    FreeCADGui.Selection.addSelection(gap, "Edge1")
+    _cmds._CreateLoad().Activated()
+    loads = query.get_loads(strip)
+    assert n_ana >= 3 and len(loads) == 1, (
+        "the gap line's load did not land in the analysis whose conductors "
+        "its ends touch ({0} analyses; loads per analysis {1})".format(
+            n_ana, [(a.Label, len(query.get_loads(a)))
+                    for a in query.find_analyses(doc)]))
+    ld = loads[0]
+    ld.Resistance = "50 Ohm"
+    # Run Solver's openEMS preflight lets a valid gap load through: it goes
+    # on to the pattern-band dialog (stubbed to stop there).
+    calls = []
+    real_pre = _cmds._RunSolver.__dict__["_pattern_freq_prerun"]
+    real_run = _rg.run_solver_gui
+    try:
+        _cmds._RunSolver._pattern_freq_prerun = staticmethod(
+            lambda *a: calls.append("prerun") or False)
+        _rg.run_solver_gui = lambda *a, **k: calls.append("run")
+        oe.ComputeFarField = True
+        FreeCADGui.Selection.clearSelection()
+        FreeCADGui.Selection.addSelection(oe)
+        n_warn = len(warnings)
+        _cmds._RunSolver().Activated()
+    finally:
+        _cmds._RunSolver._pattern_freq_prerun = real_pre
+        _rg.run_solver_gui = real_run
+    assert calls == ["prerun"] and len(warnings) == n_warn, (
+        "a valid openEMS gap load was stopped by the preflight: {0} {1}"
+        .format(calls, warnings[n_warn:]))
+    # A line touching NO analysis' conductors, in a several-analysis
+    # document: refused, naming the remedy for a two-solver analysis.
+    stray = line("GStray", (50, 50, 0), (50, 50, 1))
+    FreeCADGui.Selection.clearSelection()
+    FreeCADGui.Selection.addSelection(stray, "Edge1")
+    n_warn = len(warnings)
+    _cmds._CreateLoad().Activated()
+    assert len(warnings) > n_warn and "split it into one analysis per " \
+        "solver" in warnings[-1], warnings[-1:]
+    assert not any(any(o.Name == "GStray" for o, _s in getattr(
+        l_, "References", [])) for a in query.find_analyses(doc)
+        for l_ in query.get_loads(a)), "a load was made on the stray line"
+    # A BOX over an UNCUT conductor (the load's other openEMS form), picked
+    # whole, in the same several-analysis document: it goes to the analysis
+    # whose conductor it covers. ⚠ The rule first probed a box at its
+    # CORNERS, which sit off a sheet conductor (half the box's thickness
+    # either side of it), and refused this, the commonest box, as touching
+    # "no analysis" (reproduced 2026-10-21).
+    pad = doc.addObject("Part::Feature", "GBox")
+    pad.Shape = Part.makeBox(2.0, 1.0, 1.0, V(-1.0, -0.5, -40.0))
+    doc.recompute()
+    n_before = len(query.get_loads(strip))
+    FreeCADGui.Selection.clearSelection()
+    FreeCADGui.Selection.addSelection(pad)
+    n_warn = len(warnings)
+    _cmds._CreateLoad().Activated()
+    on_box = [l_ for l_ in query.get_loads(strip)
+              if any(o.Name == "GBox" for o, _s in l_.References)]
+    assert len(query.get_loads(strip)) == n_before + 1 and on_box and \
+        len(warnings) == n_warn, (
+            "a box over the strip's whole width went nowhere: {0} {1}"
+            .format([(a.Label, len(query.get_loads(a)))
+                     for a in query.find_analyses(doc)], warnings[n_warn:]))
+    # The "how long?" estimate and the run history with a lumped load
+    # (review, 2026-10-21): the dialog says a load can lengthen the run, and
+    # a run the load guard slowed by 1/t is recorded at its REAL work, not
+    # at the grid's (which taught the history the grid costs up to 4 x).
+    from emstudio.solvers import estimate as _est
+    cav = _rg._load_guard_caveat(strip, oe)
+    assert "lumped load" in cav and "4 x" in cav, cav
+    assert _rg._load_guard_caveat(strip, None) == "", "caveat without openEMS"
+    recorded = []
+
+    class _Hist(object):
+        def record(self, backend, work, secs):
+            recorded.append((backend, work, secs))
+
+    class _Res(object):
+        meta = {"duration_s": 12.0, "openems_time_step_factor": 0.5}
+    real_hist = _est.freecad_history
+    real_work = _est.work_of
+    try:
+        _est.freecad_history = lambda: _Hist()
+        _est.work_of = lambda a, s=None: 1000.0
+        _rg.record_solve("openEMS", strip, oe, _Res())
+    finally:
+        _est.freecad_history = real_hist
+        _est.work_of = real_work
+    assert recorded == [("openEMS", 2000.0, 12.0)], recorded
+    # A 3-D CLICK on a load box picks one of its FACES. The load must be
+    # the box, whole: a face of a solid is a flat load of its own, and the
+    # side face of a box over an uncut strip put the element in air beside
+    # the strip — written without a word, bypassed (review, 2026-10-21).
+    pad2 = doc.addObject("Part::Feature", "GBox2")
+    pad2.Shape = Part.makeBox(2.0, 1.0, 1.0, V(-1.0, -0.5, -30.0))
+    doc.recompute()
+    FreeCADGui.Selection.clearSelection()
+    FreeCADGui.Selection.addSelection(pad2, "Face3")
+    n_warn = len(warnings)
+    _cmds._CreateLoad().Activated()
+
+    def _subs(sub):
+        return sub if isinstance(sub, (tuple, list)) else (sub,)
+    on_face = [l_ for l_ in query.get_loads(strip)
+               if any(o.Name == "GBox2" for o, _s in l_.References)]
+    assert len(on_face) == 1 and len(warnings) == n_warn and all(
+        not x for o, sub in on_face[0].References for x in _subs(sub)), (
+            "a face picked on a load box did not make a load on the WHOLE "
+            "box: {0} {1}".format([l_.References for l_ in on_face],
+                                  warnings[n_warn:]))
+    # A load between two microstrip strips that the MSL PORTS make (no
+    # drawn strip, no substrate here — nothing a material holds is near
+    # it): the command must still find its analysis. Without the ports'
+    # strips it touched "no analysis" and was refused (review, 2026-10-21).
+    msl = _an.makeAnalysis(doc)
+    msl.Label = "MSL openEMS"
+    msl.FrequencyStart = "2 GHz"
+    msl.FrequencyStop = "5 GHz"
+    msl.BoundaryZmin = "PEC"
+    for nr, x0, x1, prop in ((1, -25.0, -0.25, "+X"), (2, 0.25, 25.0, "-X")):
+        b = doc.addObject("Part::Feature", "GMslBox%d" % nr)
+        b.Shape = Part.makeBox(x1 - x0, 0.6, 0.254, V(x0, 49.7, 0.0))
+        mp = _po.makeLumpedPort(doc, msl, name="GMslPort%d" % nr)
+        mp.PortType = "MSL"
+        mp.Direction = "-Z"
+        mp.PropagationDirection = prop
+        mp.References = [(b, "")]
+        mp.PortNumber = nr
+        mp.Excited = nr == 1
+    _so.makeSolverOpenEMS(doc, msl)
+    between = line("GMslLoad", (-0.25, 50.0, 0.254), (0.25, 50.0, 0.254))
+    doc.recompute()
+    FreeCADGui.Selection.clearSelection()
+    FreeCADGui.Selection.addSelection(between, "Edge1")
+    n_warn = len(warnings)
+    _cmds._CreateLoad().Activated()
+    assert len(query.get_loads(msl)) == 1 and len(warnings) == n_warn, (
+        "a load between two MSL ports' strips went nowhere: {0} {1}".format(
+            [(a.Label, len(query.get_loads(a)))
+             for a in query.find_analyses(doc)], warnings[n_warn:]))
+    return ("an openEMS gap line goes to the analysis its ends touch, its "
+            "load passes the openEMS preflight, a line touching nothing is "
+            "refused with the split advice, a box over an uncut conductor "
+            "goes to the analysis whose conductor it covers, a face picked "
+            "on a box makes the load on the WHOLE box, a load between two "
+            "MSL ports' strips goes to their analysis, the estimate names "
+            "the load guard's cost and a guarded run is recorded at its "
+            "real work")
+
+
+#: The results dialog's tab list for a NEC-2 run WITHOUT a load — the v1.14.0
+#: list, frozen (measured on the snapshot before the Loads tab existed:
+#: build-logs/load-current-power-2026-10-20/build/linux/). A load-free run
+#: must not gain a tab, and a loaded one gains exactly "Loads".
+_NEC2_TABS_NO_LOAD = ["S-Parameters", "VSWR", "Impedance", "Smith",
+                      "Pattern", "Pattern 3D", "Currents"]
+
+
+def _loads_tab_reads_the_run():
+    """Results > Loads (fix load-current-power, v1.15.0) on a REAL NEC-2 run.
+
+    WHY THIS EXISTS: the read-out's numbers are gated by load_power_parse
+    (FAST, real fixtures) and lumped_load_nec2 (network-theory anchors); this
+    is the GUI half — that the tab SHOWS those numbers, scaled as it says,
+    at the frequency it says, and shows NONE where the run-time check
+    refused. A two-load dipole (a parallel trap on the lower arm, a series
+    R-L on the feed — its C = 0 is ABSENT) is solved by nec2.run, and:
+
+    * the dialog has exactly the no-load tab list plus "Loads", and a run
+      WITHOUT the loads has the frozen v1.14.0 list, no read-out, no note,
+      no loads.csv;
+    * the table: one row per load, at the sweep point nearest the best
+      match, each cell PARSED BACK to a number and equal (to 3 significant
+      figures) to ``result.load_power`` through THIS test's own scale —
+      the element-stress cell too, every element; the absent C shows "—";
+    * the box at 100 W: P x 100, I and V x 10, remembered in the user
+      preference (never the document), and restored after;
+    * the plot's curves are 100 x each load's share; the budget line's
+      remainder is NEC-2's own RADIATED POWER read from case.out here, no
+      wire term on PEC; the tab's formatter on a copy says "radiated +
+      absorbed by the ground", "wire loss below resolution" and "nothing
+      to compare" where those apply;
+    * the red cursor sits on the shown sweep point, a CLICK on the plot
+      (a real QMouseEvent at another point's x) moves the slider, the table
+      and the cursor there, and a DRAG moves the slider during the move;
+    * a refused frequency: the amber line is SHOWN with the reason, and the
+      table's I / V / P / share / stress cells are "—", the budget line
+      says "not shown";
+    * with five patterns, a shared-selection change moves the Loads slider
+      to the nearest SWEEP point and says so, and the Loads slider does not
+      move the patterns (one way); with no pattern at all the tab still has
+      its own slider.
+    """
+    import copy
+    import math
+    import re
+
+    import FreeCAD
+    import Part
+    from PySide import QtCore, QtGui, QtWidgets
+
+    from emstudio.objects import analysis as A
+    from emstudio.objects import load as LD
+    from emstudio.objects import material as M
+    from emstudio.objects import ports as P
+    from emstudio.objects import solver_objs as SO
+    from emstudio.post import load_power as lpm
+    from emstudio.solvers import nec2
+    from emstudio.ui import results_dialog as rd
+
+    app = QtWidgets.QApplication.instance()
+    grp = FreeCAD.ParamGet(rd._LOADS_PREF_GROUP)
+    had_pref = grp.GetFloat(rd._LOADS_PREF_KEY, -1.0)
+    grp.SetFloat(rd._LOADS_PREF_KEY, 1.0)
+    doc = FreeCAD.newDocument("gui_loads")
+    dialogs = []
+    try:
+        wire = doc.addObject("Part::Feature", "TrapDipole")
+        wire.Shape = Part.makePolygon([FreeCAD.Vector(0, 0, z) for z in
+                                       (-500.0, -25.0, 25.0, 500.0)])
+        ana = A.makeAnalysis(doc)
+        ana.FrequencyStart = "130 MHz"
+        ana.FrequencyStop = "170 MHz"
+        ana.FrequencyPoints = 9
+        mat = M.makeMaterial(doc, ana, category="Metal (PEC)")
+        mat.References = [(wire, "")]
+        mat.WireRadius = "1 mm"
+        P.makeLumpedPort(doc, ana).References = [(wire, "Edge2")]
+        sol = SO.makeSolverNEC2(doc, ana)
+        doc.recompute()
+
+        def tab_titles(dlg):
+            tw = dlg.findChild(QtWidgets.QTabWidget)
+            return [tw.tabText(i) for i in range(tw.count())], tw
+
+        def open_(result):
+            dlg = rd.SweepResultsDialog(result)
+            dialogs.append(dlg)
+            dlg.show()
+            _spin_until(dlg.isVisible, what="the results dialog showing")
+            return dlg
+
+        # -- no load: the frozen list, nothing else
+        bare = nec2.run(ana, sol)
+        titles, _tw = tab_titles(open_(bare))
+        notes = bare.meta.get("notes") or []
+        assert bare.load_power is None, "a load-free run has a read-out"
+        assert not any("read-out" in w for w in
+                       bare.meta.get("warnings") or []), (
+            "a load-free run carries a read-out warning: {0}".format(
+                bare.meta.get("warnings")))
+        assert not any(n.startswith("Loads at") for n in notes), notes
+        assert not os.path.exists(os.path.join(bare.meta["workdir"],
+                                               "loads.csv")), "loads.csv"
+        assert titles == _NEC2_TABS_NO_LOAD, (
+            "a load-free NEC-2 run's tabs changed: {0}".format(titles))
+
+        trap = LD.makeLumpedLoad(doc, ana, name="Trap",
+                                 references=[(wire, "Edge1")],
+                                 load_type="Parallel R-L-C", r_ohm=5000.0,
+                                 l_h=1e-7, c_f=1e-11)
+        LD.makeLumpedLoad(doc, ana, name="FeedCoil",
+                          references=[(wire, "Edge2")],
+                          load_type="Series R-L-C", r_ohm=10.0, l_h=5e-8)
+        doc.recompute()
+        res = nec2.run(ana, sol)
+        lp = res.load_power
+        assert lp and len(lp["loads"]) == 2 and all(
+            lp["check"]["ok_per_freq"]), (lp or {}).get("check")
+        assert os.path.exists(os.path.join(res.meta["workdir"], "loads.csv"))
+        assert sum(n.startswith("Loads at") for n in res.meta["notes"]) == 1
+
+        # Opened as on a 1920 x 1080 desktop: the offscreen platform's screen
+        # is 800 x 600, where no layout fits a plot, a table and the run
+        # notes, and the dialog's own growth (_grow_for_loads, capped by
+        # the screen) is what this check judges.
+        real_geo = rd._screen_geometry_for
+        rd._screen_geometry_for = (lambda _w, _p:
+                                   QtCore.QRect(0, 0, 1920, 1080))
+        try:
+            dlg = open_(res)
+        finally:
+            rd._screen_geometry_for = real_geo
+        titles, tw = tab_titles(dlg)
+        assert titles == _NEC2_TABS_NO_LOAD + ["Loads"], titles
+        tw.setCurrentIndex(titles.index("Loads"))
+        table = dlg.findChild(QtWidgets.QTableWidget, "loadsTable")
+        slider = dlg.findChild(QtWidgets.QSlider, "loadsSlider")
+        spin = dlg.findChild(QtWidgets.QDoubleSpinBox, "loadsPower")
+        refused = dlg.findChild(QtWidgets.QLabel, "loadsRefused")
+        assert table is not None and slider is not None and spin is not None
+        f_pf, _flat = res.pattern_frequency()
+        k0 = min(range(9), key=lambda j: abs(lp["freq_hz"][j] - f_pf))
+        assert slider.value() == k0 and table.rowCount() == 2, (
+            slider.value(), k0, table.rowCount())
+        assert refused.isHidden(), "amber line on a passing frequency"
+        cav = dlg.findChild(QtWidgets.QLabel, "loadsCaveat")
+        assert cav is not None and "segments around each load" in \
+            cav.text() and "check case.nec" in cav.text() \
+            and "sum check" in cav.toolTip(), (
+                "the NEC-2 caveat is missing from the Loads tab")
+
+        def cell(row, col):
+            return table.item(row, col).text()
+
+        # 3 significant figures: a shown number is within half a unit of
+        # its third figure, 5e-3 of itself at worst (1.005 -> "1.00").
+        tol3 = 5.01e-3
+
+        def close(text, want):
+            try:
+                got = float(text.replace("%", "").strip())
+            except ValueError:
+                return False
+            return abs(got - want) <= tol3 * abs(want) + 1e-12
+
+        def stress_of(text):
+            return dict(re.findall(r"\b([VI]_[RLCX]) (—|[-+0-9.e]+)", text))
+
+        def expect(k, power, t=None):
+            # The scale worked out HERE (P with the power, I and V with its
+            # square root), not by lpm.scale_factors — the tab uses that, and
+            # a test that did too would agree with a wrong one by
+            # construction (mutation run 2026-10-25: I scaled with P passed).
+            # Each cell is parsed BACK to a number and held to the test's
+            # own value (review 2026-10-25: comparing against strings made
+            # by the product's own lpm.fmt passed a formatter that printed
+            # 0.0736 A as "0"). The element-stress cell too, every element,
+            # at this power — "—" exactly where the object says absent.
+            t = table if t is None else t
+            kp = power / lp["ref_power_w"]
+            kiv = math.sqrt(kp)
+            for row, o in enumerate(lp["loads"]):
+                want = [o["i_rms_a"][k] * kiv, o["v_pk_v"][k] * kiv,
+                        o["p_w"][k] * kp, 100.0 * o["share"][k]]
+                got = [t.item(row, c).text() for c in (2, 3, 4, 5)]
+                assert all(close(g, w) for g, w in zip(got, want)), (
+                    "row {0} at {1} W: {2} vs {3}".format(row, power, got,
+                                                          want))
+                side, d = next(iter(o["stress"].items()))
+                names = ({"v_r": "V_R", "v_l": "V_L", "v_c": "V_C"}
+                         if side == "series" else
+                         {"i_r": "I_R", "i_l": "I_L", "i_c": "I_C"})
+                shown = stress_of(t.item(row, 7).text())
+                for key, nm in names.items():
+                    vals = d.get(key)
+                    if vals is None:
+                        assert shown.get(nm) == "—", (nm, shown)
+                    else:
+                        assert close(shown.get(nm, "?"), vals[k] * kiv), (
+                            "row {0} {1} at {2} W: {3} vs {4}".format(
+                                row, nm, power, shown.get(nm),
+                                vals[k] * kiv))
+
+        def own_budget(k):
+            """(radiated / delivered, loads / delivered) at sweep point k,
+            from case.out's POWER BUDGET read HERE — NEC-2's own figures."""
+            blocks, cur = [], None
+            with open(os.path.join(res.meta["workdir"], "case.out"),
+                      errors="replace") as fh:
+                for line in fh:
+                    m = re.match(r"\s*(INPUT POWER|RADIATED POWER)\s*=\s*"
+                                 r"(\S+)", line)
+                    if m and m.group(1) == "INPUT POWER":
+                        cur = {"in": float(m.group(2))}
+                        blocks.append(cur)
+                    elif m and cur is not None:
+                        cur["rad"] = float(m.group(2))
+            return blocks[k]["rad"] / blocks[k]["in"]
+
+        expect(k0, 1.0)
+        rows = {o["label"]: r for r, o in enumerate(lp["loads"])}
+        assert "V_C —" in cell(rows["FeedCoil"], 7), cell(rows["FeedCoil"], 7)
+        assert "I_L" in cell(rows["Trap"], 7) and "—" not in cell(
+            rows["Trap"], 7), cell(rows["Trap"], 7)
+        # -- the plot: each load's curve IS 100 x its share (review
+        #    2026-10-25: nothing read the plotted data)
+        curves = {ln.get_label(): ln for ln in dlg._loads_view["ax"].lines}
+        for o in lp["loads"]:
+            ln = curves.get("'{0}'".format(o["label"]))
+            assert ln is not None, sorted(curves)
+            yd = [float(v) for v in ln.get_ydata()]
+            assert len(yd) == 9 and all(
+                abs(y - 100.0 * s_) <= 1e-9 * max(1.0, 100.0 * s_)
+                for y, s_ in zip(yd, o["share"])), (o["label"], yd[:3])
+        # -- the delivered-power box
+        spin.setValue(100.0)
+        app.processEvents()
+        expect(k0, 100.0)
+        assert abs(grp.GetFloat(rd._LOADS_PREF_KEY, -1.0) - 100.0) < 1e-9, (
+            "the box was not remembered in the preference")
+        # -- the budget line, at 100 W (review 2026-10-25: nothing read it).
+        #    Free space and PEC wires: "radiated", no wire term; the
+        #    remainder is NEC-2's OWN RADIATED POWER, read HERE from
+        #    case.out — not delivered minus the loads, which on a
+        #    low-efficiency antenna was mostly rounding noise.
+        btxt = dlg.findChild(QtWidgets.QLabel, "loadsBudget").text()
+        m_rad = re.search(r"\+ radiated ([-+0-9.e]+) W", btxt)
+        m_ld = re.search(r"loads ([-+0-9.e]+) W", btxt)
+        assert (lp["budget"]["remainder_label"] == "radiated" and m_rad
+                and close(m_rad.group(1), 100.0 * own_budget(k0)) and m_ld
+                and close(m_ld.group(1), 100.0 * sum(
+                    o["p_w"][k0] for o in lp["loads"]))
+                and "wire" not in btxt and "below resolution" not in btxt
+                and "nothing to compare" not in btxt), btxt
+        # ...and the words for the cases this run is not: a finite ground,
+        # a wire term above and below resolution, nothing to compare — on a
+        # COPY, through the tab's own formatter.
+        fake = copy.deepcopy(lp)
+        fake["budget"]["remainder_label"] = lpm.REMAINDER_WITH_GROUND
+        fake["budget"]["wire_loss_w"] = [2e-3] * 9
+        fake["budget"]["wire_below_resolution"] = [True] * 9
+        fake["check"]["checked_per_freq"] = [False] * 9
+        # a radiated power NEC-2 printed a hair BELOW zero (inside the
+        # refusal margin): "below resolution", never a negative power
+        fake["budget"]["radiated_w"][k0] = -1e-5
+        t_below = rd._budget_text(fake, k0, 100.0, 100.0)
+        fake["budget"]["wire_below_resolution"] = [False] * 9
+        t_shown = rd._budget_text(fake, k0, 100.0, 100.0)
+        m_w = re.search(r"wire loss ([-+0-9.e]+) W", t_shown)
+        assert ("wire loss below resolution" in t_below
+                and "radiated + absorbed by the ground below resolution"
+                in t_below and " -" not in t_below
+                and "nothing to compare" in t_below
+                and m_w and close(m_w.group(1), 0.2)), (t_below, t_shown)
+        assert "Loads" not in "".join(
+            p for o in doc.Objects for p in o.PropertiesList
+            if "Power" in p), "a document property appeared"
+        # -- the cursor, and a click on the plot
+        canvas = dlg._loads_view["canvas"]
+        ax = dlg._loads_view["ax"]
+        r = float(getattr(canvas, "device_pixel_ratio", None) or 1.0)
+
+        def settled():
+            # matplotlib adopts the widget's size in its resizeEvent; a point
+            # computed before that lands on a figure about to be re-laid-out
+            # (the first draft clicked "140 MHz" on the 1-W figure's old
+            # layout and the slider never moved — the cursor test's own
+            # rule, _sweep_cursor_follows_selection's plot()).
+            return (canvas.isVisible() and canvas.width() > 200
+                    and abs(canvas.figure.bbox.width
+                            - canvas.width() * r) < 2
+                    and abs(canvas.figure.bbox.height
+                            - canvas.height() * r) < 2)
+        _spin_until(settled, what="the Loads plot adopting its widget size")
+        canvas.draw()                    # final layout + transforms
+        app.processEvents()
+        # The plot and the table are both VISIBLE as the dialog opens: in
+        # the first layout (one plain column, 820 x 600) the plot came out
+        # 0 px tall — a tab with a slider and nothing to slide over — and
+        # every value check above still passed (measured 2026-10-25). The
+        # dialog must have GROWN for the tab, the Loads page must have at
+        # least its own minimum (the run notes, word-wrapped, can squeeze
+        # it below that — measured 332 of 510 px), the plot must be clear
+        # of 150 px and the table's whole frame inside the page.
+        page = tw.currentWidget()
+        table_bottom = table.mapTo(page, QtCore.QPoint(
+            0, table.height())).y()
+        rows_seen = (table.viewport().height()
+                     // max(table.rowHeight(0), 1))
+        assert (dlg.height() > 600
+                and page.height() >= page.minimumSizeHint().height()
+                and canvas.height() >= 150 and rows_seen >= 2
+                and table_bottom <= page.height()), (
+            "dialog {0} x {1}: Loads page {2} px of its {3} px minimum, plot "
+            "{4} px, table ends at {5} px showing {6} row(s)".format(
+                dlg.width(), dlg.height(), page.height(),
+                page.minimumSizeHint().height(), canvas.height(),
+                table_bottom, rows_seen))
+        layout_detail = "dialog {0} x {1}, plot {2} px".format(
+            dlg.width(), dlg.height(), canvas.height())
+        assert abs(dlg._loads_view["vline"].get_xdata()[0]
+                   - lp["freq_hz"][k0] / 1e6) < 1e-9
+        k1 = 2 if k0 != 2 else 6
+        # matplotlib's display pixels are PHYSICAL from the bottom; a Qt
+        # widget's LOGICAL from the top — converted here, once.
+        dx = ax.transData.transform((lp["freq_hz"][k1] / 1e6, 0.0))[0]
+        dy = ax.transAxes.transform((0.0, 0.5))[1]
+        lpos = QtCore.QPointF(round(dx / r),
+                              round((canvas.figure.bbox.height - dy) / r))
+        gpos = QtCore.QPointF(canvas.mapToGlobal(lpos.toPoint()))
+        L, NM = QtCore.Qt.LeftButton, QtCore.Qt.NoModifier
+        for etype, btn, btns in ((QtCore.QEvent.MouseButtonPress, L, L),
+                                 (QtCore.QEvent.MouseButtonRelease, L,
+                                  QtCore.Qt.NoButton)):
+            app.sendEvent(canvas, QtGui.QMouseEvent(etype, lpos, gpos, btn,
+                                                    btns, NM))
+        app.processEvents()
+        assert slider.value() == k1, (
+            "a click at {0:.4g} MHz (canvas point {1:.0f}, {2:.0f} of "
+            "{3} x {4}, figure {5:.0f} x {6:.0f}, ratio {7:g}) left the "
+            "slider at {8}".format(
+                lp["freq_hz"][k1] / 1e6, lpos.x(), lpos.y(), canvas.width(),
+                canvas.height(), canvas.figure.bbox.width,
+                canvas.figure.bbox.height, r, slider.value()))
+        assert abs(dlg._loads_view["vline"].get_xdata()[0]
+                   - lp["freq_hz"][k1] / 1e6) < 1e-9
+        expect(k1, 100.0)
+        # -- a DRAG: press on k1, move to k2 with the button held — the
+        #    slider must follow DURING the move (on_motion), before any
+        #    release (review 2026-10-25: only a click was ever sent, so the
+        #    drag path was never run).
+        k2 = 6 if k1 != 6 else 4
+
+        def at(kk):
+            px = ax.transData.transform((lp["freq_hz"][kk] / 1e6, 0.0))[0]
+            lp_ = QtCore.QPointF(round(px / r),
+                                 round((canvas.figure.bbox.height - dy) / r))
+            return lp_, QtCore.QPointF(canvas.mapToGlobal(lp_.toPoint()))
+
+        p1, g1 = at(k1)
+        p2, g2 = at(k2)
+        app.sendEvent(canvas, QtGui.QMouseEvent(
+            QtCore.QEvent.MouseButtonPress, p1, g1, L, L, NM))
+        app.sendEvent(canvas, QtGui.QMouseEvent(
+            QtCore.QEvent.MouseMove, p2, g2, QtCore.Qt.NoButton, L, NM))
+        app.processEvents()
+        during = slider.value()
+        app.sendEvent(canvas, QtGui.QMouseEvent(
+            QtCore.QEvent.MouseButtonRelease, p2, g2, L, QtCore.Qt.NoButton,
+            NM))
+        app.processEvents()
+        assert during == k2 and slider.value() == k2, (
+            "a drag from {0:.4g} to {1:.4g} MHz: slider at {2} during the "
+            "move, {3} after (want {4})".format(
+                lp["freq_hz"][k1] / 1e6, lp["freq_hz"][k2] / 1e6, during,
+                slider.value(), k2))
+        # -- a refused frequency shows no numbers. The copy keeps its
+        #    NUMBERS and only says "refused": the contract has a refused
+        #    frequency carry NaN, which would show as "—" anyway, so a tab
+        #    that ignored the refusal passed this check while the copy was
+        #    NaN-filled (mutation run 2026-10-25). The tab must refuse on
+        #    the flag alone — a producer that broke the NaN rule (the
+        #    openEMS read-out is built elsewhere) shows no number either.
+        bad = copy.deepcopy(lp)
+        bad["check"]["ok_per_freq"][k0] = False
+        bad["check"]["reasons"][k0] = "a test refusal"
+        res_bad = copy.copy(res)
+        res_bad.load_power = bad
+        dlg2 = open_(res_bad)
+        t2 = dlg2.findChild(QtWidgets.QTableWidget, "loadsTable")
+        ref2 = dlg2.findChild(QtWidgets.QLabel, "loadsRefused")
+        tabs2 = dlg2.findChild(QtWidgets.QTabWidget)
+        tabs2.setCurrentIndex(tab_titles(dlg2)[0].index("Loads"))
+        app.processEvents()
+        assert ref2.isVisible() and "a test refusal" in ref2.text(), (
+            ref2.isVisible(), ref2.text())
+        assert all(t2.item(r_, c).text() == "—" for r_ in range(2)
+                   for c in (2, 3, 4, 5, 7)), "numbers at a refused frequency"
+        b2 = dlg2.findChild(QtWidgets.QLabel, "loadsBudget").text()
+        assert "not shown" in b2 and " W (" not in b2, (
+            "a power budget at a refused frequency: " + b2)
+        # -- no pattern at all: still its own slider
+        res_np = copy.copy(res)
+        res_np.farfield, res_np.farfields = None, []
+        res_np.currents, res_np.currents_all = None, []
+        dlg3 = open_(res_np)
+        s3 = dlg3.findChild(QtWidgets.QSlider, "loadsSlider")
+        assert s3 is not None and s3.maximum() == 8, "no Loads slider"
+        # -- five patterns: the shared selection moves the Loads slider ONE
+        #    way, to the nearest sweep point
+        sol.PatternFrequencies = 5
+        res5 = nec2.run(ana, sol)
+        dlg4 = open_(res5)
+        ffs = dlg4._farfields
+        assert len(ffs) == 5, len(ffs)
+        s4 = dlg4.findChild(QtWidgets.QSlider, "loadsSlider")
+        fl4 = dlg4.findChild(QtWidgets.QLabel, "loadsFreq")
+        for j in (0, 3):
+            dlg4._select_frequency(j)
+            app.processEvents()
+            want = min(range(9), key=lambda q: abs(
+                res5.load_power["freq_hz"][q] - ffs[j].freq))
+            assert s4.value() == want and "follows the pattern selection" \
+                in fl4.text(), (j, s4.value(), want, fl4.text())
+        s4.setValue(0 if s4.value() != 0 else 8)
+        app.processEvents()
+        assert dlg4._ff_index == 3, "the Loads slider moved the patterns"
+        return ("tabs {0}; {1}; trap + feed coil at {2:.4g} MHz; 100 W "
+                "rescales (cells, stress, budget = NEC's RADIATED POWER); "
+                "click -> {3:.4g} MHz, drag -> {4:.4g} MHz; refusal shown; "
+                "one-way follow over 5 patterns".format(
+                    titles, layout_detail, lp["freq_hz"][k0] / 1e6,
+                    lp["freq_hz"][k1] / 1e6, lp["freq_hz"][k2] / 1e6))
+    finally:
+        for d in dialogs:
+            try:
+                d.close()
+            except Exception:                                # noqa: BLE001
+                pass
+        if had_pref < 0:
+            grp.RemFloat(rd._LOADS_PREF_KEY)
+        else:
+            grp.SetFloat(rd._LOADS_PREF_KEY, had_pref)
+        FreeCAD.closeDocument(doc.Name)
+
+
+def _loads_tab_reads_openems():
+    """Results > Loads on an OPENEMS read-out (v1.15.0 integration).
+
+    WHY THIS EXISTS: the Loads tab (with emstudio.post.load_power) and the
+    openEMS read-out (emstudio/solvers/openems/load_readout.py) were built
+    in SEPARATE trees against one written contract, and only the NEC-2 half
+    was ever rendered (``_loads_tab_reads_the_run``). Joined, two things
+    were wrong and nothing could see them (2026-10-25, measured): a refused
+    frequency showed the RUN's first reason — on a real saved box run every
+    refused row said "at 300 MHz: the feed accepted no power", at 310 and
+    320 MHz too, where the loads in fact took 11.8 and 5.37 times the
+    delivered power — and the caveat printed the contract's key ("from the
+    openems run") and pointed at run notes that do not say how the numbers
+    were checked. The dict here is built by load_readout.build ITSELF from
+    a stand-in of its probe rows (no solver), with the shapes the NEC-2
+    half never produces: a BOX load (its "edge" is the box's Label, no
+    ":EdgeN"), a series load whose C is absent, no ``radiated_w`` (the
+    remainder is a difference) and no ``n_ports``. Checked:
+
+    * the tab is there; at a passing frequency each cell, PARSED BACK, is
+      what this test works out from the stand-in's own V, I and delivered
+      power at 100 W (P with the power, V and I with its square root) —
+      never from the read-out's numbers, which a wrong scale would match by
+      construction; the absent C shows "—";
+    * the caveat is openEMS's (with the tolerance the read-out applies);
+      the budget's loads and remainder are this test's numbers;
+    * at each refused frequency the amber line gives THAT frequency's own
+      reason, and the table and budget show no number;
+    * Export CSV writes every load at every frequency at the box's power,
+      refused rows empty with their own reason; the run-note line does too.
+    """
+    import csv
+    import io
+    import math
+    import re
+    import tempfile
+
+    import FreeCAD
+    from PySide import QtCore, QtWidgets
+
+    from emstudio.post import load_power as lpm
+    from emstudio.post.sparams import SweepResult
+    from emstudio.solvers.openems import load_readout as LR
+    from emstudio.solvers.openems import lumped as LU
+    from emstudio.ui import results_dialog as rd
+
+    app = QtWidgets.QApplication.instance()
+    grp = FreeCAD.ParamGet(rd._LOADS_PREF_GROUP)
+    had_pref = grp.GetFloat(rd._LOADS_PREF_KEY, -1.0)
+    grp.SetFloat(rd._LOADS_PREF_KEY, 1.0)
+    freqs = [0.5e9 + 0.1e9 * k for k in range(11)]
+    nf = len(freqs)
+    K_NOFEED, K_OFF, K_OK = 3, 7, 5
+    # A BOX load, Series R-L-C with C typed 0 (ABSENT): written as typed
+    # (two elements), with the tiny capacitance openEMS keeps across it.
+    pad = {"name": "load_1", "k": 1, "obj": "EMLoad", "label": "Pad",
+           "edge": "PadBox", "load_type": "Series R-L-C",
+           "typed": {"R": 30.0, "L": 2e-8, "C": 0.0}, "form": "series",
+           "R": 30.0, "L": 2e-8, "C": None, "shunt_own_f": 5e-15}
+    # A LINE load across a gap, Parallel R-L-C (C_own IS the typed C).
+    trap = {"name": "load_2", "k": 2, "obj": "EMLoad001", "label": "Trap",
+            "edge": "Gap:Edge1", "load_type": "Parallel R-L-C",
+            "typed": {"R": 200.0, "L": 1e-8, "C": 2.533e-12},
+            "form": "parallel", "R": 200.0, "L": 1e-8, "C": 2.533e-12,
+            "shunt_own_f": 2.533e-12}
+    v_pad, v_trap = 2.0 - 0.5j, 3.0 + 1.0j
+    p_in = [0.5] * nf
+    p_in[K_NOFEED] = 0.0                       # the feed took NO power here
+    rows_pad, rows_trap = [], []
+    for k, f in enumerate(freqs):
+        w = 2 * math.pi * f
+        z = complex(30.0, w * 2e-8)
+        rows_pad.append((f, v_pad, -v_pad * (1 / z + 1j * w * 5e-15),
+                         p_in[k]))
+        y = 1 / 200.0 + 1 / (1j * w * 1e-8) + 1j * w * 2.533e-12
+        i = -v_trap * y           # the port convention: a passive load reads -Z
+        rows_trap.append((f, v_trap, i * (1.10 if k == K_OFF else 1.0),
+                          p_in[k]))
+    lp = LR.build({"loads": [pad, trap]},
+                  {"load_1": rows_pad, "load_2": rows_trap})
+    assert lp["solver"] == "openems" and [
+        not x for x in lp["check"]["ok_per_freq"]].count(True) == 2, (
+            lp["check"])
+
+    # This test's OWN numbers at K_OK, per 100 W delivered (the read-out's
+    # are never the reference): P = 0.5 |V|^2 / R (parallel) and
+    # 0.5 |V / Z|^2 R (series) over the delivered power, V and I by the
+    # square root of 100 / delivered.
+    w5 = 2 * math.pi * freqs[K_OK]
+    s100 = 100.0 / p_in[K_OK]
+    z_pad = complex(30.0, w5 * 2e-8)
+    i_pad = -v_pad * (1 / z_pad + 1j * w5 * 5e-15)
+    y_tr = 1 / 200.0 + 1 / (1j * w5 * 1e-8) + 1j * w5 * 2.533e-12
+    want = {
+        "Pad": [abs(i_pad) / math.sqrt(2) * math.sqrt(s100),
+                abs(v_pad) * math.sqrt(s100),
+                0.5 * abs(v_pad / z_pad) ** 2 * 30.0 * s100,
+                0.5 * abs(v_pad / z_pad) ** 2 * 30.0 / p_in[K_OK] * 100.0],
+        "Trap": [abs(v_trap * y_tr) / math.sqrt(2) * math.sqrt(s100),
+                 abs(v_trap) * math.sqrt(s100),
+                 0.5 * abs(v_trap) ** 2 / 200.0 * s100,
+                 0.5 * abs(v_trap) ** 2 / 200.0 / p_in[K_OK] * 100.0]}
+    loads_w = want["Pad"][2] + want["Trap"][2]
+    # The element stress at 100 W: the series R and L each carry the pad's
+    # ELEMENT current |V / Z| (peak); the trap's branches V/R, V/wL, V wC
+    # (rms).
+    ip_pk = abs(v_pad / z_pad) * math.sqrt(s100)
+    vt_rms = abs(v_trap) * math.sqrt(s100) / math.sqrt(2)
+    want_st = {"Pad": {"V_R": ip_pk * 30.0, "V_L": ip_pk * w5 * 2e-8,
+                       "V_C": None},
+               "Trap": {"I_R": vt_rms / 200.0, "I_L": vt_rms / (w5 * 1e-8),
+                        "I_C": vt_rms * w5 * 2.533e-12}}
+
+    tol3 = 5.01e-3              # a 3-significant-figure cell, as shown
+
+    def close(text, val):
+        try:
+            got = float(str(text).replace("%", "").strip())
+        except ValueError:
+            return False
+        return abs(got - val) <= tol3 * abs(val) + 1e-12
+
+    dialogs, saved, said = [], [], []
+    real_geo = rd._screen_geometry_for
+    real_save = QtWidgets.QFileDialog.getSaveFileName
+    real_info = QtWidgets.QMessageBox.information
+    real_warn = QtWidgets.QMessageBox.warning
+    tmp = tempfile.mkdtemp(prefix="gui_loads_oe_")
+    try:
+        res = SweepResult(freqs, [complex(50.0 + 2.0 * k, 4.0 * (k - 5))
+                                  for k in range(nf)], z0=50.0,
+                          meta={"backend": "openEMS", "workdir": tmp})
+        res.load_power = lp
+        rd._screen_geometry_for = (lambda _w, _p:
+                                   QtCore.QRect(0, 0, 1920, 1080))
+        dlg = rd.SweepResultsDialog(res)
+        dialogs.append(dlg)
+        dlg.show()
+        _spin_until(dlg.isVisible, what="the openEMS results dialog")
+        tw = dlg.findChild(QtWidgets.QTabWidget)
+        titles = [tw.tabText(i) for i in range(tw.count())]
+        assert titles.count("Loads") == 1 and titles[-1] == "Loads", titles
+        tw.setCurrentIndex(titles.index("Loads"))
+        table = dlg.findChild(QtWidgets.QTableWidget, "loadsTable")
+        slider = dlg.findChild(QtWidgets.QSlider, "loadsSlider")
+        spin = dlg.findChild(QtWidgets.QDoubleSpinBox, "loadsPower")
+        refused = dlg.findChild(QtWidgets.QLabel, "loadsRefused")
+        budget = dlg.findChild(QtWidgets.QLabel, "loadsBudget")
+        cav = dlg.findChild(QtWidgets.QLabel, "loadsCaveat")
+        assert table.rowCount() == 2 and slider.maximum() == nf - 1
+        # -- the caveat: openEMS's, with the tolerance its read-out applies
+        ztol = "{0:g} %".format(100.0 * LU.READOUT_Z_TOL)
+        assert ("openEMS" in cav.text() and "probes" in cav.text()
+                and "openems" not in cav.text() and "NEC-2" not in cav.text()
+                and ztol in cav.toolTip()), (cav.text(), cav.toolTip()[:120])
+        # -- a passing frequency at 100 W
+        spin.setValue(100.0)
+        slider.setValue(K_OK)
+        app.processEvents()
+        assert refused.isHidden(), "amber line on a passing frequency"
+        rows = {table.item(r, 0).text(): r for r in range(2)}
+        assert set(rows) == {"'Pad' (PadBox, series)",
+                             "'Trap' (Gap:Edge1, parallel)"}, sorted(rows)
+        for label, r in (("Pad", rows["'Pad' (PadBox, series)"]),
+                         ("Trap", rows["'Trap' (Gap:Edge1, parallel)"])):
+            got = [table.item(r, c).text() for c in (2, 3, 4, 5)]
+            assert all(close(g, v) for g, v in zip(got, want[label])), (
+                label, got, want[label])
+            shown = dict(re.findall(r"\b([VI]_[RLC]) (—|[-+0-9.e]+)",
+                                    table.item(r, 7).text()))
+            for nm, v in want_st[label].items():
+                assert (shown.get(nm) == "—" if v is None
+                        else close(shown.get(nm, "?"), v)), (
+                    label, nm, shown, v)
+        btxt = budget.text()
+        m_ld = re.search(r"loads ([-+0-9.e]+) W", btxt)
+        m_rem = re.search(r"dielectric loss \(delivered power minus the "
+                          r"loads'\) ([-+0-9.e]+) W", btxt)
+        assert (m_ld and close(m_ld.group(1), loads_w) and m_rem
+                and close(m_rem.group(1), 100.0 - loads_w)), btxt
+        # -- each refused frequency: ITS OWN reason, no number anywhere
+        for k, own, other in ((K_NOFEED, "accepted no power", "% off"),
+                              (K_OFF, "'Trap': its measured V/I is 10.0% "
+                               "off", "accepted no power")):
+            slider.setValue(k)
+            app.processEvents()
+            txt = refused.text()
+            assert (refused.isVisible() and own in txt and other not in txt
+                    and "{0:.6g} MHz".format(freqs[k] / 1e6) in txt), (k, txt)
+            assert all(table.item(r_, c).text() == "—" for r_ in range(2)
+                       for c in (2, 3, 4, 5, 7)), "a number at a refused k"
+            assert "not shown" in budget.text(), budget.text()
+        # -- Export CSV, through the button, at the box's 100 W
+        out = os.path.join(tmp, "loads_export.csv")
+        QtWidgets.QFileDialog.getSaveFileName = staticmethod(
+            lambda *a, **k: saved.append(a) or (out, "CSV (*.csv)"))
+        QtWidgets.QMessageBox.information = staticmethod(
+            lambda *a, **k: said.append(a[2] if len(a) > 2 else a))
+        QtWidgets.QMessageBox.warning = staticmethod(
+            lambda *a, **k: said.append(("WARNING",) + tuple(a[1:])))
+        dlg.findChild(QtWidgets.QPushButton, "loadsExport").click()
+        app.processEvents()
+        assert saved and os.path.isfile(out) and said and "WARNING" not in \
+            said[-1], (saved, said)
+        text = open(out, encoding="utf-8").read()
+        body = [ln for ln in text.splitlines() if not ln.startswith("#")]
+        recs = list(csv.DictReader(io.StringIO("\n".join(body))))
+        assert ("(openems)" in text and "# reference: 100 W DELIVERED"
+                in text and len(recs) == 2 * nf), (len(recs), text[:200])
+        by = {(round(float(r_["freq_hz"])), r_["load_label"]): r_
+              for r_ in recs}
+        for label in ("Pad", "Trap"):
+            r5 = by[(round(freqs[K_OK]), label)]
+            assert (close(r5["i_rms_a"], want[label][0])
+                    and close(r5["v_pk_v"], want[label][1])
+                    and close(r5["p_w"], want[label][2])
+                    and close(r5["share"], want[label][3] / 100.0)
+                    and r5["refused"] == ""), (label, r5)
+        assert (by[(round(freqs[K_OK]), "Pad")]["v_c_pk_v"] == ""
+                and by[(round(freqs[K_OK]), "Pad")]["edge"] == "PadBox"), (
+                    by[(round(freqs[K_OK]), "Pad")])
+        for k, own in ((K_NOFEED, "accepted no power"),
+                       (K_OFF, "10.0% off")):
+            for label in ("Pad", "Trap"):
+                rk = by[(round(freqs[k]), label)]
+                assert (own in rk["refused"] and rk["p_w"] == ""
+                        and rk["i_rms_a"] == "" and rk["share"] == ""), (
+                            k, label, rk)
+        # -- the run-note line: the same reasons, the same numbers' source
+        n_ok = lpm.note_line(lp, K_OK, "best match")
+        n_off = lpm.note_line(lp, K_OFF, "best match")
+        assert ("'Pad'" in n_ok and "'Trap'" in n_ok
+                and "10.0% off" in n_off and "accepted no power" not in n_off
+                and "1200 MHz" in n_off), (n_ok, n_off)
+        return ("openEMS read-out (a box + a line load, built by "
+                "load_readout.build): tab cells at 100 W, absent C '—', "
+                "openEMS caveat ({0}), budget remainder by difference; "
+                "refused at {1:.6g} and {2:.6g} MHz each with its own reason; "
+                "CSV {3} rows; note line".format(
+                    ztol, freqs[K_NOFEED] / 1e6, freqs[K_OFF] / 1e6,
+                    len(recs)))
+    finally:
+        QtWidgets.QFileDialog.getSaveFileName = real_save
+        QtWidgets.QMessageBox.information = real_info
+        QtWidgets.QMessageBox.warning = real_warn
+        rd._screen_geometry_for = real_geo
+        for d in dialogs:
+            try:
+                d.close()
+            except Exception:                                # noqa: BLE001
+                pass
+        if had_pref < 0:
+            grp.RemFloat(rd._LOADS_PREF_KEY)
+        else:
+            grp.SetFloat(rd._LOADS_PREF_KEY, had_pref)
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+_CANCEL_STANDIN = r'''
+import os, sys, time
+beat, t0, n = sys.argv[1], time.time(), 0
+while time.time() - t0 < 60:
+    n += 1
+    with open(beat + ".tmp", "w") as fh:
+        fh.write(str(n))
+    os.replace(beat + ".tmp", beat)
+    time.sleep(0.05)
+'''
+
+
+def _cancel_stops_the_solver():
+    """Cancel stops the solver PROCESS, and the pipeline's next run never starts.
+
+    Until 2026-10-18 it did neither: Run Solver's Cancel called
+    ``state.abort_cb``, which nothing set, and the generic runner's did not
+    even call it, so the dialog closed over a solver that ran on — under a
+    confirm box saying "Cancel stops it". A stand-in python plays a SILENT
+    solver (nec2c prints nothing); its heartbeat file must be SEEN advancing
+    before Cancel (the instrument sees a live process) and stand still after
+    it, and the dialog must stay CLOSED (it came back on the next progress
+    tick, review 2026-10-19). The pipeline then tries a SECOND run, as NEC-2's
+    pattern pass does after its sweep, inside its own except: it must refuse
+    without launching. Driven through both entry points, run_solver_gui (Run
+    Solver) and run_generic_gui (the designers' NEC-2 runs, FastHenry sweeps).
+    """
+    import shutil
+    import tempfile
+    import time as _time
+
+    import FreeCADGui
+    from PySide import QtWidgets as _QtWd
+
+    from emstudio.solvers import base
+    from emstudio.ui import run_gui as rg
+
+    names = ("python", "python3") if os.name == "nt" else ("python3", "python")
+    py = next((shutil.which(n) for n in names if shutil.which(n)), None)
+    assert py, "no python on PATH to play the stand-in solver"
+    wd = tempfile.mkdtemp(prefix="emstudio_cancel_")
+    script = os.path.join(wd, "standin.py")
+    with open(script, "w") as fh:
+        fh.write(_CANCEL_STANDIN)
+
+    def beat(path):
+        try:
+            with open(path) as fh:
+                return int(fh.read().strip() or 0)
+        except (OSError, ValueError):
+            return 0
+
+    class _Stand:
+        Label = "stand-in solver"
+        Backend = "stand-in"
+
+    mw = FreeCADGui.getMainWindow()
+    jobs, report = [], []
+    real_confirm = rg.confirm_solve
+    rg.confirm_solve = lambda *a, **k: True
+    try:
+        for entry in ("run_solver_gui", "run_generic_gui"):
+            b1 = os.path.join(wd, entry + "_1.beat")
+            b2 = os.path.join(wd, entry + "_2.beat")
+            seen = {}
+
+            def run_fn(_a, _s, line_cb, b1=b1, b2=b2, seen=seen):
+                # Report progress as every real backend does early (Elmer
+                # 0.02, Palace 0.05, NEC-2 after its first frequency): the
+                # bar's setValue() is what used to re-show a cancelled dialog.
+                line_cb.progress(0.3, 1.0, "stand-in")
+                first = base.SolverJob(
+                    [py, script, b1], cwd=wd, line_callback=line_cb,
+                    env_filter=base.foreign_python_env)
+                jobs.append(first)
+                try:
+                    first.run_blocking(timeout=60)
+                except base.SolverError as exc:
+                    seen["first"] = str(exc)
+                second = base.SolverJob(
+                    [py, script, b2], cwd=wd, line_callback=line_cb,
+                    env_filter=base.foreign_python_env)
+                jobs.append(second)
+                try:
+                    second.run_blocking(timeout=60)
+                except base.SolverError as exc:
+                    seen["second"] = str(exc)
+                seen["second_process"] = second.process
+                return None
+
+            n_dlg = len(mw.findChildren(_QtWd.QProgressDialog))
+            if entry == "run_solver_gui":
+                state = rg.run_solver_gui(None, _Stand(), run_fn, parent=mw)
+            else:
+                state = rg.run_generic_gui("stand-in solver", run_fn,
+                                           lambda result: None, parent=mw)
+            _spin_until(lambda: beat(b1) >= 3, 20000,
+                        entry + ": the stand-in solver to start beating")
+            dlgs = mw.findChildren(_QtWd.QProgressDialog)
+            assert len(dlgs) > n_dlg, entry + ": no progress dialog appeared"
+            dlgs[-1].cancel()
+            _spin_until(lambda: state.done, 10000,
+                        entry + ": the worker to finish after Cancel "
+                        "(the solver is still running)")
+            h1 = beat(b1)
+            t_quiet = _time.time() + 0.6          # 12 heartbeats at 50 ms
+            while _time.time() < t_quiet:
+                _QtWd.QApplication.processEvents()
+                _time.sleep(0.02)
+            h2 = beat(b1)
+            assert not dlgs[-1].isVisible(), (
+                "{0}: the progress dialog came BACK after Cancel (a frozen "
+                "window-modal 'Running…')".format(entry))
+            assert h1 >= 3 and h2 == h1, (
+                "{0}: the solver kept running after Cancel (heartbeat {1} "
+                "then {2})".format(entry, h1, h2))
+            assert seen.get("first") == "solver run aborted", (entry, seen)
+            assert seen.get("second_process") is None and beat(b2) == 0, (
+                "{0}: the pipeline's next run STARTED after Cancel "
+                "({1})".format(entry, seen))
+            report.append("{0}: stopped at heartbeat {1}, next run refused"
+                          .format(entry, h1))
+    finally:
+        rg.confirm_solve = real_confirm
+        for j in jobs:
+            p = j.process
+            if p is not None and p.poll() is None:
+                p.kill()
+        shutil.rmtree(wd, ignore_errors=True)
+    return "; ".join(report)
+
+
+def _foam_to_vtk_callers():
+    """The three foamToVTK callers convert OFF the GUI thread through
+    run_generic_gui, load the field once on success, and load NOTHING after a
+    failure or a Cancel.
+
+    WHY (audit 2026-10-20): on 2026-10-19 the conversion behind "Show
+    Convection Field in 3-D View" (``commands._ConvectionField``) and the CHT
+    and Solid Convection dialogs' show-field buttons (``_show_field``) moved
+    off the GUI thread, behind run_generic_gui's progress dialog and Cancel —
+    on the GUI thread it froze FreeCAD for the whole run (~36 s on 2.9M
+    cells). The only gate was a SOURCE scan (foam_vtk_export reads that each
+    ``convert`` sits in a work function handed to run_generic_gui). Nothing
+    RAN ``done``/``failed``: not the tuple unpack, not the load's document
+    and label, not the command's ONE error box (it showed two before), not
+    the dialogs' "could not show the field" note, and not a Cancel through
+    the real progress dialog. This check's Solid Convection neighbour stubs
+    ``build_dialog``, so ``_show_field`` had never run in any test.
+
+    Driven for real, each caller in turn, with foamToVTK's edge replaced
+    (``vtk_export.convert`` / ``boundary_vtps`` — no OpenFOAM needed) and the
+    load recorded (``vtk_out.show_foam_case``):
+
+    * success: ``convert`` runs on a WORKER thread, with a line callback and
+      the right case (region "gap" for CHT), launched through
+      run_generic_gui; the field is loaded ONCE, on the GUI thread, into the
+      caller's document under the caller's label — with a DECOY document
+      made active before the result arrives, so a load into whichever
+      document is active then cannot pass;
+    * conversion fails (``SolverError``): one error box (the run's own), no
+      ``_warn`` box, nothing loaded; the command says it in the Report view,
+      a dialog appends "could not show the field" to its result text;
+    * the load fails: the command says so in ONE ``_warn`` box, a dialog in
+      its note; no error box;
+    * Cancel pressed on the conversion's progress dialog while its process
+      runs (the stand-in solver below, through SolverJob as foamToVTK is):
+      the process stops, the conversion returns "solver run aborted", and
+      nothing is loaded and no box shown, also after the worker has ended;
+    * Cancel pressed the moment the conversion has finished, before the
+      dialog's poll has delivered the result: nothing is loaded (run_gui
+      reads Cancel first; a mutant that lets the poll fall through to the
+      result after handling Cancel loads the field here, and in no other
+      case above).
+
+    In both Cancel cases the poll is first SEEN handling the Cancel (its
+    "canceled by user" warning, exactly once) before "nothing loaded" is
+    read: that absence means nothing unless the poll that would have loaded
+    has run (review, 2026-10-20).
+    """
+    import shutil
+    import tempfile
+    import threading
+    import time as _time
+
+    import FreeCAD
+    import FreeCADGui
+    from PySide import QtWidgets as _QtWd
+
+    from emstudio import commands as _cmds
+    from emstudio.objects import solver_objs
+    from emstudio.post import vtk_out
+    from emstudio.solvers import base
+    from emstudio.solvers.openfoam import vtk_export
+    from emstudio.ui import cht_dialog as _chd
+    from emstudio.ui import run_gui as rg
+    from emstudio.ui import solid_convection_dialog as _sd
+
+    names = ("python", "python3") if os.name == "nt" else ("python3", "python")
+    py = next((shutil.which(n) for n in names if shutil.which(n)), None)
+    assert py, "no python on PATH to play foamToVTK"
+    wd = tempfile.mkdtemp(prefix="emstudio_foamvtk_gui_")
+    script = os.path.join(wd, "standin.py")
+    with open(script, "w") as fh:
+        fh.write(_CANCEL_STANDIN)
+    # The thread the callers are entered on. "Off the GUI thread" is read as
+    # "not this one", so a conversion back on it (the freeze) cannot pass.
+    gui_thread = threading.main_thread()
+    mw = FreeCADGui.getMainWindow()
+
+    def beat(path):
+        # 0 for "no beat yet" AND for a half-written file: the stand-in
+        # replaces the file atomically, but a read can still race its first
+        # write, and a miss here must read as "not running", never crash.
+        try:
+            with open(path) as fh:
+                return int(fh.read().strip() or 0)
+        except (OSError, ValueError):
+            return 0
+
+    # Everything the stand-ins and spies saw, for ONE scenario of ONE caller.
+    # Cleared before each start(), so a late load or box from the previous
+    # scenario (the poll keeps running) shows up as a failure of this one,
+    # not as a silent extra.
+    rec = {}
+
+    def reset(mode, tag):
+        rec.clear()
+        rec.update(mode=mode, beat=os.path.join(wd, tag + ".beat"),
+                   convert=[], vtps=[], loads=[], crit=[], warn=[],
+                   console=[], launches=[], ended=[], jobs=[])
+
+    def fake_convert(case_dir, info=None, timeout=900, line_callback=None,
+                     region=""):
+        rec["convert"].append(
+            (case_dir, region, threading.current_thread() is gui_thread,
+             callable(line_callback)))
+        try:
+            if rec["mode"] == "fail":
+                raise base.SolverError("foamToVTK failed (gui_smoke stand-in)")
+            if rec["mode"] == "cancel":
+                # The real convert runs foamToVTK through a SolverJob on the
+                # worker thread; the stand-in plays it, beating until stopped.
+                job = base.SolverJob([py, script, rec["beat"]], cwd=wd,
+                                     line_callback=line_callback,
+                                     env_filter=base.foreign_python_env)
+                rec["jobs"].append(job)
+                job.run_blocking(timeout=60)
+            return os.path.join(case_dir, "VTK", "case_0", "internal.vtu")
+        except BaseException as exc:
+            rec["ended"].append(str(exc))
+            raise
+        finally:
+            if not rec["ended"]:
+                rec["ended"].append("returned")
+
+    def fake_vtps(case_dir, region=""):
+        rec["vtps"].append((case_dir, region))
+        return [os.path.join(case_dir, "VTK", "case_0", "boundary", "w.vtp")]
+
+    def fake_show(vtu, patches=(), doc=None, label_prefix="Convection",
+                  **_k):
+        rec["loads"].append((vtu, list(patches),
+                             getattr(doc, "Name", None), label_prefix,
+                             threading.current_thread() is gui_thread))
+        if rec["mode"] == "loadfail":
+            raise RuntimeError("cannot load (gui_smoke stand-in)")
+        return [object(), object()]
+
+    real = (vtk_export.convert, vtk_export.boundary_vtps,
+            vtk_out.show_foam_case, rg.run_generic_gui, _cmds._warn,
+            _QtWd.QMessageBox.critical, FreeCAD.Console.PrintWarning)
+    real_console_warning = real[6]
+
+    # A SPY, not a stand-in: it counts the launches and hands each to the
+    # REAL run_generic_gui, so the worker thread, the progress dialog, its
+    # Cancel and the 200 ms poll under test are the product's own.
+    def spy_run(label, run_fn, on_success, parent=None, **kw):
+        rec["launches"].append((label, sorted(kw)))
+        return real[3](label, run_fn, on_success, parent=parent, **kw)
+
+    def console_warning(msg):
+        rec["console"].append(msg)
+        real_console_warning(msg)
+
+    vtk_export.convert = fake_convert
+    vtk_export.boundary_vtps = fake_vtps
+    vtk_out.show_foam_case = fake_show
+    rg.run_generic_gui = spy_run
+    # The two boxes a user can see, recorded instead of shown: a real
+    # QMessageBox is modal and would block this run. ``_warn`` is the menu
+    # command's own warning box; ``critical`` is run_generic_gui's error box
+    # (a staticmethod, so it is replaced as one). Counting both is how "one
+    # box on a failure, not two" is read.
+    _cmds._warn = lambda msg: rec["warn"].append(msg)
+    _QtWd.QMessageBox.critical = staticmethod(
+        lambda *a, **k: rec["crit"].append(a[-1] if a else ""))
+    # The menu command reports a failed conversion in the Report view; it is
+    # recorded AND still printed, so the run's own log keeps it.
+    FreeCAD.Console.PrintWarning = console_warning
+
+    doc = FreeCAD.newDocument("gui_foam_vtk")
+    # The decoy: made active while each success case's conversion runs (see
+    # there). Created here, so the active document is set back to ``doc``
+    # explicitly below rather than by luck.
+    decoy = FreeCAD.newDocument("gui_foam_vtk_decoy")
+    FreeCAD.setActiveDocument(doc.Name)
+    dialogs = []
+    report = []
+    try:
+        # The menu command looks for a convection solver in the ACTIVE
+        # document and converts its WorkingDirectory; without one it warns
+        # and converts nothing, which would pass none of the cases below.
+        solver = solver_objs.makeSolverOpenFOAM(doc)
+        doc.recompute()
+        # Solid Convection's dialog is built from a solid's triangles (what
+        # its command hands it from the selection); a closed 10 mm
+        # tetrahedron, four triangles, stands in. Nothing here solves it:
+        # the case folder is set by hand below.
+        tet = [((0, 0, 0), (0.01, 0, 0), (0, 0.01, 0)),
+               ((0, 0, 0), (0, 0, 0.01), (0.01, 0, 0)),
+               ((0, 0, 0), (0, 0.01, 0), (0, 0, 0.01)),
+               ((0.01, 0, 0), (0, 0, 0.01), (0, 0.01, 0))]
+
+        def case(name):
+            d = os.path.join(wd, name)
+            os.makedirs(d, exist_ok=True)
+            return d
+
+        # (name, case dir, start(), parent, label, region, note-reader)
+        callers = []
+        cmd_case = case("case_cmd")
+        solver.WorkingDirectory = cmd_case
+
+        def start_cmd():
+            FreeCAD.setActiveDocument(doc.Name)
+            _cmds._ConvectionField().Activated()
+        callers.append(("Show Convection Field (command)", cmd_case,
+                        start_cmd, mw, "Convection case_cmd", "", None))
+        for name, build, label, region in (
+                ("CHT dialog", lambda: _chd.build_dialog(doc=doc, parent=mw),
+                 "CHT case_cht", "gap"),
+                ("Solid Convection dialog",
+                 lambda: _sd.build_dialog(tet, "tet", doc=doc, parent=mw),
+                 "SolidConvection case_solid", "")):
+            dlg = build()
+            dialogs.append(dlg)
+            # As a solve leaves it: _show_field converts self.case_dir, the
+            # case the dialog just solved. No OpenFOAM runs here.
+            dlg.case_dir = case(label.split()[1])
+            callers.append((name, dlg.case_dir, dlg._show_field, dlg, label,
+                            region, dlg.out.text))
+
+        def progress_dialogs(parent):
+            # Counted before each start and compared after it: a closed
+            # progress dialog stays a child until Qt deletes it, so "the
+            # newest one" is the one this launch opened.
+            return list(parent.findChildren(_QtWd.QProgressDialog))
+
+        def cancel_handled():
+            # How many times run_generic_gui's poll handled a Cancel in this
+            # scenario: it says "canceled by user" in the Report view once
+            # per handling (recorded by console_warning).
+            return sum("canceled by user" in m for m in rec["console"])
+
+        def settle(secs=0.6):
+            # Let further 200 ms polls run: a second box, a late load or a
+            # repeated warning would land here.
+            t_end = _time.time() + secs
+            while _time.time() < t_end:
+                _QtWd.QApplication.processEvents()
+                _time.sleep(0.02)
+
+        for name, cdir, start, parent, label, region, note in callers:
+            # --- success ------------------------------------------------
+            reset("ok", name)
+            start()
+            # A DECOY made active the moment the launch returns, before any
+            # Qt event runs, so before the 200 ms poll can deliver: the field
+            # must still load into the document the caller captured. The
+            # conversion runs ~36 s on a 2.9M-cell case, time enough for the
+            # user to switch documents. ⚠ Until the review round of
+            # 2026-10-20 ``doc`` was ALSO the active document throughout, so
+            # a ``done`` that loaded into FreeCAD.ActiveDocument passed (that
+            # mutant survived the first version of this check).
+            # A load already here means the conversion ran synchronously,
+            # i.e. back on the GUI thread (the freeze): say so, rather than
+            # only that it came early.
+            assert not rec["loads"], (
+                name + ": loaded before any Qt event ran" + (
+                    " — the conversion ran ON THE GUI THREAD (it froze "
+                    "FreeCAD for the whole run)"
+                    if any(c[2] for c in rec["convert"]) else ""))
+            FreeCAD.setActiveDocument(decoy.Name)
+            assert FreeCAD.ActiveDocument.Name == decoy.Name, (
+                name + ": the decoy did not become the active document")
+            _spin_until(lambda: rec["loads"], 20000, name + ": the load")
+            settle()
+            conv = rec["convert"]
+            assert len(conv) == 1 and conv[0][0] == cdir \
+                and conv[0][1] == region, (name, conv)
+            assert conv[0][2] is False, (
+                name + ": the conversion ran ON THE GUI THREAD (it froze "
+                "FreeCAD for the whole run)")
+            assert conv[0][3], name + ": convert was given no line callback"
+            assert len(rec["launches"]) == 1, (
+                name + ": not launched through run_generic_gui once: {0}"
+                .format(rec["launches"]))
+            assert rec["vtps"] == [(cdir, region)], (name, rec["vtps"])
+            loads = rec["loads"]
+            want_vtu = os.path.join(cdir, "VTK", "case_0", "internal.vtu")
+            assert len(loads) == 1, (name + ": loaded {0} times".format(
+                len(loads)))
+            vtu, patches, dname, prefix, on_gui = loads[0]
+            assert vtu == want_vtu and len(patches) == 1 \
+                and patches[0].endswith("w.vtp"), (
+                    name + ": loaded {0!r} with {1!r}".format(vtu, patches))
+            assert dname == doc.Name and prefix == label, (
+                name + ": loaded into {0!r} as {1!r} (the caller's document "
+                "is {2!r}; {3!r} was the active one when it loaded)".format(
+                    dname, prefix, doc.Name, decoy.Name))
+            assert on_gui, name + ": the load ran off the GUI thread"
+            assert not rec["crit"] and not rec["warn"], (
+                name, rec["crit"], rec["warn"])
+
+            # --- the conversion fails -----------------------------------
+            before = note() if note else ""
+            reset("fail", name)
+            start()
+            _spin_until(lambda: rec["crit"], 20000, name + ": the error box")
+            settle()
+            assert len(rec["crit"]) == 1 \
+                and "foamToVTK failed" in rec["crit"][0], (
+                    name + ": error boxes {0}".format(rec["crit"]))
+            assert not rec["warn"], (
+                name + ": a SECOND box on a failed conversion: {0}".format(
+                    rec["warn"]))
+            assert not rec["loads"], name + ": loaded after a failure"
+            if note:
+                gained = note()[len(before):]
+                assert "could not show the field" in gained \
+                    and "foamToVTK failed" in gained, (
+                        name + ": no failure note ({0!r})".format(gained))
+            else:
+                assert any("could not show the convection field" in m
+                           for m in rec["console"]), (
+                    name + ": the failure never reached the Report view: "
+                    "{0}".format(rec["console"]))
+
+            # --- the load fails -----------------------------------------
+            before = note() if note else ""
+            reset("loadfail", name)
+            start()
+            _spin_until(lambda: rec["loads"], 20000, name + ": the load")
+            settle()
+            assert len(rec["loads"]) == 1 and not rec["crit"], (
+                name, rec["loads"], rec["crit"])
+            if note:
+                gained = note()[len(before):]
+                assert "could not show the field" in gained \
+                    and "cannot load" in gained, (name, gained)
+                assert not rec["warn"], (name, rec["warn"])
+            else:
+                assert len(rec["warn"]) == 1 \
+                    and "cannot load" in rec["warn"][0], (
+                        name + ": warning boxes {0}".format(rec["warn"]))
+
+            # --- Cancel on the progress dialog --------------------------
+            before = note() if note else ""
+            reset("cancel", name)
+            n_dlg = len(progress_dialogs(parent))
+            start()
+            _spin_until(lambda: beat(rec["beat"]) >= 3, 20000,
+                        name + ": the stand-in foamToVTK to start beating")
+            dlgs = progress_dialogs(parent)
+            assert len(dlgs) > n_dlg, name + ": no progress dialog appeared"
+            dlgs[-1].cancel()
+            _spin_until(cancel_handled, 5000,
+                        name + ": the poll to handle the Cancel")
+            _spin_until(lambda: rec["ended"], 10000,
+                        name + ": the conversion to return after Cancel "
+                        "(its process is still running)")
+            h1 = beat(rec["beat"])
+            settle()
+            h2 = beat(rec["beat"])
+            assert cancel_handled() == 1, (
+                name + ": the Cancel was handled {0} times".format(
+                    cancel_handled()))
+            assert h1 >= 3 and h2 == h1, (
+                "{0}: the conversion's process ran on after Cancel "
+                "(heartbeat {1} then {2})".format(name, h1, h2))
+            assert rec["ended"] == ["solver run aborted"], (name, rec["ended"])
+            assert not dlgs[-1].isVisible(), (
+                name + ": the progress dialog came back after Cancel")
+            assert not rec["loads"] and not rec["crit"] \
+                and not rec["warn"], (
+                    "{0}: after Cancel: loads {1}, boxes {2} {3}".format(
+                        name, rec["loads"], rec["crit"], rec["warn"]))
+            if note:
+                assert note() == before, (
+                    name + ": the result text changed after Cancel: "
+                    "{0!r}".format(note()[len(before):]))
+
+            # --- Cancel the moment the conversion has FINISHED ----------
+            # The result is ready but its poll has not run yet: Cancel is
+            # read first, so nothing may load (run_gui's "Cancel FIRST"). No
+            # Qt events are processed between the launch and the Cancel, so
+            # the 200 ms poll cannot have delivered the result already.
+            reset("ok", name)
+            n_dlg = len(progress_dialogs(parent))
+            start()
+            t_end = _time.time() + 10.0
+            while not rec["ended"] and _time.time() < t_end:
+                _time.sleep(0.01)
+            assert rec["ended"] == ["returned"], (name, rec["ended"])
+            dlgs = progress_dialogs(parent)
+            assert len(dlgs) > n_dlg, name + ": no progress dialog appeared"
+            dlgs[-1].cancel()
+            # The poll must be SEEN handling the Cancel before "nothing
+            # loaded" is read: a fixed settle alone cannot tell "the Cancel
+            # won" from "the poll has not run yet" (on 0.21.2 a timer can be
+            # starved for a whole spin — see _spin_until), and a late load
+            # would then land in the next caller's case, blamed on it.
+            _spin_until(cancel_handled, 5000,
+                        name + ": the poll to handle the Cancel")
+            settle()
+            assert cancel_handled() == 1, (
+                name + ": the Cancel was handled {0} times".format(
+                    cancel_handled()))
+            assert not rec["loads"] and not rec["crit"] \
+                and not rec["warn"], (
+                    "{0}: a Cancel pressed as the conversion finished still "
+                    "loaded / showed: loads {1}, boxes {2} {3}".format(
+                        name, rec["loads"], rec["crit"], rec["warn"]))
+            report.append("{0}: loaded once on success, into its own "
+                          "document with a decoy active; one box on failure; "
+                          "nothing after Cancel (stopped at heartbeat {1}) "
+                          "or after a Cancel as it finished".format(name, h1))
+    finally:
+        (vtk_export.convert, vtk_export.boundary_vtps,
+         vtk_out.show_foam_case, rg.run_generic_gui, _cmds._warn) = real[:5]
+        _QtWd.QMessageBox.critical = real[5]
+        FreeCAD.Console.PrintWarning = real[6]
+        for j in rec.get("jobs", []):
+            p = j.process
+            if p is not None and p.poll() is None:
+                p.kill()
+        for dlg in dialogs:
+            try:
+                dlg.deleteLater()
+            except RuntimeError:
+                pass
+        FreeCAD.closeDocument(doc.Name)
+        FreeCAD.closeDocument(decoy.Name)
+        _spin_until(lambda: True)               # flush the deferred deletes
+        shutil.rmtree(wd, ignore_errors=True)
+    return "; ".join(report)
+
+
+def _designer_cancel_keeps_verify_doc():
+    """A designer's Cancel leaves the verify document open until its worker
+    has ENDED, then closes it; nothing the user keeps is put into it
+    meanwhile; NEC-2's pattern pass honours the Cancel.
+
+    Until 2026-10-20 both designers closed their verify document from
+    ``on_cancel``, which run_generic_gui calls at once, while the worker may
+    still be running — and the worker went on to read it (measured, 0.21.2):
+    the Element Designer's Yagi verify cancelled in its pattern pass read the
+    closed document TWICE (nec2.run's pattern deck, whose abort the runner
+    then filed away as a far-field error, and the designer's own pattern
+    deck), and the Array Designer's once (drive_array re-reading the
+    analysis after its Z-extraction runs), each a ReferenceError "deleted
+    object". The REAL designers run their REAL Verify with nec2c. The Cancel
+    is made to land at the right moment deterministically: the worker is
+    held where it next reads the document (Yagi: the first pattern-deck
+    write, i.e. nec2.run's pattern pass after the sweep; array:
+    build_multiport_model called from drive_array), Cancel is pressed and
+    handled, and the worker is let go only ``hold`` seconds later — past the
+    product's own longest wait for a stopped solver (base._KILL_GRACE_S), so
+    a close on a timer or a watchdog cannot pass for one that waits for the
+    worker (review, 2026-10-20: with a 0.5 s hold, a close on a fixed 1.0 or
+    1.5 s timer, or a 2 s watchdog, passed). Every close is also recorded
+    with whether the worker had RETURNED when it was called.
+
+    While the cancelled run winds down, the designer is usable again, and
+    each thing the user can then do is done:
+    * Element Designer (Yagi): Show in 3-D with the verify document ACTIVE
+      (as it is when no other document is open), then Verify AGAIN — a
+      second run that is itself held, so the first run's end lands while the
+      second still needs its own document — then Accept & Generate with the
+      first run's document active;
+    * Element Designer (Yagi), a fresh one: the USER closes the verify
+      document, then Verify again — FreeCAD gives the new document the
+      freed name, so the first run's end must close by Uid, not name;
+    * Element Designer (Yagi), a fresh one: closed AND destroyed;
+    * Array Designer (Pro): Show in 3-D with the user's document active, and
+      with the scratch made active; then closed and destroyed; and the
+      user-closes-the-scratch case above.
+    Required: every document a worker reads is open when read (but for the
+    one the user closed); each closes only after ITS worker has returned,
+    exactly once, and neither run's end closes the other's; the first Yagi
+    run writes no pattern deck of its own after the Cancel; a cancelled
+    worker ends "solver run aborted", the second run succeeds; the Element
+    Designer's live set is empty once every run has ended; the user's
+    document is the active one during the Array run, and closing the
+    scratch does not pull it back from where the user moved it; and
+    nothing the user keeps (Show in 3-D, Accept & Generate) is built into a
+    verify document. The Yagi's success and error callbacks changed too, so
+    a verify that succeeds and one whose designer pattern deck fails (one
+    error box) must each close their document as well.
+    Review, 2026-10-20: Verify again, the live set emptying, Show in 3-D
+    during the wind-down and a destroyed Element Designer were not driven,
+    and mutants of each passed the earlier version of this check.
+    """
+    import threading
+    import time
+
+    import FreeCAD
+    from PySide import QtCore as _QtC
+    from PySide import QtWidgets as _QtWd
+
+    from emstudio.cosite import isolation as ISO
+    from emstudio.solvers import base as SB
+    from emstudio.solvers.nec2 import writer as W
+    from emstudio.ui import element_dialog as ED
+    from emstudio.ui import run_gui as RG
+
+    # ⚠ Stand the Array half down only where the module is ABSENT (the free
+    # export), never on an ImportError: in Pro a broken import inside
+    # array_dialog would otherwise turn this half into a pass that says
+    # "skipped" (review, 2026-10-20: measured), and it is this half alone
+    # that drives the Array Designer's Cancel at all.
+    if os.path.exists(os.path.join(_ROOT, "emstudio", "ui",
+                                   "array_dialog.py")):
+        from emstudio.ui import array_dialog as AD
+    else:
+        AD = None                 # EMStudioFree: the Array Designer is Pro
+
+    # Past the longest wait the product itself gives a stopped solver
+    # (SIGTERM, then SIGKILL after _KILL_GRACE_S): a cancelled worker can
+    # legitimately run that long, so a document closed within it on a timer
+    # rather than on the worker's end must be caught here.
+    hold = SB._KILL_GRACE_S + 1.0
+
+    def pump(secs):
+        t_end = time.time() + secs
+        while time.time() < t_end:
+            _QtWd.QApplication.processEvents()
+            _QtWd.QApplication.sendPostedEvents(None,
+                                                _QtC.QEvent.DeferredDelete)
+            time.sleep(0.01)
+
+    def uids():
+        """{Uid: name} of the open documents. By Uid, never by name alone:
+        FreeCAD gives a freed name straight to the next new document."""
+        out = {}
+        for n in FreeCAD.listDocuments():
+            try:
+                out[FreeCAD.getDocument(n).Uid] = n
+            except Exception:                              # noqa: BLE001
+                pass
+        return out
+
+    def n_objects():
+        return {u: len(FreeCAD.getDocument(n).Objects)
+                for u, n in uids().items()}
+
+    runs = []
+    real_run, real_conf = RG.run_generic_gui, RG.confirm_solve_work
+    real_ff, real_bm = W.write_nec_farfield, ISO.build_multiport_model
+    real_info = _QtWd.QMessageBox.information
+    real_crit = _QtWd.QMessageBox.critical
+    # ⚠ Every message box is RECORDED, never shown, for the whole check —
+    # until every run it started has ended. Offscreen nobody can click a
+    # modal box: a run failing after a cleanup had put the real one back
+    # (a mutant here did) blocked the whole gui_smoke for good.
+    info_boxes, crit_boxes = [], []
+    docs_at_start = set(uids())
+
+    def run(label, run_fn, on_success, **k):
+        """run_generic_gui, recording the run: its worker thread, when its
+        run_fn RETURNED, and each on_cancel_done call with whether run_fn
+        had returned by then (a close made before it had is the bug)."""
+        rec = {"ended": threading.Event(), "done_calls": [], "thread": None}
+
+        def rf(*a):
+            rec["thread"] = threading.get_ident()
+            try:
+                return run_fn(*a)
+            finally:
+                rec["ended"].set()
+        ocd = k.get("on_cancel_done")
+        if ocd is not None:
+            def wrapped():
+                rec["done_calls"].append(rec["ended"].is_set())
+                return ocd()
+            k["on_cancel_done"] = wrapped
+        rec["state"] = real_run(label, rf, on_success, **k)
+        runs.append(rec)
+        return rec["state"]
+
+    def new_hold():
+        return {"at": threading.Event(), "release": threading.Event(),
+                "thread": None}
+
+    def held(real, gate, holds, reads):
+        """``real`` wrapped: every call ``gate`` picks is recorded with
+        whether the document of the analysis it reads was open; a thread's
+        FIRST such call waits at the next free hold until the test lets it
+        go."""
+        def wrapper(analysis, *a, **k):
+            if not gate():
+                return real(analysis, *a, **k)
+            me = threading.get_ident()
+            rec = {"thread": me}
+            if not any(h["thread"] == me for h in holds):
+                free = [h for h in holds if not h["at"].is_set()]
+                if free:
+                    free[0]["thread"] = me
+                    free[0]["at"].set()
+                    free[0]["release"].wait(60)  # never a hang if test dies
+            try:
+                rec["uid"] = analysis.Document.Uid
+                rec["doc_open"] = rec["uid"] in uids()
+            except Exception as exc:                       # noqa: BLE001
+                rec["uid"] = "unreadable: {0}".format(exc)
+                rec["doc_open"] = False
+            reads.append(rec)
+            try:
+                return real(analysis, *a, **k)
+            except Exception as exc:
+                rec["raised"] = "{0}: {1}".format(type(exc).__name__, exc)
+                raise
+        return wrapper
+
+    def start(dlg, what):
+        """Press Verify; return (run record, the Uid of its new document)."""
+        before, n_runs = set(uids()), len(runs)
+        dlg._verify()
+        new = [u for u in uids() if u not in before]
+        assert len(new) == 1 and len(runs) == n_runs + 1, (
+            "{0}: Verify made {1} document(s) and {2} run(s)".format(
+                what, len(new), len(runs) - n_runs))
+        return runs[-1], new[0]
+
+    def cancel(dlg, rec, h, what):
+        """Wait for the worker at hold ``h``, press Cancel, wait until the
+        run has HANDLED it; return the time of the Cancel."""
+        _spin_until(h["at"].is_set, 60000,
+                    what + ": the worker to reach its document read")
+        prog = [d for d in dlg.findChildren(_QtWd.QProgressDialog)
+                if d.isVisible()]
+        assert prog, what + ": no progress dialog to Cancel"
+        t_cancel = time.time()
+        prog[-1].cancel()
+        # ⚠ Not "the progress dialog is hidden": QProgressDialog.cancel()
+        # hides it AT ONCE, while run_generic_gui only sees the Cancel at its
+        # next 200 ms poll — destroy the designer before that and the poll
+        # dies with it (this check's first draft did, and its worker ran on
+        # unstopped). Handled = the run's CancelScope is cancelled.
+        scope = getattr(rec["state"].abort_cb, "__self__", None)
+        _spin_until(lambda: scope is not None and scope.cancelled, 5000,
+                    what + ": the Cancel to reach the run (its CancelScope "
+                    "cancelled)")
+        return t_cancel
+
+    def show_3d(dlg, what):
+        """Press Show in 3-D (its message box recorded, not shown); return
+        the Uids of the documents it added objects to."""
+        n0, n_info = n_objects(), len(info_boxes)
+        dlg._show_in_3d()
+        grew = [u for u, n in n_objects().items() if n > n0.get(u, 0)]
+        boxes = info_boxes[n_info:]
+        assert grew and boxes, (
+            "{0}: Show in 3-D added nothing ({1} box(es))".format(
+                what, len(boxes)))
+        return grew
+
+    def open_after_cancel(uid, what):
+        """The verify document's name, asserting it survived the Cancel —
+        before anything looks it up (the old code closed it AT the click)."""
+        assert uid in uids(), (
+            "{0}: the verify document was CLOSED at the Cancel, while its "
+            "worker was still held".format(what))
+        return uids()[uid]
+
+    def wind_down(t_cancel, rec, uid, what):
+        """Pump to ``hold`` s after the Cancel: the run must still be held,
+        its document open, and nothing closed for it yet."""
+        pump(max(0.0, t_cancel + hold - time.time()))
+        assert not rec["state"].done, what + ": the held worker ended early"
+        assert uid in uids() and not rec["done_calls"], (
+            "{0}: the verify document was CLOSED while its worker was "
+            "still held, {1:.1f} s after the Cancel (open {2}; on_cancel_done "
+            "calls {3})".format(what, time.time() - t_cancel, uid in uids(),
+                                rec["done_calls"]))
+
+    def finish(rec, uid, what, aborted=True):
+        """The worker has been let go: it must end as expected, and its
+        document close once it has — once, and only then."""
+        _spin_until(lambda: rec["state"].done, 60000,
+                    what + ": the worker to end once let go")
+        closed = True
+        try:
+            _spin_until(lambda: uid not in uids(), 10000,
+                        what + ": the document to close")
+        except AssertionError:
+            closed = False
+        err = rec["state"].error
+        err = None if err is None else str(err)
+        if aborted:
+            assert err == "solver run aborted", (
+                "{0}: the worker did not end with the abort ({1!r})".format(
+                    what, err))
+            assert rec["done_calls"] == [True], (
+                "{0}: the document must be closed exactly once, after the "
+                "worker had RETURNED — on_cancel_done calls, each 'had it "
+                "returned': {1}".format(what, rec["done_calls"]))
+        else:
+            assert err is None and not rec["done_calls"], (
+                "{0}: the run did not succeed ({1!r}; on_cancel_done calls "
+                "{2})".format(what, err, rec["done_calls"]))
+        assert closed, ("{0}: the document was never closed after the "
+                        "worker ended".format(what))
+
+    def reads_ok(reads, what):
+        assert reads and all(r["doc_open"] for r in reads), (
+            "{0}: the worker read a CLOSED document ({1})".format(what, reads))
+
+    def ends_closed(name, dlg, fails):
+        """A Yagi verify run to its end, no Cancel: it must close its own
+        document — its success and error callbacks changed with this fix."""
+        n_crit, n_ff = len(crit_boxes), [0]
+
+        def ff(*a, **k):
+            n_ff[0] += 1
+            if fails and n_ff[0] == 2:   # the designer's own pattern deck
+                raise RuntimeError("stand-in failure of the designer's "
+                                   "pattern deck")
+            return real_ff(*a, **k)
+        W.write_nec_farfield = ff
+        try:
+            rec, uid = start(dlg, name)
+            _spin_until(lambda: rec["state"].done, 60000,
+                        name + ": the run to end")
+            _spin_until(lambda: uid not in uids(), 10000,
+                        name + ": its document to close after the run")
+        finally:
+            W.write_nec_farfield = real_ff
+        state, boxes = rec["state"], crit_boxes[n_crit:]
+        if fails:
+            assert len(boxes) == 1 and "stand-in failure" in str(
+                state.error), (name + ": expected ONE error box for the "
+                               "failure, got {0} ({1!r})".format(
+                                   len(boxes), state.error))
+        else:
+            assert state.error is None and not boxes and getattr(
+                dlg, "_verify_result", None) is not None, (
+                name + ": the run did not succeed ({0!r}, {1} box(es))"
+                .format(state.error, len(boxes)))
+
+    def yagi_dialog():
+        dlg = ED.ElementDesignerDialog()
+        dlg.family.setCurrentIndex(dlg.family.findData("yagi"))
+        dlg._recalc()
+        return dlg
+
+    holds_all = []
+    RG.run_generic_gui = run
+    RG.confirm_solve_work = lambda *a, **k: True
+    _QtWd.QMessageBox.information = staticmethod(
+        lambda *a, **k: info_boxes.append(a[-1] if a else ""))
+    _QtWd.QMessageBox.critical = staticmethod(
+        lambda *a, **k: crit_boxes.append(a[-1] if a else ""))
+    report = []
+    try:
+        # --- Element Designer, Yagi, no Cancel: a verify that SUCCEEDS and
+        # one that FAILS each close their document when they end. The
+        # success leaves a result, for Show in 3-D below.
+        dlg = yagi_dialog()
+        ends_closed("Element Designer (Yagi) verify that succeeds", dlg,
+                    fails=False)
+        ends_closed("Element Designer (Yagi) verify that fails", dlg,
+                    fails=True)
+        report.append("Yagi: a run that succeeds and one that fails each "
+                      "closed their document")
+
+        # --- Element Designer, Yagi: Cancel in the pattern pass; Show in
+        # 3-D with the verify document active; Verify AGAIN (held too);
+        # the first run let go, then the second.
+        what = "Element Designer (Yagi), Cancel then Verify again"
+        holds, reads = [new_hold(), new_hold()], []
+        holds_all += holds
+        W.write_nec_farfield = held(real_ff, lambda: True, holds, reads)
+        r1, uid1 = start(dlg, what)
+        t_cancel = cancel(dlg, r1, holds[0], what)
+        # as it is when no other document is open
+        FreeCAD.setActiveDocument(open_after_cancel(uid1, what))
+        grew = show_3d(dlg, what)
+        assert uid1 not in grew and len(grew) == 1, (
+            "{0}: Show in 3-D built into the verify document a cancelled run "
+            "still holds — closed with it when the run ends (grew {1}, the "
+            "verify document {2})".format(what, grew, uid1))
+        r2, uid2 = start(dlg, what + " (the second run)")
+        assert uid1 in uids(), (
+            "{0}: pressing Verify again CLOSED the cancelled run's document "
+            "while its worker was still held".format(what))
+        # Accept & Generate with the first run's document active: it is no
+        # longer the CURRENT verify document, but its run still holds it.
+        FreeCAD.setActiveDocument(open_after_cancel(uid1, what))
+        n0, n_crit = n_objects(), len(crit_boxes)
+        dlg._accept_generate()
+        boxes = crit_boxes[n_crit:]
+        grew_g = [u for u, n in n_objects().items() if n > n0.get(u, 0)]
+        assert not boxes and len(grew_g) == 1 and uid1 not in grew_g \
+            and uid2 not in grew_g, (
+                "{0}: Accept & Generate built into a verify document (grew "
+                "{1}; the held run's {2}, the current run's {3}; error "
+                "boxes {4})".format(what, grew_g, uid1, uid2, boxes))
+        _spin_until(holds[1]["at"].is_set, 60000,
+                    what + ": the second worker to reach its pattern pass")
+        wind_down(t_cancel, r1, uid1, what)
+        holds[0]["release"].set()                  # the first run ends
+        finish(r1, uid1, what)
+        assert uid2 in uids() and not r2["state"].done, (
+            "{0}: the first run's end CLOSED the second run's document "
+            "(open {1}) while its worker was held".format(what,
+                                                          uid2 in uids()))
+        holds[1]["release"].set()                  # the second run ends
+        finish(r2, uid2, what + " (the second run)", aborted=False)
+        reads_ok(reads, what)
+        first = [r for r in reads if r["thread"] == r1["thread"]]
+        # One pattern deck after the Cancel: nec2.run's own, which then
+        # refused to run and RAISED. A second is the designer's own deck,
+        # reached because the runner returned the sweep instead.
+        assert len(first) == 1, (
+            "{0}: the cancelled worker wrote {1} pattern deck(s) after the "
+            "Cancel; nec2.run's pattern pass must end the run at its "
+            "first ({2})".format(what, len(first), first))
+        assert not dlg._verify_live and dlg._verify_docname is None, (
+            "{0}: documents still held once every run had ended (live "
+            "{1}, current {2!r})".format(what, dlg._verify_live,
+                                         dlg._verify_docname))
+        assert grew[0] in uids() and grew_g[0] in uids(), (
+            what + ": what Show in 3-D / Accept & Generate built did not "
+            "survive the run's end")
+        dlg.reject()
+        report.append("Yagi: Show in 3-D and Accept & Generate went to new "
+                      "documents; Verify again left the held run's document "
+                      "open; each closed only after its own worker "
+                      "returned; the cancelled worker read once (open) and "
+                      "aborted, the second succeeded")
+
+        def name_reused(dlg, holds, reads, what, abort):
+            """Cancel; the USER closes the verify document; Verify again —
+            FreeCAD gives the new document the freed NAME. The first run's
+            end must not close the second run's document by that name."""
+            r1, uid1 = start(dlg, what)
+            name1 = uids()[uid1]
+            cancel(dlg, r1, holds[0], what)
+            FreeCAD.closeDocument(name1)          # the user closes it
+            r2, uid2 = start(dlg, what + " (the second run)")
+            # The instrument's own premise: without the reuse this case
+            # tests nothing (measured, 0.21.2: the name IS reused).
+            assert uids().get(uid2) == name1, (
+                "{0}: FreeCAD did not give the second document the freed "
+                "name ({1!r}, not {2!r}) — this case would test "
+                "nothing".format(what, uids().get(uid2), name1))
+            _spin_until(holds[1]["at"].is_set, 60000,
+                        what + ": the second worker to reach its document "
+                        "read")
+            holds[0]["release"].set()
+            _spin_until(lambda: r1["state"].done and r1["done_calls"], 60000,
+                        what + ": the first run's end to be handled")
+            assert uid2 in uids() and not r2["state"].done, (
+                "{0}: the first run's end CLOSED the second run's document, "
+                "which carries its name".format(what))
+            holds[1]["release"].set()
+            finish(r2, uid2, what + " (the second run)", aborted=False)
+            # The first worker's held read meets the document the USER
+            # closed: NEC-2's pattern pass turns that into the abort; the
+            # array's drive_array has no such except and ends with the
+            # ReferenceError itself. A cancelled run's error is never shown.
+            err = r1["state"].error
+            assert err is not None and (not abort or str(err) ==
+                                        "solver run aborted") and \
+                r1["done_calls"] == [True], (
+                    "{0}: the first run ended {1!r}, on_cancel_done calls "
+                    "{2}".format(what, err, r1["done_calls"]))
+            reads_ok([r for r in reads if r["thread"] == r2["thread"]],
+                     what + " (the second run)")
+
+        # --- the same, Element Designer (Yagi), a fresh one.
+        what = "Element Designer (Yagi), document closed by the user"
+        holds, reads = [new_hold(), new_hold()], []
+        holds_all += holds
+        W.write_nec_farfield = held(real_ff, lambda: True, holds, reads)
+        dlg = yagi_dialog()
+        name_reused(dlg, holds, reads, what, abort=True)
+        assert not dlg._verify_live, (
+            "{0}: documents still held once every run had ended "
+            "({1})".format(what, dlg._verify_live))
+        dlg.reject()
+        report.append("Yagi, name reused: the first run's end left the "
+                      "second's document alone")
+
+        # --- Element Designer, Yagi, a fresh one: Cancel, then the designer
+        # is closed AND destroyed — the wait must not die with it.
+        what = "Element Designer (Yagi), closed and destroyed"
+        holds, reads = [new_hold()], []
+        holds_all += holds
+        W.write_nec_farfield = held(real_ff, lambda: True, holds, reads)
+        dlg = yagi_dialog()
+        rec, uid = start(dlg, what)
+        t_cancel = cancel(dlg, rec, holds[0], what)
+        dlg.reject()
+        dlg.deleteLater()
+        pump(0.3)
+        wind_down(t_cancel, rec, uid, what)
+        holds[0]["release"].set()
+        finish(rec, uid, what)
+        reads_ok(reads, what)
+        assert not dlg._verify_live, (
+            "{0}: the run ended, yet its document is still held "
+            "({1})".format(what, dlg._verify_live))
+        W.write_nec_farfield = real_ff
+        report.append("Yagi, designer destroyed: document open until the "
+                      "worker returned, then closed")
+
+        # --- Array Designer (Pro): N Z-extraction runs, then a re-read.
+        if AD is None:
+            report.append("Array Designer skipped (Pro-only, absent here)")
+        else:
+            what = "Array Designer"
+            user = FreeCAD.newDocument("EMStudioCancelUser")
+            FreeCAD.setActiveDocument(user.Name)
+            user_uid = user.Uid
+            dlg = AD.ArrayDesignerDialog()
+            dlg.geom.setCurrentIndex(dlg.geom.findData("linear"))
+            dlg._recalc()
+            # one verify to its end first: Show in 3-D needs its result
+            rec, uid = start(dlg, what + " (a run to its end)")
+            finish(rec, uid, what + " (a run to its end)", aborted=False)
+            holds, reads = [new_hold()], []
+            holds_all += holds
+            ISO.build_multiport_model = held(
+                real_bm, lambda: sys._getframe(2).f_code.co_name ==
+                "drive_array", holds, reads)
+            rec, uid = start(dlg, what)
+            t_cancel = cancel(dlg, rec, holds[0], what)
+            active = getattr(FreeCAD.ActiveDocument, "Uid", None)
+            assert active == user_uid, (
+                "{0}: the scratch, not the user's document, is the active "
+                "one while the cancelled run winds down (active {1!r})"
+                .format(what, getattr(FreeCAD.ActiveDocument, "Name", None)))
+            grew = show_3d(dlg, what)
+            assert grew == [user_uid], (
+                "{0}: Show in 3-D did not build into the user's document "
+                "(grew {1}, the user's {2}, the scratch {3})".format(
+                    what, grew, user_uid, uid))
+            # as it is when no document of the user's is open
+            FreeCAD.setActiveDocument(open_after_cancel(uid, what))
+            grew2 = show_3d(dlg, what + ", scratch active")
+            assert uid not in grew2 and user_uid not in grew2 and \
+                len(grew2) == 1, (
+                    "{0}: Show in 3-D built into the verify scratch a "
+                    "cancelled run still holds — closed with it when the "
+                    "run ends (grew {1}, the scratch {2})".format(
+                        what, grew2, uid))
+            n_user = n_objects()[user_uid]
+            dlg.reject()                 # the user closes the designer
+            dlg.deleteLater()            # ...and it is destroyed
+            pump(0.3)
+            wind_down(t_cancel, rec, uid, what)
+            holds[0]["release"].set()
+            finish(rec, uid, what)
+            reads_ok(reads, what)
+            n_after = n_objects()
+            assert n_after.get(user_uid) == n_user and grew2[0] in n_after, (
+                "{0}: what Show in 3-D built did not survive the run's end "
+                "(user's document {1} -> {2} objects; the new one open "
+                "{3})".format(what, n_user, n_after.get(user_uid),
+                              grew2[0] in n_after))
+            assert getattr(FreeCAD.ActiveDocument, "Uid", None) == grew2[0], (
+                "{0}: closing the scratch pulled the active document away "
+                "from the one the user had moved to".format(what))
+            report.append("array: the user's document active throughout; "
+                          "Show in 3-D never into the scratch; scratch open "
+                          "until the worker returned (designer destroyed "
+                          "meanwhile), aborted, then closed")
+
+            what = "Array Designer, scratch closed by the user"
+            holds, reads = [new_hold(), new_hold()], []
+            holds_all += holds
+            ISO.build_multiport_model = held(
+                real_bm, lambda: sys._getframe(2).f_code.co_name ==
+                "drive_array", holds, reads)
+            dlg = AD.ArrayDesignerDialog()
+            dlg.geom.setCurrentIndex(dlg.geom.findData("linear"))
+            dlg._recalc()
+            name_reused(dlg, holds, reads, what, abort=False)
+            dlg.reject()
+            report.append("array, name reused: the first run's end left "
+                          "the second's scratch alone")
+    finally:
+        # On ANY exit: let every worker go, give each the time to end, and
+        # close what this check opened, so a failure here cannot leave a
+        # held thread or a stray document for the checks after this one.
+        for h in holds_all:
+            h["release"].set()
+        t_end = time.time() + 30
+        while time.time() < t_end and not all(r["state"].done
+                                               for r in runs):
+            pump(0.05)
+        pump(0.5)                # each ended run's own poll, boxes recorded
+        RG.run_generic_gui, RG.confirm_solve_work = real_run, real_conf
+        W.write_nec_farfield, ISO.build_multiport_model = real_ff, real_bm
+        if all(r["state"].done for r in runs):
+            _QtWd.QMessageBox.information = real_info
+            _QtWd.QMessageBox.critical = real_crit
+        # else: a run still going (the check has failed already) would show
+        # its box with nobody to click it: the recorders stay, so the rest
+        # of gui_smoke cannot hang on it.
+        for u, n in uids().items():
+            if u not in docs_at_start:
+                try:
+                    FreeCAD.closeDocument(n)
+                except Exception:                          # noqa: BLE001
+                    pass
+    return "; ".join(report)
+
+
+def _connection_refusal_preflight():
+    """Run Solver's preflight shows a connection NEC-2 cannot solve in words,
+    and never offers the solid repair for it.
+
+    WHY THIS EXISTS: the writer refuses such a deck with a
+    ConnectionModelError (two wire ends that nearly meet, joined from one
+    side only — nec2c would exit 255 with nothing to read, or never finish;
+    gated in nec2_connection_check). The preflight sends every OTHER NEC-2
+    failure in an analysis that also references a solid to the solid repair,
+    which re-points every material and port and leaves the ends where they
+    were — so the class is asserted HERE, where that choice is made, with the
+    message box a recorder so a regression cannot block on a modal. The
+    writer's SweepModelError (a sweep at or below 0 Hz, 2026-10-21) is held
+    to the same contract in the same document, and so is its FeedModelError
+    (2026-10-26: an excited arch standing on the ground at both ends, which
+    EMStudio will not guess a foot for).
+    """
+    import FreeCAD
+    import Part
+
+    from emstudio import commands as _cmds
+    from emstudio.antenna import from_selection as _fs
+    from emstudio.objects import analysis as A
+    from emstudio.objects import material as M
+    from emstudio.objects import ports as P
+    from emstudio.objects import query
+    from emstudio.objects import solver_objs as SO
+    from PySide import QtWidgets as _QW
+
+    doc = FreeCAD.newDocument("gui_connection_refusal")
+    real_warn = _cmds._warn
+    real_box, real_find = _QW.QMessageBox, _fs.find_solid_reference
+    warnings, boxes = [], []
+
+    class _Box(object):
+        Question = AcceptRole = Cancel = Warning = DestructiveRole = 0
+
+        def __init__(self, *a, **k):
+            boxes.append(a)
+
+        def __getattr__(self, name):
+            return lambda *a, **k: None
+
+        def clickedButton(self):
+            return object()              # never the repair button
+
+    try:
+        # A dipole (91 mm segments: NEC-2 joins within 0.091 mm) and a 30 mm
+        # stub (10 mm segments: 0.01 mm) drawn 0.05 mm past its top.
+        objs = []
+        for name, a, b in (("Radiator", (0, 0, -500), (0, 0, 500)),
+                           ("Tip", (0, 0, 500.05), (0, 0, 530))):
+            o = doc.addObject("Part::Feature", name)
+            o.Shape = Part.makeLine(FreeCAD.Vector(*a), FreeCAD.Vector(*b))
+            objs.append(o)
+        ana = A.makeAnalysis(doc)
+        ana.FrequencyStart = "140 MHz"
+        ana.FrequencyStop = "150 MHz"
+        mat = M.makeMaterial(doc, ana)
+        mat.References = [(o, "") for o in objs]
+        mat.WireRadius = "1 mm"
+        P.makeLumpedPort(doc, ana).References = [(objs[0], "Edge1")]
+        sol = SO.makeSolverNEC2(doc, ana)
+        sol.SegmentsPerWavelength = 20
+        solid = doc.addObject("Part::Box", "SolidOnTheSide")
+        doc.recompute()
+        _cmds._warn = lambda msg: warnings.append(msg)
+        _QW.QMessageBox = _Box
+        _fs.find_solid_reference = lambda _a: solid
+        go = _cmds._RunSolver._nec2_preflight(ana, query.get_solvers(ana)[0])
+        assert go is False and not boxes, (
+            "a connection refusal sent the preflight to the solid repair "
+            "({0} box(es))".format(len(boxes)))
+        assert warnings and "cannot solve this model" in warnings[-1] \
+            and "Snap the two ends together" in warnings[-1], warnings[-1:]
+        # The same contract for a sweep NEC-2 cannot solve (2026-10-21,
+        # review round of the NaN-impedance fix): a 0 Hz start is refused by
+        # the writer as a SweepModelError, FIRST, before the connection check
+        # above could speak — so the message must now be the sweep's. Its
+        # fix is a number in the analysis, which the solid repair keeps, so
+        # the preflight must not offer that repair for it either.
+        ana.FrequencyStart = "0 MHz"
+        doc.recompute()
+        n_warn = len(warnings)
+        go = _cmds._RunSolver._nec2_preflight(ana, query.get_solvers(ana)[0])
+        assert go is False and not boxes, (
+            "a 0 Hz sweep sent the preflight to the solid repair "
+            "({0} box(es))".format(len(boxes)))
+        assert len(warnings) == n_warn + 1 \
+            and "FrequencyStart is 0 MHz" in warnings[-1] \
+            and "no solution at 0 Hz" in warnings[-1], warnings[-1:]
+        # And a fed curve EMStudio will not guess a feed for (AJ's ruling of
+        # 2026-10-26: a curve standing on the ground is fed at its foot; an
+        # ARCH has two, and the writer refuses it as a FeedModelError — the
+        # implementer's default, not a ruling): the fix is the curve the
+        # user drew, which the solid repair leaves as it was, so the
+        # preflight must not offer it here either.
+        ana.FrequencyStart = "140 MHz"
+        arch = doc.addObject("Part::Feature", "Arch")
+        arch.Shape = Part.Arc(FreeCAD.Vector(2000, 0, 0),
+                              FreeCAD.Vector(2150, 0, 150),
+                              FreeCAD.Vector(2300, 0, 0)).toShape()
+        mat.References = [(arch, "Edge1")]
+        query.get_ports(ana)[0].References = [(arch, "Edge1")]
+        sol.GroundType = "Perfect (PEC image)"
+        doc.recompute()
+        n_warn = len(warnings)
+        go = _cmds._RunSolver._nec2_preflight(ana, query.get_solvers(ana)[0])
+        # Two asserts, so each failure is named for what it is (review round
+        # 3, 2026-10-26: with the refusal gone the one assert read "sent the
+        # preflight to the solid repair (0 box(es))").
+        assert go is False, (
+            "an excited arch was NOT refused: the preflight would run it "
+            "(go {0!r}; warnings {1!r})".format(go, warnings[n_warn:]))
+        assert not boxes, (
+            "an arch's feed refusal sent the preflight to the solid repair "
+            "({0} box(es))".format(len(boxes)))
+        assert len(warnings) == n_warn + 1 \
+            and "stands on the ground at BOTH ends" in warnings[-1] \
+            and "'Arch' Edge1" in warnings[-1], warnings[-1:]
+        return ("connection, 0 Hz sweep and an arch's feed all refused in "
+                "words before any run; no solid-repair offer")
+    finally:
+        _QW.QMessageBox, _fs.find_solid_reference = real_box, real_find
+        _cmds._warn = real_warn
+        FreeCAD.closeDocument(doc.Name)
+
+
 def _solver_setup_dialog():
     """Solver Setup must build, and the Windows guided-install branch must
     actually produce Install buttons.
@@ -4455,6 +7188,376 @@ def _solver_setup_dialog():
         ", ".join(sorted(set(solvers.WIN_INSTALL_PLANS) | {"openfoam"})))
 
 
+def _solver_setup_path_field():
+    """Solver Setup's path field (v1.15.0), driven through the real dialog.
+
+    WHY THIS EXISTS: a user with openEMS in /opt/openEMS asked for "a field,
+    where you can add the path to the installation" (GitHub issue,
+    2026-10-21). The resolver always read a saved path first — and that is
+    the danger: a WRONG saved path outranks everything, so the field must
+    refuse a bad pick, and detection must never write one (a detected path
+    can be an AppImage mount that is gone next launch).
+
+    On the REAL parameter store (a throwaway FREECAD_USER_HOME under the
+    runners); every key it touches is restored. The rows' Browse… and Clear
+    BUTTONS are pressed (their clicked signals, as a click delivers them).
+    The file dialog is stubbed for the flows, and then run for real once —
+    Qt's own dialog, so it can be driven offscreen — to prove the pick comes
+    back through it, raised and activated. A nec2c stand-in is planted on
+    PATH so detection always has a hit to (not) save, on any box.
+    """
+    import os as _os
+    import shutil as _sh
+    import tempfile as _tf
+    import time as _t
+
+    import FreeCAD
+    from PySide import QtCore, QtGui, QtWidgets
+
+    from emstudio.setup import solvers
+    from emstudio.ui import installer_dialog
+    from emstudio.ui.installer_dialog import SolverInstallerDialog
+
+    grp = FreeCAD.ParamGet(solvers.PREF_GROUP)
+    # Every key this check can touch is cleared first and restored after:
+    # nec2 is the planted PATH stand-in's row, gmsh the start-folder probe.
+    keys = ("openems", solvers.OPENEMS_PYTHON_KEY, "nec2", "gmsh")
+    old = {k: grp.GetString(k, "") for k in keys}
+    tmp = _tf.mkdtemp(prefix="emstudio-gui-pathfield-")
+    real_warning = QtWidgets.QMessageBox.warning
+    real_pp = _os.environ.get("PYTHONPATH")
+    real_path_env = _os.environ.get("PATH", "")
+    real_nec2_env = _os.environ.pop("EMSTUDIO_NEC2", None)
+    warned = []
+    banner = "openEMS 64bit -- version v0.37.0-rc1"
+
+    def program(name, line):
+        """A stand-in that prints ``line``: a shell script on Linux/macOS,
+        a .bat on Windows (no python needed for either)."""
+        folder = _os.path.join(tmp, name + "-" + str(len(_os.listdir(tmp))))
+        _os.makedirs(folder)
+        if _os.name == "nt":
+            path = _os.path.join(folder, name + ".bat")
+            with open(path, "w") as fh:
+                fh.write("@echo {0}\n".format(line))
+        else:
+            path = _os.path.join(folder, name)
+            with open(path, "w") as fh:
+                fh.write("#!/bin/sh\necho '{0}'\n".format(line))
+            _os.chmod(path, 0o755)
+        return path
+
+    def pump_until(pred, what, timeout=240):
+        # Generous for the reason _solver_setup_dialog's settle() is: every
+        # re-detect is real subprocess work, slow on a loaded box.
+        t_end = _t.time() + timeout
+        while _t.time() < t_end:
+            QtWidgets.QApplication.processEvents()
+            if pred():
+                return
+            _t.sleep(0.01)
+        raise AssertionError("timed out waiting for " + what)
+
+    def settled(dlg):
+        return (not dlg._check_timer.isActive()
+                and not dlg._detect_timer.isActive()
+                and dlg._detect is not None and dlg._detect["done"]
+                and len(dlg._rows) >= len(solvers.BACKENDS))
+
+    def browse(dlg, key, path):
+        """Press the row's Browse… BUTTON (its clicked signal, as a user's
+        click delivers it) with the file dialog stubbed to answer ``path``.
+        Until the review round (2026-10-25) this called dlg._browse
+        directly, so a dialog whose buttons were wired to nothing — or to
+        each other's handler — passed."""
+        dlg._pick_file = lambda _key: path        # the stubbed file dialog
+        button = dlg._path_buttons[key][0]
+        assert button.isEnabled(), "Browse… is disabled on " + key
+        button.click()
+        pump_until(lambda: settled(dlg), "the check of " + path)
+
+    def clear(dlg, key):
+        """Press the row's Clear BUTTON, then wait for the re-detect."""
+        button = dlg._path_buttons[key][1]
+        assert button.isEnabled(), "Clear is disabled on " + key
+        button.click()
+
+    def row_text(dlg, key):
+        """Status + Details: where the path came from, and the path."""
+        cells = (dlg.table.item(dlg.row_of(key), c) for c in (1, 2))
+        return "  ".join(c.text() for c in cells if c is not None)
+
+    def status_text(dlg, key):
+        cell = dlg.table.item(dlg.row_of(key), 1)
+        return cell.text() if cell is not None else ""
+
+    QtWidgets.QMessageBox.warning = staticmethod(
+        lambda *a, **k: warned.append(a[2] if len(a) > 2 else "") or 0)
+    dlg = None
+    try:
+        for k in keys:
+            grp.RemString(k)
+        # A solver detection MUST find, planted first on PATH: on a box with
+        # no solvers the sweep found nothing, so a detector that saved every
+        # path it found wrote nothing and the "opened, wrote nothing" check
+        # below passed anyway (review, 2026-10-25). It is also a row found
+        # by a route OTHER than a saved path, for the wording checks.
+        planted = program("nec2c", "nec2c 1.3.1")
+        _os.environ["PATH"] = (_os.path.dirname(planted) + _os.pathsep
+                               + real_path_env)
+        contents = sorted(grp.GetContents() or [], key=repr)
+        dlg = SolverInstallerDialog()
+        pump_until(lambda: settled(dlg), "the first detection sweep")
+        after = sorted(grp.GetContents() or [], key=repr)
+        assert after == contents, (
+            "opening Solver Setup (detection alone) wrote preferences: "
+            "{0} -> {1}".format(contents, after))
+        nec = row_text(dlg, "nec2")
+        assert status_text(dlg, "nec2") == "found via PATH" and \
+            _os.path.normcase(planted) in _os.path.normcase(nec), (
+                "the planted nec2c on PATH is not the nec2 row, found via "
+                "PATH: {0!r}".format(nec))
+
+        # The opening size fits the screen it opens on (Qt never shrinks a
+        # dialog to fit: an unclamped 1400 x 760 opened partly off a laptop
+        # screen — review, 2026-10-25). The offscreen screen is 800 x 600,
+        # SMALLER than the target, so this run proves the clamp; fit_into
+        # is checked on its own for the screens offscreen does not have.
+        assert installer_dialog.fit_into(1920, 1040, 1400, 760) == \
+            (1400, 760), "a large screen does not get the full 1400 x 760"
+        assert installer_dialog.fit_into(1366, 728, 1400, 760) == \
+            (1326, 668), installer_dialog.fit_into(1366, 728, 1400, 760)
+        getter = getattr(dlg, "screen", None)
+        scr = (getter() if getter else None) or \
+            QtGui.QGuiApplication.primaryScreen()
+        avail = scr.availableGeometry()
+        dlg.show()
+        pump_until(lambda: dlg.isVisible(), "the dialog to show")
+        geo = dlg.frameGeometry()
+        size_note = "{0}x{1} on a {2}x{3} screen".format(
+            geo.width(), geo.height(), avail.width(), avail.height())
+        assert geo.width() <= avail.width() and \
+            geo.height() <= avail.height(), (
+                "Solver Setup opens larger than its screen: " + size_note)
+        dlg.hide()
+        # Every row has the field, the python's row sits under openEMS.
+        py_row = dlg.row_of(solvers.OPENEMS_PYTHON_KEY)
+        assert py_row >= 0, "Solver Setup has no row for openEMS's python"
+        assert py_row == dlg.row_of("openems") + 1, \
+            "openEMS's python row is not right under openEMS"
+        for k in list(solvers.BACKENDS) + [solvers.OPENEMS_PYTHON_KEY]:
+            cell = dlg.table.cellWidget(dlg.row_of(k), 4)
+            assert cell is not None, "row {0} has no path cell".format(k)
+            if solvers.path_field_note(k):
+                assert k not in dlg._path_buttons, k
+            else:
+                b, c = dlg._path_buttons[k]
+                assert b.text() == "Browse…" and c.text() == "Clear", k
+                assert not c.isEnabled(), \
+                    "Clear enabled on {0} with nothing saved".format(k)
+
+        # 1. a VALID pick is saved — and is then the path in use.
+        good = program("openEMS", banner)
+        browse(dlg, "openems", good)
+        assert grp.GetString("openems", "") == good, (
+            "a valid pick was not saved: {0!r}".format(
+                grp.GetString("openems", "")))
+        assert not warned, "a valid pick was refused: {0}".format(warned)
+        text = row_text(dlg, "openems")
+        assert good in text and "your saved path" in text, (
+            "after saving, the openEMS row does not show the pick as the "
+            "path in use: {0!r}".format(text))
+        assert dlg._path_buttons["openems"][1].isEnabled(), \
+            "Clear stays disabled with a path saved"
+
+        # 2. an INVALID pick is refused in words — and NOTHING is saved.
+        bad = program("sar_calc", "SAR calculation for openEMS")
+        browse(dlg, "openems", bad)
+        assert grp.GetString("openems", "") == good, (
+            "a refused pick changed the saved path: {0!r}".format(
+                grp.GetString("openems", "")))
+        assert len(warned) == 1 and "sar_calc" in warned[0], (
+            "the refusal was not said in words: {0}".format(warned))
+        # The row WAS found (the pick just saved), so the box says so.
+        assert "is still found as before" in warned[0], warned[0]
+        assert "NOT saved" in dlg.log.toPlainText()
+        assert good in row_text(dlg, "openems"), \
+            "after a refusal the row no longer shows the path in use"
+        # A refusal on a MISSING row — the issue reporter's case, openEMS
+        # not detected — must not claim the solver "is still found" (it did,
+        # whatever the row showed, until the review round, 2026-10-25). The
+        # row's in-use path is blanked to stand for MISSING: which solvers
+        # this box has cannot be chosen from inside the test.
+        dlg._in_use["openems"] = ""
+        impostor = program("openEMS", "hello world 1.0")
+        browse(dlg, "openems", impostor)
+        assert grp.GetString("openems", "") == good and len(warned) == 2, \
+            "a file named openEMS that is not openEMS was saved"
+        assert "is still not found" in warned[1] and \
+            "still found as before" not in warned[1], warned[1]
+
+        # 3. Clear forgets it, and the row goes back to what the search
+        #    finds — and stops calling itself "your saved path".
+        clear(dlg, "openems")
+        assert grp.GetString("openems", "") == "", "Clear did not remove it"
+        pump_until(lambda: settled(dlg), "the re-detect after Clear")
+        assert good not in row_text(dlg, "openems"), \
+            "after Clear the row still shows the cleared path"
+        assert "your saved path" not in status_text(dlg, "openems"), (
+            "after Clear the openEMS row still says 'your saved path': "
+            "{0!r}".format(status_text(dlg, "openems")))
+        assert status_text(dlg, "nec2") == "found via PATH", (
+            "a row found on PATH is worded {0!r}".format(
+                status_text(dlg, "nec2")))
+        assert not dlg._path_buttons["openems"][1].isEnabled()
+
+        # 4. the PYTHON field saves under its own key, through the same
+        #    check (stub numpy/CSXCAD/openEMS on PYTHONPATH, which the
+        #    runner's environment keeps).
+        py = ""
+        for cand in (_os.path.join(_os.path.dirname(sys.executable), n)
+                     for n in ("python.exe", "python3", "python")):
+            if _os.path.isfile(cand):
+                py = cand
+                break
+        py = py or _sh.which("python3") or ""
+        # A FAIL, not a skip that still reads "ok" (it returned "NOT
+        # exercised" inside a passing line until the review round): every
+        # FreeCAD measured so far ships a python beside its own binary.
+        assert py, ("no python interpreter beside {0} or on PATH: the "
+                    "python field cannot be exercised".format(sys.executable))
+        stubs = _os.path.join(tmp, "stubs")
+        for mod, body in (("numpy", ""),
+                          ("CSXCAD", "class ContinuousStructure: pass\n"),
+                          ("openEMS", "class openEMS: pass\n")):
+            _os.makedirs(_os.path.join(stubs, mod))
+            with open(_os.path.join(stubs, mod, "__init__.py"), "w") as fh:
+                fh.write(body)
+        _os.environ["PYTHONPATH"] = stubs
+        browse(dlg, solvers.OPENEMS_PYTHON_KEY, py)
+        assert grp.GetString(solvers.OPENEMS_PYTHON_KEY, "") == py, (
+            "a python that imports the deck's modules was not saved "
+            "({0}; refusals: {1})".format(py, warned[2:]))
+        assert "your saved path" in row_text(
+            dlg, solvers.OPENEMS_PYTHON_KEY)
+        clear(dlg, solvers.OPENEMS_PYTHON_KEY)
+        assert grp.GetString(solvers.OPENEMS_PYTHON_KEY, "") == ""
+        pump_until(lambda: settled(dlg), "the re-detect after Clear")
+        assert "your saved path" not in status_text(
+            dlg, solvers.OPENEMS_PYTHON_KEY)
+        python_note = "python field saved + cleared"
+
+        # Browse… never STARTS inside an AppImage mount (FreeCAD 1.x's
+        # bundled gmsh lives at /tmp/.mount_<random>, a new folder every
+        # launch): it did, filtered to "gmsh", one click from saving a path
+        # gone next launch (review, 2026-10-25). The folder is REAL here
+        # (an unclamped start would open it), and stands for the in-use
+        # path a sweep under the AppImage reports. POSIX only: Windows has
+        # no AppImage.
+        if _os.name != "nt":
+            mnt = _tf.mkdtemp(prefix=".mount_EMSTgui", dir="/tmp")
+            try:
+                mbin = _os.path.join(mnt, "usr", "bin")
+                _os.makedirs(mbin)
+                dlg._in_use["gmsh"] = _os.path.join(mbin, "gmsh")
+                fdm = dlg._file_dialog("gmsh")
+                where = fdm.directory().absolutePath()
+                fdm.deleteLater()
+                assert not where.startswith("/tmp/.mount_"), (
+                    "Browse… starts inside the AppImage mount: " + where)
+            finally:
+                _sh.rmtree(mnt, ignore_errors=True)
+
+        # 5. the REAL file dialog: Qt's own (the native one hides behind the
+        #    main window on AJ's Linux WM), the right filter, and a pick
+        #    that comes back through exec(). Driven by a timer, offscreen.
+        fd = dlg._file_dialog("openems")
+        assert fd.testOption(QtWidgets.QFileDialog.DontUseNativeDialog), \
+            "Browse… uses the NATIVE file dialog"
+        assert fd.fileMode() == QtWidgets.QFileDialog.ExistingFile
+        first = fd.nameFilters()[0]
+        if _os.name == "nt":
+            assert first == "Programs (*.exe *.bat *.cmd)", first
+        else:
+            assert "openEMS" in first and "*" not in first, first
+        fd.deleteLater()
+        real_name = _os.name
+        try:
+            _os.name = "nt" if real_name != "nt" else "posix"
+            other = dlg._file_dialog("openems").nameFilters()[0]
+        finally:
+            _os.name = real_name
+        win_filter = first if real_name == "nt" else other
+        assert win_filter == "Programs (*.exe *.bat *.cmd)", win_filter
+        real_make = dlg._file_dialog
+        # raise_ + activateWindow are what keep Qt's dialog in FRONT on AJ's
+        # Linux window manager (the native one opened behind the main
+        # window). Offscreen they can have no visible effect ("This plugin
+        # does not support raise()"), so they are SPIED: removing both
+        # passed every check until the review round (2026-10-25).
+        fronted = []
+
+        def driven(key):
+            fd2 = real_make(key)
+            for _nm in ("raise_", "activateWindow"):
+                _real = getattr(fd2, _nm)
+                setattr(fd2, _nm, lambda _r=_real, _n=_nm:
+                        (fronted.append(_n), _r())[1])
+
+            def type_and_accept():
+                # TYPED into the file-name box, as a user does. Not
+                # selectFile(): it leaves that box alone while it has the
+                # focus — and _pick_file's activateWindow gives it the
+                # focus — so accept() found no file and the dialog stayed
+                # open forever (measured offscreen, 0.21.2, 2026-10-25).
+                edit = fd2.findChild(QtWidgets.QLineEdit, "fileNameEdit")
+                fd2.setDirectory(_os.path.dirname(good))
+                edit.setText(_os.path.basename(good))
+                fd2.accept()
+            QtCore.QTimer.singleShot(300, type_and_accept)
+            # ...and a failure must FAIL, not hang the suite: a dialog still
+            # open after 20 s is closed, so _pick_file returns "" below.
+            QtCore.QTimer.singleShot(
+                20000, lambda: fd2.isVisible() and fd2.reject())
+            return fd2
+        dlg._file_dialog = driven
+        del dlg._pick_file                       # the real one, this time
+        picked = dlg._pick_file("openems")
+        assert _os.path.normcase(_os.path.abspath(picked)) == \
+            _os.path.normcase(_os.path.abspath(good)), (
+                "the real file dialog returned {0!r}, not the file it was "
+                "given".format(picked))
+        assert grp.GetString("openems", "") == "", \
+            "picking a file saved it before any check"
+        assert "raise_" in fronted and "activateWindow" in fronted, (
+            "the file dialog was not raised + activated (called: {0})".format(
+                fronted))
+        return ("buttons pressed: valid pick saved and shown, 2 bad picks "
+                "refused unsaved (found / not-found wording), Clear forgets "
+                "it; detection wrote nothing with a planted PATH hit; "
+                + python_note + "; real Qt file dialog raised, activated and "
+                "returned the pick; opened " + size_note)
+    finally:
+        QtWidgets.QMessageBox.warning = real_warning
+        _os.environ["PATH"] = real_path_env
+        if real_nec2_env is not None:
+            _os.environ["EMSTUDIO_NEC2"] = real_nec2_env
+        if real_pp is None:
+            _os.environ.pop("PYTHONPATH", None)
+        else:
+            _os.environ["PYTHONPATH"] = real_pp
+        for k, v in old.items():
+            if v:
+                grp.SetString(k, v)
+            else:
+                grp.RemString(k)
+        if dlg is not None:
+            dlg._detect_timer.stop()
+            dlg._check_timer.stop()
+            dlg.deleteLater()
+        _sh.rmtree(tmp, ignore_errors=True)
+
+
 def _assistant_settings_dialog():
     """The assistant Settings dialog: prefill from prefs, presets, save-back.
 
@@ -4596,10 +7699,37 @@ def main():
           _run_solver_openfoam_dispatch)
     check("Solid Convection command tessellates the selection in metres (§8a)",
           _solid_convection_selection)
+    check("Lumped Load command: ONE edge or a refusal; the load reaches the "
+          "deck on the feed segment; preflight, openEMS and two-analysis "
+          "paths; the line-end warning", _lumped_load_command)
+    check("Run Solver's preflight refuses a NEC-2 connection (or a 0 Hz "
+          "sweep) it cannot solve in words, never via the solid repair",
+          _connection_refusal_preflight)
+    check("Results > Loads shows a NEC-2 run's per-load read-out: values, "
+          "power box, cursor click, refusal, one-way follow; a load-free "
+          "run's tabs unchanged", _loads_tab_reads_the_run)
+    check("Results > Loads shows an openEMS per-load read-out (built by "
+          "load_readout): values at 100 W, its caveat, each refused "
+          "frequency's own reason, Export CSV, the note line",
+          _loads_tab_reads_openems)
     check("Wind Loading dialog chooses the method from the physics and "
           "refuses before the button (§8b)", _wind_loading_dialog)
     check("Solver Setup dialog + Windows guided-install buttons",
           _solver_setup_dialog)
+    check("Solver Setup path field: Browse… saves only a pick that passes "
+          "its check, Clear forgets it, detection saves nothing",
+          _solver_setup_path_field)
+    check("Cancel stops a silent solver's process and the pipeline's next "
+          "run (Run Solver + the generic runner)", _cancel_stops_the_solver)
+    check("the three foamToVTK callers (Show Convection Field, the CHT and "
+          "Solid Convection dialogs' show-field) convert off the GUI thread "
+          "through run_generic_gui, load once on success, show one error "
+          "on failure, and load nothing after Cancel", _foam_to_vtk_callers)
+    check("a designer's Cancel closes its verify document only once the "
+          "worker has returned (Verify again, the designer closed or "
+          "destroyed meanwhile), Show in 3-D never builds into it; "
+          "NEC-2's pattern pass honours it (Element Designer Yagi + "
+          "Array Designer)", _designer_cancel_keeps_verify_doc)
     _log("----------------------------")
     if _failures:
         _log("GUI SMOKE FAILED: {0}".format(_failures))

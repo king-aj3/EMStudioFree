@@ -8,7 +8,13 @@ backends:
   is a lumped R across it, excited along ``Direction``. The usual pattern is a straight
   edge (feed line) or a small rectangular face.
 * **NEC2**: the referenced edge identifies the fed wire; the excitation is placed on
-  the segment nearest the edge midpoint.
+  the segment nearest the edge midpoint — except over a ground plane, where an edge
+  standing on the ground is fed at its BASE segment (a straight monopole), and a
+  CURVED edge standing on the ground (a bent or helical whip) on the base segment
+  of its FOOT chord (AJ's ruling of 2026-10-26, "Feed it at its foot": until then
+  a curve was fed on the chord nearest its middle, a gap in mid-air). A curve
+  standing on the ground at both ends (an arch) is refused rather than guessed
+  (the NEC-2 writer's ``_feed_curves_at_foot``).
 
 ``PortNumber`` orders multi-port results (S11, S21, ...). Exactly one port should be
 ``Excited`` per single-ended simulation (multi-excitation comes with S-matrix sweeps).

@@ -49,7 +49,7 @@ None touched a solved physics result; they were transcription labels,
 citations, one chart-read table and one gate-scoring offset note:
 
 * **dBd-to-dBi offset used to score the gate: 2.15 dB**
-  * repo said: DBD_OFFSET = 2.15 at /home/ajenkins/PycharmProjects/EMStudioPro/emstudio/antenna/wire_elements.py:54; applied as g_dbd = g_dbi - 2.15 at tests/validation/yagi_nec2.py:123 and :145
+  * repo said: DBD_OFFSET = 2.15 at emstudio/antenna/wire_elements.py:54; applied as g_dbd = g_dbi - 2.15 at tests/validation/yagi_nec2.py:123 and :145
   * source says: TN-688 section 2 (doc p.1): 'If referenced to an isotropic source, the values must be increased by 2.16 dB'
   * citation: NBS TN-688, section 2, doc p.1 (NIST scan PDF p.11, page image)
 
@@ -89,35 +89,35 @@ citations, one chart-read table and one gate-scoring offset note:
 *P. P. Viezbicke, “Yagi Antenna Design”, NBS Technical Note 688, Dec 1976 — official NIST scan, read digit-by-digit*
 
 * [CONFIRMED] **Table 1 measured gain row: 7.1 / 9.2 / 10.2 / 12.25 / 13.4 / 14.2 dBd at booms 0.4 / 0.8 / 1.2 / 2.2 / 3.2 / 4.2 lambda**
-  * repo: TN688_TABLE1 gain_dbd values 7.1, 9.2, 10.2, 12.25, 13.4, 14.2 at /home/ajenkins/PycharmProjects/EMStudioPro/emstudio/antenna/yagi.py:61-75; same row in /home/ajenkins/PycharmProjects/EMStudioPro/docs
+  * repo: TN688_TABLE1 gain_dbd values 7.1, 9.2, 10.2, 12.25, 13.4, 14.2 at emstudio/antenna/yagi.py:61-75; same row in docs/upstream/tn688-yagi-anchors.md:39
   * source: 7.1 / 9.2 / 10.2 / 12.25 / 13.4 / 14.2 dB relative to half-wave dipole
   * cite: NBS Technical Note 688, P.P. Viezbicke, 'Yagi Antenna Design', December 1976, Table 1, document p.7 (official NIST scan, nvlpubs.nist.gov/nistpubs/Legacy/TN/nbstechnicalnote688.pdf, PDF p.17, read as 
 * [CONFIRMED] **Table 1 reflector lengths: 0.482 lambda for the five booms 0.4-3.2, 0.475 lambda for 4.2**
-  * repo: reflector: 0.482 (x5), 0.475 (4.2 row) at /home/ajenkins/PycharmProjects/EMStudioPro/emstudio/antenna/yagi.py:61-73; docs/upstream/tn688-yagi-anchors.md:22
+  * repo: reflector: 0.482 (x5), 0.475 (4.2 row) at emstudio/antenna/yagi.py:61-73; docs/upstream/tn688-yagi-anchors.md:22
   * source: LENGTH OF REFLECTOR, lambda: 0.482, 0.482, 0.482, 0.482, 0.482, 0.475
   * cite: NBS TN-688, Table 1, doc p.7 (NIST scan PDF p.17, page image)
 * [CONFIRMED] **Table 1 per-director lengths, all six boom columns (incl. the disputed 0.4-lambda single director 0.424 and the non-monotonic tails)**
-  * repo: directors lists at /home/ajenkins/PycharmProjects/EMStudioPro/emstudio/antenna/yagi.py:62-75 — 0.4:[0.424]; 0.8:[0.428,0.424,0.428]; 1.2:[0.428,0.420,0.420,0.428]; 2.2:[0.432,0.415,0.407,0.398,0.390x4
+  * repo: directors lists at emstudio/antenna/yagi.py:62-75 — 0.4:[0.424]; 0.8:[0.428,0.424,0.428]; 1.2:[0.428,0.420,0.420,0.428]; 2.2:[0.432,0.415,0.407,0.398,0.390x4,0.398,0.407]; 3.2:[0.428,0.420,0.407,0.398
   * source: Identical, every cell: 0.4-lambda 1st director reads 0.424 in the primary scan; 2.2 column runs 0.432/0.415/0.407/0.398/0.390 0.390 0.390 0.390/0.398/0.407; 3.2 column 0.428/0.420/0.407/0.398/0.394/0.390 then 0.386 for 7
   * cite: NBS TN-688, Table 1, doc p.7 (NIST scan PDF p.17, page image)
 * [CONFIRMED] **Table 1 director-spacing row: 0.20 / 0.20 / 0.25 / 0.20 / 0.20 / 0.308 lambda**
-  * repo: spacing: 0.20, 0.20, 0.25, 0.20, 0.20, 0.308 at /home/ajenkins/PycharmProjects/EMStudioPro/emstudio/antenna/yagi.py:61-73; docs/upstream/tn688-yagi-anchors.md:38
+  * repo: spacing: 0.20, 0.20, 0.25, 0.20, 0.20, 0.308 at emstudio/antenna/yagi.py:61-73; docs/upstream/tn688-yagi-anchors.md:38
   * source: SPACING BETWEEN DIRECTORS, IN lambda: 0.20, 0.20, 0.25, 0.20, 0.20, 0.308
   * cite: NBS TN-688, Table 1, doc p.7 (NIST scan PDF p.17, page image); 0.308 also in Example 2 GIVEN (doc p.19: '0.308 lambda = 11.2 cm') and Fig 9 legend ('13 DIR, 1 REFL, S=0.308lambda')
 * [CONFIRMED] **Table 1 basis conditions: d/lambda = 0.0085, f = 400 MHz, reflector 0.2 lambda behind driven**
-  * repo: D_REF = 0.0085 at /home/ajenkins/PycharmProjects/EMStudioPro/emstudio/antenna/yagi.py:45; reflector position 0.2 lambda at yagi.py:232 and reflector_spacing_lambda 0.2 at yagi.py:259; 400 MHz default 
+  * repo: D_REF = 0.0085 at emstudio/antenna/yagi.py:45; reflector position 0.2 lambda at yagi.py:232 and reflector_spacing_lambda 0.2 at yagi.py:259; 400 MHz default at emstudio/templates/yagi.py:30 and f0=400
   * source: Table 1 footer: 'ELEMENT DIAMETER = 0.0085', 'f = 400 MHz', 'REFLECTOR SPACED 0.2lambda BEHIND DRIVEN ELEMENT'; section 2: 'All measurements were conducted at a modeling frequency of 400 MHz'; section 3.2: elements 0.008
   * cite: NBS TN-688, Table 1 footer doc p.7; section 2 doc p.1; section 3.1/3.2 doc p.2; Fig 1 doc p.3 (NIST scan, page images)
 * [CONFIRMED] **yagi_nec2.py gate regression dict: measured = {0.4: 7.1, 0.8: 9.2, 1.2: 10.2, 2.2: 12.25}**
-  * repo: measured = {0.4: 7.1, 0.8: 9.2, 1.2: 10.2, 2.2: 12.25} at /home/ajenkins/PycharmProjects/EMStudioPro/tests/validation/yagi_nec2.py:140
+  * repo: measured = {0.4: 7.1, 0.8: 9.2, 1.2: 10.2, 2.2: 12.25} at tests/validation/yagi_nec2.py:140
   * source: Table 1 gain row: 7.1 (0.4), 9.2 (0.8), 10.2 (1.20), 12.25 (2.2)
   * cite: NBS TN-688, Table 1, doc p.7 (NIST scan PDF p.17, page image)
 * [CONFIRMED] **Fig 10 boom-correction anchors: D/lambda 0.0085 -> +0.005 lambda; D/lambda 0.035 -> +0.026 lambda (and the repo's log-linear model BOOM_B0=0.005, BOOM_SLOPE=0.0**
-  * repo: BOOM_B0 = 0.005, BOOM_SLOPE = 0.03416 at /home/ajenkins/PycharmProjects/EMStudioPro/emstudio/antenna/yagi.py:51-52; anchors documented at docs/upstream/tn688-yagi-anchors.md:54-57
+  * repo: BOOM_B0 = 0.005, BOOM_SLOPE = 0.03416 at emstudio/antenna/yagi.py:51-52; anchors documented at docs/upstream/tn688-yagi-anchors.md:54-57
   * source: Example 1 STEP 5 (doc p.17): 'For a boom diameter-to-wavelength ratio D/lambda = 0.0085 ... From the chart this length = 0.005 lambda'; Example 2 STEP 5 (doc p.19): 'D/lambda = 0.035 ... From the curve, determine this le
   * cite: NBS TN-688, section 4 worked examples STEP 5, doc pp.17 and 19; Fig 10 doc p.10 (NIST scan, page images)
 * [CONFIRMED] **Fig 9 diameter-compensation model: K_DIR = 0.048, K_REFL = 0.010 (lambda per decade of d/lambda)**
-  * repo: K_DIR = 0.048, K_REFL = 0.010 at /home/ajenkins/PycharmProjects/EMStudioPro/emstudio/antenna/yagi.py:48-49; model documented at docs/upstream/tn688-yagi-anchors.md:63-72
+  * repo: K_DIR = 0.048, K_REFL = 0.010 at emstudio/antenna/yagi.py:48-49; model documented at docs/upstream/tn688-yagi-anchors.md:63-72
   * source: TN-688 publishes only the Fig 9 curves (doc p.9); the checkable primary digits are the worked-example endpoints: Ex.1 (d/lambda 0.0085->0.0042): directors 0.428->0.442, 0.424->0.438, reflector 0.482->0.485; Ex.2 (0.0085-
   * cite: NBS TN-688, section 4 STEPs 1-4 of both examples, doc pp.17 and 19; Fig 9 doc p.9 (NIST scan, page images)
 * [CONFIRMED] **Worked example 1 (0.8-lambda Yagi, 50.1 MHz): full digit chain**
@@ -129,11 +129,11 @@ citations, one chart-read table and one gate-scoring offset note:
   * source: GIVEN (doc p.19): 827 MHz, lambda=36.34 cm (14.3 in), d=0.48 cm, d/lambda=0.013, D=1.27 cm, D/lambda=0.035, spacing 0.308 lambda=11.2 cm; final cut lengths (doc p.21): D1=D2 0.414+0.026=0.440 lambda=16.0 cm; D3 0.435=15.
   * cite: NBS TN-688, section 4 Example 2, doc pp.19-21 (NIST scan PDF pp.29-31, page images)
 * [CONFIRMED] **Fig 9 design-curve letters and the flagged Table-1-vs-Fig-9 grouping discrepancy**
-  * repo: curve: A/B/B/C/B/D per boom at /home/ajenkins/PycharmProjects/EMStudioPro/emstudio/antenna/yagi.py:61-73; discrepancy flag at docs/upstream/tn688-yagi-anchors.md:112-118
+  * repo: curve: A/B/B/C/B/D per boom at emstudio/antenna/yagi.py:61-73; discrepancy flag at docs/upstream/tn688-yagi-anchors.md:112-118
   * source: Table 1 row 'DESIGN CURVE (SEE FIG. 9)': (A)(B)(B)(C)(B)(D). Fig 9's own legend box (doc p.9, repeated in Figs 20/21): (A) 0.4-lambda 1 dir; (B) 2.2-lambda 10 dir; (C) 0.8-lambda 3 dir + 1.2-lambda 4 dir + 3.2-lambda 15 
   * cite: NBS TN-688, Table 1 doc p.7 and Fig 9 doc p.9 (legend re-printed identically in Fig 20 doc p.18 and Fig 21 doc p.20)
 * [MISMATCH] **dBd-to-dBi offset used to score the gate: 2.15 dB**
-  * repo: DBD_OFFSET = 2.15 at /home/ajenkins/PycharmProjects/EMStudioPro/emstudio/antenna/wire_elements.py:54; applied as g_dbd = g_dbi - 2.15 at tests/validation/yagi_nec2.py:123 and :145
+  * repo: DBD_OFFSET = 2.15 at emstudio/antenna/wire_elements.py:54; applied as g_dbd = g_dbi - 2.15 at tests/validation/yagi_nec2.py:123 and :145
   * source: TN-688 section 2 (doc p.1): 'If referenced to an isotropic source, the values must be increased by 2.16 dB'
   * cite: NBS TN-688, section 2, doc p.1 (NIST scan PDF p.11, page image)
 
@@ -201,27 +201,27 @@ citations, one chart-read table and one gate-scoring offset note:
 *P. L. Betts, I. H. Bokhari, Int. J. Heat Fluid Flow 21 (2000) tall-cavity experiment — ERCOFTAC Classic Collection case 079; digitised profiles verified against the copies shipped inside ESI OpenFOAM v2512*
 
 * [CONFIRMED] **citation: Betts & Bokhari (2000), 'Experiments on turbulent natural convection in an enclosed tall cavity', IJHFF 21(6)**
-  * repo: Betts & Bokhari (2000), IJHFF 21(6) — /home/ajenkins/PycharmProjects/EMStudioPro/tests/validation/openfoam_ras_cavity.py:6-8
+  * repo: Betts & Bokhari (2000), IJHFF 21(6) — tests/validation/openfoam_ras_cavity.py:6-8
   * source: Crossref publisher-deposited metadata for DOI 10.1016/S0142-727X(00)00033-3: P.L. Betts, I.H. Bokhari, 'Experiments on turbulent natural convection in an enclosed tall cavity', International Journal of Heat and Fluid Flo
   * cite: api.crossref.org/works/10.1016/S0142-727X(00)00033-3; corroborated by ERCOFTAC Classic Collection case 079 references list (cfd.mace.manchester.ac.uk, 'Vol. 21, pp. 675-683') and by the ESI tutorial R
 * [CONFIRMED] **cavity width x height: 0.076 m x 2.18 m**
-  * repo: W_M, H_M = 0.076, 2.18 — /home/ajenkins/PycharmProjects/EMStudioPro/tests/validation/openfoam_ras_cavity.py:55 (also docstring line 7)
+  * repo: W_M, H_M = 0.076, 2.18 — tests/validation/openfoam_ras_cavity.py:55 (also docstring line 7)
   * source: 'a tall differentially heated rectangular cavity (2.18 m high by 0.076 m wide by 0.52 m in depth)' — ERCOFTAC Classic Collection case 079 description, cfd.mace.manchester.ac.uk/ercoftac/doku.php?id=cases:case079 (fetched
   * cite: ERCOFTAC Classic Collection case 079; independently the ESI vendor blockMeshDict (/usr/lib/openfoam/openfoam2512/.../buoyantCavity/system/blockMeshDict:17-27) meshes 76 x 2180 mm at scale 0.001
 * [CONFIRMED] **0.52 m depth chosen so the midplane is near-2-D (docstring justification for 2-D RANS at z=0)**
-  * repo: 'B&B chose the 0.52 m depth to make the midplane near-2-D' — /home/ajenkins/PycharmProjects/EMStudioPro/tests/validation/openfoam_ras_cavity.py:17-19
+  * repo: 'B&B chose the 0.52 m depth to make the midplane near-2-D' — tests/validation/openfoam_ras_cavity.py:17-19
   * source: '0.52 m in depth' and 'The temperature and flow fields were found to be closely two-dimensional, except close to the front and back walls'; measurements are 'on the mid-span plane (where 2-dimensionality of the flow is g
   * cite: ERCOFTAC Classic Collection case 079, Description + Available Measurements sections; vendor blockMeshDict z runs -260..+260 mm = 0.52 m
 * [CONFIRMED] **Ra = 8.6e5, the lower (19.6 K) of the two cases**
-  * repo: RA = 8.6e5 ('the data files' own header') — /home/ajenkins/PycharmProjects/EMStudioPro/tests/validation/openfoam_ras_cavity.py:57; '(the lower, 19.6 K case)' docstring line 8
+  * repo: RA = 8.6e5 ('the data files' own header') — tests/validation/openfoam_ras_cavity.py:57; '(the lower, 19.6 K case)' docstring line 8
   * source: 'temperature differentials between the vertical plates of 19.6 and 39.9 C, giving Rayleigh numbers based on the cavity width of 0.86e6 and 1.43e6'; section heading 'Lower Rayleigh Number: Ra = 8.6 x 10^5' — ERCOFTAC case
   * cite: ERCOFTAC Classic Collection case 079; /usr/lib/openfoam/openfoam2512/.../buoyantCavity/validation/exptData/*.dat headers; ESI README: 'the lower of the two plate temperature differences, 19.6 degC'
 * [CONFIRMED] **wall temperatures T_HOT = 307.75 K / T_COLD = 288.15 K (34.6 / 15.0 degC), attributed to 'the tutorial's own'**
-  * repo: T_HOT, T_COLD = 307.75, 288.15 — /home/ajenkins/PycharmProjects/EMStudioPro/tests/validation/openfoam_ras_cavity.py:56
+  * repo: T_HOT, T_COLD = 307.75, 288.15 — tests/validation/openfoam_ras_cavity.py:56
   * source: Vendor artefact /usr/lib/openfoam/openfoam2512/.../buoyantCavity/0.orig/T: hot 'uniform 307.75; // 34.6 degC', cold 'uniform 288.15; // 15 degC' — read verbatim from the installed ESI v2512 tree
   * cite: ESI OpenFOAM v2512 installed tutorial 0.orig/T; experimental consistency from the archive data itself: mt_z0_10_lo.dat's last point (x=75.87 mm) reads exactly 34.6 degC and the cold-side first points 
 * [CONFIRMED] **claim: the digitised measured profiles ship INSIDE the ESI v2512 tree beside its buoyantCavity tutorial**
-  * repo: docstring lines 9-12 and _expt_dir() path tutorials/heatTransfer/buoyantSimpleFoam/buoyantCavity/validation/exptData — /home/ajenkins/PycharmProjects/EMStudioPro/tests/validation/openfoam_ras_cavity.p
+  * repo: docstring lines 9-12 and _expt_dir() path tutorials/heatTransfer/buoyantSimpleFoam/buoyantCavity/validation/exptData — tests/validation/openfoam_ras_cavity.py:75-79, 205-206
   * source: Verified on this machine: /usr/lib/openfoam/openfoam2512/tutorials/heatTransfer/buoyantSimpleFoam/buoyantCavity/validation/exptData exists and holds 14 files (mt/mv at y/H = 10,30,40,50,60,70,90) — a superset of the 10 f
   * cite: Local ESI v2512 install + ERCOFTAC case 079 per-file downloads (lib/exe/fetch.php?media=cdata:case079:low-ra:*.dat), diffed 2026-08-30
 
@@ -285,43 +285,43 @@ citations, one chart-read table and one gate-scoring offset note:
   * source: Identical 17 values (tesla) in ElmerCSC/elmer-elmag TEAM7/TEAM7_A1B1.csv, fetched raw from https://raw.githubusercontent.com/ElmerCSC/elmer-elmag/main/TEAM7/TEAM7_A1B1.csv 2026-08-30; machine-compared, all 17 rows exact-
   * cite: elmer-elmag TEAM7_A1B1.csv (secondary copy). True primary: K. Fujiwara & T. Nakata, 'Results for benchmark problem 7 (asymmetrical conductor with a hole)', COMPEL 9(3) 137-154, 1990, DOI 10.1108/eb010
 * [CONFIRMED] **17 x positions (X_MEAS = 0.018*i, i=0..16, i.e. 0..288 mm step 18)**
-  * repo: 0.018*i for i in range(17) — tests/validation/team7_elmer.py:46
+  * repo: 0.018*i for i in range(17) — tests/validation/team7_elmer.py:66
   * source: Official spec Table 2(a): rows No.1-17, x(mm) = 0.0, 18.0, 36.0, ..., 288.0 (read from the scan)
   * cite: TEAM Problem 7 official definition, compumag.org/wp/wp-content/uploads/2018/06/problem7.pdf, Table 2(a), downloaded and read page-by-page 2026-08-30
 * [CONFIRMED] **A1-B1 measurement line at y=72 mm, z=34 mm**
-  * repo: save_lines [((0.0,0.072,0.034),(0.288,0.072,0.034),96)] — team7_elmer.py:112; docstring 'y = 72 mm, z = 34 mm' line 11
+  * repo: save_lines [((0.0,0.072,0.034),(0.288,0.072,0.034),96)] — team7_elmer.py:132; docstring 'y = 72 mm, z = 34 mm' line 11
   * source: Table 2(a) header: 'Bz along the line A1-B1(y=72,z=34(mm))'; Fig.4 shows A1 at (0,72), B1 at (288,72), z=34 between plate top (19) and coil bottom (49)
   * cite: compumag problem7.pdf Table 2 caption + Fig.4, read from the scan
 * [CONFIRMED] **Plate conductivity sigma = 3.526e7 S/m**
-  * repo: "sigma": 3.526e7 — team7_elmer.py:90
+  * repo: "sigma": 3.526e7 — team7_elmer.py:110
   * source: Table 1: 'Conductivity sigma (S/m) 3.526x10^7'; Fig.1: 'aluminum (sigma=3.526x10^7 (S/m))'
   * cite: compumag problem7.pdf Table 1 + Fig.1
 * [CONFIRMED] **Coil excitation 2742 ampere-turns**
-  * repo: "amp_turns": -2742.0 — team7_elmer.py:100; deck check 'Desired Coil Current = Real -2742' line 137
+  * repo: "amp_turns": -2742.0 — team7_elmer.py:120; deck check 'Desired Coil Current = Real -2742' line 159
   * source: Table 1: 'Exciting current I0 (AT) 2742'; Fig.1: 'coil (2742(AT))'. Sign: elmer-elmag TEAM7.sif/steady.sif/corr.sif/transient.sif all use 'Desired Coil Current = Real -2742' (fetched raw)
   * cite: compumag problem7.pdf Table 1 + Fig.1 (magnitude); ElmerCSC/elmer-elmag TEAM7 sif files (sign convention, secondary)
 * [CONFIRMED] **Frequency 50 Hz (benchmark defines 50 and 200 Hz)**
-  * repo: "f_hz": 50.0, 2 periods x 8 steps — team7_elmer.py:111; MATC 'cos(2*pi*50*t)' checked line 143
+  * repo: "f_hz": 50.0, 2 periods x 8 steps — team7_elmer.py:131; MATC 'cos(2*pi*50*t)' checked line 166
   * source: Table 1: 'Frequency f (Hz) 50, 200'
   * cite: compumag problem7.pdf Table 1
 * [CONFIRMED] **Plate 294x294x19 mm with eccentric 108x108 through-hole at 18/18**
-  * repo: plate origin (0,0,0) size (0.294,0.294,0.019); hole origin (0.018,0.018,-0.001) size (0.108,0.108,0.021) — team7_elmer.py:88-94
+  * repo: plate origin (0,0,0) size (0.294,0.294,0.019); hole origin (0.018,0.018,-0.001) size (0.108,0.108,0.021) — team7_elmer.py:108-114
   * source: Fig.1(a): 294 x 294 plate, hole 108 x 108 offset 18 from each of the two near edges; Fig.1(b): plate thickness 19
   * cite: compumag problem7.pdf Fig.1
 * [CONFIRMED] **Racetrack coil: 150x150 window, R25/R50, 25 wide x 100 tall, 30 mm above plate (z=49..149)**
-  * repo: racetrack cx0/cy0 0.144/0.050, cx1/cy1 0.244/0.150, r_in 0.025, r_out 0.050, z0 0.049, z1 0.149 — team7_elmer.py:96-98
+  * repo: racetrack cx0/cy0 0.144/0.050, cx1/cy1 0.244/0.150, r_in 0.025, r_out 0.050, z0 0.049, z1 0.149 — team7_elmer.py:116-118
   * source: Fig.1: inner window 150 x 150, corner radii R25/R50, radial thickness 25, height 100, coil bottom 30 above plate top (19+30=49). Placement (outer envelope x=94..294, y=0..200) from elmer-elmag geo, consistent with offici
   * cite: compumag problem7.pdf Fig.1 (dimensions); elmer-elmag TEAM7.geo (absolute placement, secondary)
 * [CONFIRMED] **wt=0 defined as instant of maximum exciting current (gate's step-16 = cosine-peak check)**
-  * repo: cosine drive + 'last transient step is step 16 = t = 40 ms (wt = 0, the cosine peak)' — team7_elmer.py:143,171-172
+  * repo: cosine drive + 'last transient step is step 16 = t = 40 ms (wt = 0, the cosine peak)' — team7_elmer.py:166,217-218
   * source: Spec section 5: 'At wt=0(deg), the exciting current becomes the maximum.'
   * cite: compumag problem7.pdf, section 5 'Quantities and Distributions to be Presented'
 * [CONFIRMED] **Normalization peak 7.811 mT = max|Bz_meas|**
-  * repo: BZ_PEAK = max(abs(b) for b in BZ_MEAS) with comments '7.811 mT' — team7_elmer.py:13,50,196
+  * repo: BZ_PEAK = max(abs(b) for b in BZ_MEAS) with comments '7.811 mT' — team7_elmer.py:13,70,242
   * source: Recomputed: max|BZ_MEAS| = 0.007811 T (the x=126 mm point) — exact
   * cite: Arithmetic over the 17-value array, verified by script
 * [UNVERIFIABLE] **'2.83% RMS' figure and NORM_PINS (0.58412768 / 1.7526977e-06)**
-  * repo: 'frozen from the first green run of the production writer, 2026-07-16, RMS 2.83%'; NORM_PINS — team7_elmer.py:52-54,74
+  * repo: 'frozen from the first green run of the production writer, 2026-07-16, RMS 2.83%'; NORM_PINS — team7_elmer.py:72-74,94
   * source: No external source exists — these are self-pinned regression values of EMStudio's own deck+mesh, explicitly distinct from elmer-elmag's published Reference Norms (5.81616403E-01 / 2.15104858E-06, which I verified verbati
   * cite: elmer-elmag TEAM7.sif/steady.sif/corr.sif fetched raw 2026-08-30 for the adjacent published-norms cross-check (all four norms in docs/TEAM7_BUILD_SHEET.md B.4 match verbatim)
 
@@ -413,7 +413,7 @@ citations, one chart-read table and one gate-scoring offset note:
   * source: not sourced this session
   * cite: none fetched
 * [CONFIRMED] **Churchill-Chu horizontal-cylinder all-Ra correlation: Nu = {0.60 + 0.387 [Ra/(1+(0.559/Pr)^(9/16))^(16/9)]^(1/6)}^2**
-  * repo: constants 0.60, 0.387, 0.559, 9/16, 16/9, 1/6, outer square — /home/ajenkins/PycharmProjects/EMStudioPro/emstudio/wire/thermal.py:215 (docstring) and :222-223 (code); restated in tests/validation/ther
+  * repo: constants 0.60, 0.387, 0.559, 9/16, 16/9, 1/6, outer square — emstudio/wire/thermal.py:215 (docstring) and :222-223 (code); restated in tests/validation/thermal.py:140-141
   * source: AHTT v6.00 eq. (8.29), p. 430: Nu_D = {0.60 + 0.387 [Ra_D/(1+(0.559/Pr)^(9/16))^(16/9)]^(1/6)}^2 — byte-identical layout, page image read. Incropera 6th ed eq. (9.34), p. 580 and Cengel 2nd ed Table 9-1 eq. (9-25), p. 46
   * cite: Lienhard & Lienhard, A Heat Transfer Textbook v6.00 (2024), eq. 8.29 p. 430, author-official PDF from ahtt.mit.edu (page image); same in v5.10 (web.archive.org snapshot of ahtt.mit.edu, 2022-01-20); I
 
@@ -627,7 +627,7 @@ citations, one chart-read table and one gate-scoring offset note:
 * [CONFIRMED] **Monopole-over-ground relations: short-monopole Rr = 40 pi^2 (h/lambda)^2 (=3.948 ohm at h=lambda/10) and lambda/4 monopole Zin ~ 36.5 + j21 ohm over PEC**
   * repo: tests/validation/monopole_nec2.py:8-12 (both relations), :46 (rr_analytic = 40*pi^2*0.1^2), :72-77 (gate 33-43 ohm / +5..+32 ohm); emstudio/antenna/wire_elements.py:25 ('36.5 + j21.25 class'), :55 (MO
   * source: Watt, VLF Radio Engineering (1967), eq (2.1.5): Rr = 160 pi^2 (h_e/lambda)^2 for h_e < 0.1 lambda; with h_e = h/2 (triangular current) this is 40 pi^2 (h/lambda)^2 = 3.9478 ohm at h=0.1 lambda. Balanis 4e eq (4-106): Zin
-  * cite: A.D. Watt, VLF Radio Engineering, Pergamon 1967, eq (2.1.5) — read from the project's local PDF ('/home/ajenkins/PycharmProjects/EMStudioPro/Dr_Watt_document.pub_vlf-radio-engineering-14 2.pdf'); Bala
+  * cite: A.D. Watt, VLF Radio Engineering, Pergamon 1967, eq (2.1.5) — read from the project's local PDF ('Dr_Watt_document.pub_vlf-radio-engineering-14 2.pdf'); Balanis 4e eq (4-106) (archive.org scan); both 
 
 ### Churchill correlations
 *S. W. Churchill & H. H. S. Chu, IJHMT 18 (1975) cylinder correlation; Churchill sphere correlation (HEDH/Schlünder 1987; Incropera eq. 9.35 form)*
@@ -641,7 +641,7 @@ citations, one chart-read table and one gate-scoring offset note:
   * source: No single seen source prints '1e-6..1e12' as one range. AHTT v5.10 AND v6.00 print for eq. 8.29 only '10^-6 <= Ra_D' (lower bound, NO upper bound — v5.10 checked specifically because the repo used v5-era values). Cengel 
   * cite: AHTT v6.00 p. 431 page image + AHTT v5.10 p. 431 (web.archive.org copy); Cengel 2nd ed Table 9-1 p. 468 page image; Incropera 6th ed p. 580 page image; ht.readthedocs.io conv_free_immersed (secondary)
 * [CONFIRMED] **Churchill sphere correlation: Nu = 2 + 0.589 Ra^(1/4)/[1+(0.469/Pr)^(9/16)]^(4/9), Ra_D <= 1e11, Pr >= 0.7**
-  * repo: constants 2, 0.589, 0.469, 9/16, 4/9 — /home/ajenkins/PycharmProjects/EMStudioPro/emstudio/solvers/openfoam/solid.py:317+321; tests/validation/openfoam_solid.py:86-91 (with 'Ra_D <= 1e11, Pr >= 0.7');
+  * repo: constants 2, 0.589, 0.469, 9/16, 4/9 — emstudio/solvers/openfoam/solid.py:317+321; tests/validation/openfoam_solid.py:86-91 (with 'Ra_D <= 1e11, Pr >= 0.7'); tests/validation/openfoam_ras_solid.py:59-
   * source: Incropera 6th ed eq. (9.35), p. 583 (page image): Nu_D = 2 + 0.589 Ra_D^(1/4)/[1+(0.469/Pr)^(9/16)]^(4/9), 'due to Churchill [10]... Pr >= 0.7 and Ra_D <= 10^11'; Cengel 2nd ed Table 9-1 eq. (9-26), p. 468 (page image): 
   * cite: Incropera 6th ed p. 583 (archive.org scan, page image; its ref [10] = Churchill, 'Free Convection Around Immersed Bodies,' Heat Exchanger Design Handbook §2.5.7, Begell House 2002); Cengel 2nd ed p. 4
 * [MISMATCH] **Repo's sphere attribution 'AHTT eq. 8.33 form' next to the 0.469 constant**
@@ -785,11 +785,11 @@ citations, one chart-read table and one gate-scoring offset note:
 *The openEMS project’s published patch and inverted-F examples — geometry and resonance anchors*
 
 * [CONFIRMED] **Patch tutorial geometry: 32x40 mm patch, 60x60x1.524 mm epsR 3.38 substrate, feed at x=-6 mm, 50-ohm lumped port, MUR x6, 1-3 GHz / 401-point sweep**
-  * repo: 32 x 40 mm patch, 60 x 60 x 1.524 mm, epsR 3.38, feed -6 mm — /home/ajenkins/PycharmProjects/EMStudioPro/tests/validation/patch_openems.py:4-6 and /home/ajenkins/PycharmProjects/EMStudioPro/emstudio/t
+  * repo: 32 x 40 mm patch, 60 x 60 x 1.524 mm, epsR 3.38, feed -6 mm — tests/validation/patch_openems.py:4-6 and emstudio/templates/patch.py:4-7,28-29,55 (FrequencyPoints=401), 66 (RelPermittivity=3.38)
   * source: patch_width=32, patch_length=40, substrate_width=60, substrate_length=60, substrate_thickness=1.524, substrate_epsR=3.38, feed_pos=-6, feed_R=50, BC ['MUR']x6, f=np.linspace(max(1e9,f0-fc),f0+fc,401) with f0=2e9, fc=1e9 
   * cite: raw.githubusercontent.com/thliebig/openEMS/master/python/Tutorials/Simple_Patch_Antenna.py ((c) 2015-2023 Thorsten Liebig), fetched 2026-08-30; same values shown verbatim on https://docs.openems.de/py
 * [CONFIRMED] **Patch resonance 'near 2.4 GHz' is the openEMS project's own published result**
-  * repo: 'produces an S11 dip near 2.4 GHz' + gate window 2.30-2.50 GHz — /home/ajenkins/PycharmProjects/EMStudioPro/tests/validation/patch_openems.py:6,66; 'reproducing the openEMS tutorial's published ~2.4 G
+  * repo: 'produces an S11 dip near 2.4 GHz' + gate window 2.30-2.50 GHz — tests/validation/patch_openems.py:6,66; 'reproducing the openEMS tutorial's published ~2.4 GHz reference' — docs/USER_MANUAL.md:1450; d
   * source: Published far-field figure titled 'Frequency: 2.43 GHz'; published S11 figure shows a single dip at ~2.43 GHz reaching approx -27 dB (read off the project's own generated plots)
   * cite: https://docs.openems.de/_images/Simp_Patch_Pattern.png and https://docs.openems.de/_images/Simp_Patch_S11.png, the figures embedded in https://docs.openems.de/python/openEMS/Tutorials/Simple_Patch_Ant
 * [CONFIRMED] **-29 dB patch S11 depth is EMStudio's own measurement, NOT an openEMS-published figure (the case the audit caught)**
@@ -797,7 +797,7 @@ citations, one chart-read table and one gate-scoring offset note:
   * source: openEMS's own published S11 figure bottoms at approx -26.8 dB (visual read; no dB depth is stated in text anywhere in the tutorial code, docs page, or wiki)
   * cite: https://docs.openems.de/_images/Simp_Patch_S11.png (published figure); tutorial code and https://docs.openems.de/python/openEMS/Tutorials/Simple_Patch_Antenna.html text checked — no textual S11 depth
 * [CONFIRMED] **IFA published reference geometry, all 11 dimensions (inverted_f.m)**
-  * repo: board 80x80x1.5 mm, epsR 4.3, h=8, l=22.5, w1=4, w2=2.5, wf=1, fp=4, e=10 (mm) — /home/ajenkins/PycharmProjects/EMStudioPro/docs/upstream/ifa-anchors.md:26-38 and emstudio/antenna/ifa.py:65-81 (REFERE
+  * repo: board 80x80x1.5 mm, epsR 4.3, h=8, l=22.5, w1=4, w2=2.5, wf=1, fp=4, e=10 (mm) — docs/upstream/ifa-anchors.md:26-38 and emstudio/antenna/ifa.py:65-81 (REFERENCE dict, metres)
   * source: substrate.width=80; substrate.length=80; substrate.thickness=1.5; substrate.epsR=4.3; ifa.h=8; ifa.l=22.5; ifa.w1=4; ifa.w2=2.5; ifa.wf=1; ifa.fp=4; ifa.e=10
   * cite: raw.githubusercontent.com/thliebig/openEMS/master/matlab/examples/antennas/inverted_f.m ((C) 2013 Stefan Mahr), fetched 2026-08-30 — 202 lines, byte-identical (diff clean) to the local install copy at
 * [CONFIRMED] **IFA reference solver setup: tan-d 1e-3 at 2.45 GHz, 50-ohm lumped port exciting [0 1 0] over a 0.5 mm gap, f0 2.5 GHz / fc 1 GHz, MUR x6, mesh lambda_min/20**
@@ -853,11 +853,11 @@ citations, one chart-read table and one gate-scoring offset note:
 *Reference data and tutorial cases shipped inside the ESI OpenFOAM v2512 release itself, diffed against the upstream archives*
 
 * [CONFIRMED] **mesh 35 x 150 = 'the tutorial's own in-plane resolution'**
-  * repo: NX, NY = 35, 150 — /home/ajenkins/PycharmProjects/EMStudioPro/tests/validation/openfoam_ras_cavity.py:58 (docstring line 21)
+  * repo: NX, NY = 35, 150 — tests/validation/openfoam_ras_cavity.py:58 (docstring line 21)
   * source: hex (0 1 2 3 4 5 6 7) (35 150 15) simpleGrading (1 1 1) — /usr/lib/openfoam/openfoam2512/.../buoyantCavity/system/blockMeshDict:37; the tutorial's own turbulenceProperties also declares RAS kOmegaSST, the same model the 
   * cite: ESI OpenFOAM v2512 installed tutorial blockMeshDict and constant/turbulenceProperties
 * [CONFIRMED] **velocity-scale systematic: writer BETA = 3.3e-3 vs real ~293 K air beta ~= 3.41e-3, '~2 %' scale difference**
-  * repo: docstring lines 37-40 of /home/ajenkins/PycharmProjects/EMStudioPro/tests/validation/openfoam_ras_cavity.py; the constant itself: BETA = 3.3e-3 at /home/ajenkins/PycharmProjects/EMStudioPro/emstudio/s
+  * repo: docstring lines 37-40 of tests/validation/openfoam_ras_cavity.py; the constant itself: BETA = 3.3e-3 at emstudio/solvers/openfoam/writer.py:44
   * source: Ideal-gas Boussinesq expansion coefficient beta = 1/T: 1/293.15 K = 3.411e-3 K^-1, matching the docstring's 3.41e-3. Buoyant velocity scale U0 = sqrt(g*beta*dT*W) (the writer's own u_b at writer.py:269) gives sqrt(3.411/
   * cite: recomputed from beta = 1/T (ideal gas) and the writer's own velocity-scale formula
 * [CONFIRMED] **Quarter-wave rule arithmetic: L_path 30.5 mm -> f_rule 2.4573 GHz; lambda0/4 at 2.45 GHz = 30.591 mm; 0.30% agreement; measured 2.4229 GHz is -1.4% off the rule**
@@ -869,7 +869,7 @@ citations, one chart-read table and one gate-scoring offset note:
 *Values re-derived by direct computation from the cited formula during the sweep (checked against the named text where one exists)*
 
 * [UNVERIFIABLE] **profile tolerances: measured worst 4.8 % (T) / 8.7 % (V), gated at 7 % / 12 % ('~1.4x headroom')**
-  * repo: TOL_T_SPAN = 0.07, TOL_V_SPAN = 0.12; 'RMS 0.92 K on a 19.6 K span = 4.8 %', 'RMS 0.024 m/s on 0.28 m/s = 8.7 %' — /home/ajenkins/PycharmProjects/EMStudioPro/tests/validation/openfoam_ras_cavity.py:24
+  * repo: TOL_T_SPAN = 0.07, TOL_V_SPAN = 0.12; 'RMS 0.92 K on a 19.6 K span = 4.8 %', 'RMS 0.024 m/s on 0.28 m/s = 8.7 %' — tests/validation/openfoam_ras_cavity.py:24-25, 62-63
   * source: No external source exists or could exist: these are the repo's OWN 2026-08-23 solve-vs-experiment measurements, not literature values. Recomputed internally: 0.92/19.6 = 4.69 % (quoted 4.8 % — consistent with an unrounde
   * cite: internal measurement, arithmetic recomputed by this audit
 

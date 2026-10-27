@@ -59,6 +59,13 @@ FAST = {
     "p452": "itu_maps:P452.npz",
     "pattern_vtu": None,
     "pattern_sweep": None,
+    # Real nec2c + nec2++ NaN output must be refused, never read as 0 + j0.
+    # Fixture files only — no solver, so CI runs it on every push.
+    "nec2_parser_nonfinite": None,
+    # The per-load current / power read-out (NEC-2 lumped loads) on real
+    # nec2c + nec2++ output: its run-time check, refusals and CSV. Fixture
+    # files only — no solver, no FreeCAD — so CI runs it on every push.
+    "load_power_parse": None,
     "palace_farfield": None,
     "palace_gpu_plan": None,
     "propagation": None,
@@ -69,7 +76,15 @@ FAST = {
     # The openEMS grid preflight, pure half (limits, RAM branch, the pasted
     # deck code, solver-process plumbing). Live half: preflight_live_openems.
     "openems_preflight": None,
+    # The openEMS lumped load's pure half: the deck's stability guard (a
+    # copy of openEMS's time-step formula, pinned to its own printed step),
+    # the version rule, the runner's NaN / fault patterns and the per-load
+    # read-out. Live half: lumped_load_openems.
+    "openems_lumped_guard": None,
     "solver_progress": None,
+    # A solver run's timeout and abort fire on a SILENT solver, and Cancel
+    # reaches it (stand-in processes; no solver needed).
+    "solver_timeout": None,
     "thermal": None,
     "touchstone_export": None,
     "two_port_excitation": None,
@@ -103,8 +118,10 @@ SOLVER = [
     "horn_openems",
     "ifa_openems",
     "pifa_openems",
-    "isolation_patch_openems", "lpda_nec2", "mmwave_palace", "monopole_nec2",
-    "msl_notch_openems", "open_coil_elmer",
+    "isolation_patch_openems", "lpda_nec2", "lumped_load_nec2",
+    "lumped_load_openems",
+    "mmwave_palace", "monopole_nec2",
+    "msl_notch_openems", "nec2_connection_check", "open_coil_elmer",
     "palace_dipole_farfield", "palace_gpu_agreement",
     "patch_auto_openems",
     "patch_n78_openems",
@@ -114,7 +131,8 @@ SOLVER = [
     "team7_elmer", "two_port_openems", "two_port_palace", "waveguide_palace",
     "waveguide_port_openems",
     "whitney3d_elmer",
-    "wire_current_sharing", "wire_fasthenry", "wire_from_solid", "wpt_elmer",
+    "wire_current_sharing", "wire_fasthenry", "wire_from_solid",
+    "wire_junction_nec2", "wpt_elmer",
     "yagi_nec2",
 ]
 
@@ -202,6 +220,10 @@ SOLVER_REQS = {
     "isolation_patch_openems": "openems_python",
     "stl_mesh_openems": "openems_python",
     "preflight_live_openems": "openems_python",
+    # 37 small openEMS runs (one at a time, 8 threads) — the anchors, the
+    # guard, the refusals, two microstrip fixtures; FreeCAD throughout
+    # (NEEDS_FREECAD).
+    "lumped_load_openems": "openems_python",
     "openfoam_solid": "openfoam",
     "openfoam_ras_cavity": "openfoam",
     "openfoam_ras_solid": "openfoam",
@@ -369,6 +391,21 @@ def _requirement_missing(req):
 #: output and exit codes alive), and SKIP honestly when freecadcmd is absent.
 NEEDS_FREECAD = {
     "dipole_nec2", "isolation_nec2", "monopole_nec2",
+    # Builds real documents (whip, dipole, arc) and runs the NEC-2 engine
+    # find_backend resolves — nec2c, or nec2++ on Windows; the gate passes
+    # on both (2026-10-20) — on the product's decks and its own hand-written
+    # ones. FreeCAD throughout.
+    "lumped_load_nec2",
+    # Builds documents (a dipole + shield, a T top hat, a choke) and runs
+    # the NEC-2 engine (nec2c or nec2++) on the product's decks and on hand
+    # decks written here.
+    "wire_junction_nec2",
+    # Builds documents (near-miss wires, whips a hair off the ground, a 40 m
+    # vertical) and runs the NEC-2 engine (nec2c or nec2++) — under a
+    # timeout, and a memory cap on POSIX only (Windows has none: see the
+    # gate's _Nec.run) — on the product's decks and on hand decks written
+    # here.
+    "nec2_connection_check",
     "msl_notch_openems", "patch_auto_openems", "patch_n78_openems",
     "patch_openems",
     "patch_stl_openems", "two_port_openems", "waveguide_port_openems",
@@ -383,6 +420,9 @@ NEEDS_FREECAD = {
     "horn_openems", "ifa_openems", "pifa_openems",
     # Builds its decks from the shipped patch template, so FreeCAD throughout.
     "preflight_live_openems",
+    # Builds documents (strip and bar dipoles, a microstrip) and runs them
+    # through the product's writer and runner — FreeCAD throughout.
+    "lumped_load_openems",
 }
 
 #: SOLVER gates that RUN under python3 but carry a FreeCAD-only template half
@@ -420,6 +460,12 @@ SLOW_GATES_TIMEOUT_S = {
     # did exactly that on 2026-09-23, killed at 1800.1 s in both of two
     # concurrent runs. Margin that thin is a scheduled failure, not a timeout.
     "palace_dipole_farfield": 3600.0,
+    # 37 openEMS runs one at a time: measured 878-905 s wall on 8 threads in
+    # the review round's final runs (FreeCAD 0.21.2 and 1.1.4) on the
+    # 128-core home box, 2026-10-21 and -25 (the build's 31-run version took
+    # 685-741 s). The 1800 s default is ~2x that — too thin for a busy box
+    # or a slower CPU (the timeout trap above), so 5400 s, ~6x.
+    "lumped_load_openems": 5400.0,
 }
 
 
@@ -471,13 +517,20 @@ def _run_gate(name, timeout_s):
 _CHECK_LINE_RE = re.compile(r"^\s*(?:(?:ok|PASS)\s\s|FAIL\s)", re.M)
 
 #: Gates that legitimately report COVERAGE as a summary line rather than one
-#: line per check (solve_confirm_coverage prints "205 files, 18 launch
-#: site(s) ... 6 allowlisted"). Counting zero for these is a formatting fact,
-#: not a vacuity finding - so they are named here instead of being warned
-#: about every run. ⚠ Adding a name here SILENCES the zero-coverage warning
-#: for that gate: only do it after reading the gate and confirming it really
-#: does state its coverage some other way.
-SUMMARY_COVERAGE_GATES = {"solve_confirm_coverage"}
+#: line per check. Counting zero for these is a formatting fact, not a
+#: vacuity finding - so they are named here instead of being warned about
+#: every run. ⚠ Adding a name here SILENCES the zero-coverage warning for that
+#: gate: only do it after reading the gate and confirming it really does state
+#: its coverage some other way.
+#: EMPTY since 2026-10-20. Its one member, solve_confirm_coverage, printed
+#: only a summary, so every FAST total counted one gate fewer than ran
+#: ("across 56 gate(s)" for 57 on AJ's checkout, 2026-10-19), and a run of it
+#: that checked nothing would never have been warned about. It now prints one
+#: counted line per check. Kept (empty) because smoke's count-format audit
+#: and the zero-check warning below both read it: a gate that cannot print
+#: per-check lines has a place to be declared, with its reason, instead of a
+#: silent special case.
+SUMMARY_COVERAGE_GATES = set()
 
 
 def main(argv=None):

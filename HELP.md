@@ -36,10 +36,11 @@ thing; **System** designs a system of them. Every command has its own icon.
 ### Analysis
 | Command | What it does |
 |---|---|
-| **Antenna from Selection** | **Start here for an antenna.** Select the conductor you drew — a **solid** or a **curve** — and this builds the whole runnable NEC2 analysis: wire model, PEC material, centre feed, a sweep around the conductor's own half-wave resonance, and the solver. A solid has its equivalent radius measured from its cross-section; a curve has no thickness, so you are asked for it. It tells you what it assumed **and why** before creating anything |
+| **Antenna from Selection** | **Start here for an antenna.** Select the conductor you drew — a **solid** or a **curve** — and this builds the whole runnable NEC2 analysis: wire model, PEC material, centre feed, a sweep around the conductor's own half-wave resonance, and the solver. A solid has its equivalent radius measured from its cross-section; a curve has no thickness, so you are asked for it. It tells you what it assumed **and why** before creating anything. The analysis it makes is in free space; give its solver a ground plane and Run Solver (and the System Matching Designer's antenna sweep, and the Antenna Isolation Matrix) moves the port it placed to the wire's **foot** (the edge standing on the ground) — for a solid and for a wire of several edges you drew — as a curve is fed, saying why in the Report view; a port you moved stays put (once a run has seen it moved), and one with a load or a transmission line you attached on its edge is left where it is |
 | **New EM Analysis** | Container for one simulation (sweep, boundaries, mesh settings live on it) |
 | **EM Material** | Assign PEC/dielectric to the selected geometry (works on solids, faces, wires, imported STL meshes) |
-| **Lumped Port** | Feed point on the selected edge/face; set Direction + Impedance |
+| **Lumped Port** | Feed point on the selected edge/face; set Direction + Impedance. NEC-2 feeds the edge's centre segment — over a ground plane, an edge standing on the ground at its base, a curve standing on it (a bent or helical whip) at its foot, a closed loop at its middle as in v1.14.0 wherever its seam; an excited port on an arch (both feet down) is refused |
+| **Lumped Load** | NEC-2: a lumped load **in series with one wire**, at the centre of the ONE edge you select — a loading coil, a trap, a resistor, a ferrite choke on a coax shield. `LoadType` = **Series R-L-C**, **Parallel R-L-C** or **Fixed R + jX** (the same value at every swept frequency). **0 means "element absent"** (NEC-2's convention) — so a series C of 0 is a SHORT, not an open. **Type the unit** ("50 Ohm", "2.5 uH", "10 pF"). Never use the Ω symbol, or a Greek μ before F: the property editor refuses them, and a script misreads them. Never type a bare number either: in a script it is FreeCAD's internal unit (a millionth of an ohm or henry, a million farads); in the property editor it takes the unit the field shows (with the default unit system, Standard, or MKS: Ohm in a Resistance under 1 kΩ, nH in an empty Inductance and pF in an empty Capacitance; with the other unit systems: the internal unit). The run notes name each value small enough to be such a slip; §6k² of the manual lists what they cannot see. On the edge that carries the feed it sits in series with the source (base loading) — except where a transmission line also ends on that edge (an LPDA's fed element, or a base-fed vertical's phasing line — a line end on a fed edge connects on the feed segment): there NEC-2 puts it in series with the element's WIRE only, NOT with the source, and the run notes say so (for a part in series with the feed, delete the load first, then add its impedance to the input impedance of a run without it — exact while that is the only excited port). On any other transmission-line end — every other element of an LPDA from the Element Designer or the shipped example, or a passive vertical a phasing line feeds at its base (the load then sits at the base with the line end) — it is in series with the wire, not across the line: a termination across a line is the line's own `Y1` / `Y2` shunt admittance, in siemens, one value at every frequency (right for a resistor, right at one frequency only for a coil or a capacitor); the command warns when you put a load on a line end. To place it part-way along a wire, draw the wire with a short edge there. It goes into the analysis whose material covers the wire (or the one you select with the edge). The results pane and Report view say where it landed. **Results ▸ Loads** shows what each load carries at every swept frequency — current (A rms), voltage across it (V peak), power, share of the power delivered to the feed, and the voltage on each element of a series load or the current in each branch of a parallel one — per 1 W delivered, or at the power you type; `loads.csv` in the run folder holds the same. NEC-2's answer depends on the segments around each load: before choosing parts, raise `SegmentsPerWavelength` until `case.nec` gives the wires either side of the load segments about as long as its own, and check the numbers settle (on a 2.4 m whip at 1.8 MHz the default left a coil at 68 % of the delivered power against 98.8 %, and doubling `SegmentsPerWavelength` changed nothing — every edge was one segment). For a choke on a coax shield, start the shield wire at the END of a short feed edge, never at the feed point (§6k² of the manual). NEC-2 loads measured on nec2c and nec2++ (the Windows one-click engine). **openEMS**: select a straight line drawn across a GAP in the conductor or from a conductor to a ground plate (along X, Y or Z, end to end on the metal) — or a box over the conductor's whole cross-section, picked WHOLE, with **Axis** set (prefer the box on a conductor two or more grid cells wide); single elements are written as a parallel element, a high-impedance series load gets a smaller time step (the notes say so, and what it costs), Fixed R + jX is refused (the note gives the equal L or C); each load's current and power are in the Results ▸ Loads tab, the run's `result.load_power`, one note line and `loads.csv` in the run folder, as on NEC-2; openEMS loads measured on openEMS v0.37.0-rc1, Linux only. Palace refuses an analysis holding one rather than solve without it. Tutorial 38 walks through it (base-loading the VLF mast, then the Loads tab). |
 | **Wave Ports from Selection** | One wave port per selected FACE, numbered in the order you picked them (port 1 first) — select two or more faces of ONE solid, e.g. the three mouths of a T-junction. The pick order IS the port numbering, so pick deliberately |
 | **Coil Excitation** | Mark the selected solid as an N-turn current-driven winding (magnetics). **Set `Axis` to the real winding axis** (+X/+Y/+Z — the direction the current circulates *around*); a wrong axis silently corrupts the drive. 3-D runs report the stored energy, the coil **inductance**, and the ampere-turns actually delivered — a delivery far from 100 % means the current is not circulating as asked |
 | **Add NEC2 / openEMS / Elmer / Palace Solver** | Attach a solver: NEC2 wire MoM · openEMS full-wave FDTD · Elmer FEM magnetics · Palace FEM full-wave |
@@ -48,11 +49,11 @@ thing; **System** designs a system of them. Every command has its own icon.
 | **Solve Convection on Selected Solid (open air)…** | CFD on the thing you SELECT — a coil, a PCB, any solid in the document. Tessellates the selection, immerses it in open air (a far-wall box at ambient; no enclosure geometry is read yet), prescribes your entered dissipated power as a surface flux, and returns the **surface temperature rise and mean film coefficient**, with the solved field loadable into the 3-D view. Gravity is the document's −z. Anchored on a sphere: exact two-sided conduction bounds plus the Churchill correlation. ⚠ 3-D and takes **minutes**; same worker thread + real Cancel |
 | **Solve Conjugate Heat Transfer (slab + air gap)…** | Solid layer against a vertical air gap, the two regions solved COUPLED — the **interface temperature comes out of the solve** instead of being assumed. Parametric stack typed in the dialog (it does **not** read the document — it says so). Buoyancy off = closed-form conduction reproduced to 5 decimals; buoyancy on = the gap Nusselt number, through-flux and interface-referenced Ra, solved with real air near 300 K (constant properties; it warns when your film temperature strays and refuses temperatures the Boussinesq model cannot represent). Anchored live: Nu 6.853 at Ra 8.49e5, A = 4 on the gate's 40×60 mesh — a three-grid refinement study puts the mesh-independent value at about 6.5, between the two in-range correlations (Berkovsky-Polevikov 6.64, ElSherbiny-class 6.41); the dialog warns when your case leaves the validated envelope (Ra, aspect, film temperature, or an unmeasurably conductive solid). ⚠ The buoyant solve can take **tens of minutes**; Cancel is real |
 | **Solve Wind Loading (cross-flow drag)…** | Steady-wind drag on a square or circular member: type the section width, wind speed and member length and OpenFOAM solves the cross-flow. **The method is chosen from the physics, not from a menu** — steady below the shedding onset, transient laminar to Re 200, and the **kOmegaSST URANS** configuration validated against the Lyn (1995) experiment / Tian (2013) study at Re 21,400, carried to **Re 1.5×10⁵** on the square's flat measured drag plateau. Reports Cd (plus St / Cl / cycles on the transient rungs), drag per metre and the total over the length. ⚠ **A circular mast above the shedding regime is REFUSED, not estimated** — its drag crisis is transition-location physics no single-Re anchor covers, and the engine says so instead of returning a plausible number. The chosen method and its honest runtime are shown before you press Solve; Cancel really stops it |
-| **Show Convection Field in 3-D View** | Convert the solved OpenFOAM case to VTK and load the temperature field into FreeCAD's own 3-D view, beside your geometry. Needs a convection solve to have been run first |
+| **Show Convection Field in 3-D View** | Convert the solved OpenFOAM case to VTK and load the temperature field into FreeCAD's own 3-D view, beside your geometry. Needs a convection solve to have been run first. The conversion runs behind a progress dialog whose Cancel stops it (in 1.14.0 and older FreeCAD froze until it finished: about 36 s on a 2.9-million-cell case). Loading a large field into the view afterwards still pauses FreeCAD briefly |
 | **Solver Setup ▸ parallel & GPU** | Palace and OpenFOAM run in **parallel** — Palace measured **18.9×** on 16 ranks (every solve before v1.4.0 used one core). Set `MPIRanks` (0 = auto), `OMPThreads` and `Device` on the solver. **GPU**: EMStudio detects a CUDA or HIP card and offers `Device = GPU` **only when the installed solver binary can actually honour it** — otherwise it says why, naming your card, rather than silently running on the CPU. Palace's default build is CPU-only; EMStudio now tells you on your machine exactly what a GPU build needs, which prerequisites are missing and how to get each one, **before** a 30-60 minute compile. ⚠ Linux does CUDA or HIP; **macOS cannot do GPU at all** (Palace offers only CUDA and HIP back ends and Apple silicon has neither — a limit of the solver, not a gap); Windows is WSL2-only. Recipe: `docs/PALACE_GPU_BUILD.md` |
 | **Pattern Frequencies…** | *(NEC2 and openEMS)* Compute a radiation pattern at several frequencies so the results dialog can **scrub the band**: sliders on both pattern tabs, frequency cursors with live readouts on the S11/VSWR/impedance plots (since v1.14.0 **click or drag on a plot to move the cursor** — it snaps to the nearest solved pattern frequency; with the plot toolbar's Pan or Zoom on, a drag pans or zooms instead), and (after *Show in 3D View*) a floating scrubber over the viewport that keeps working even after the results dialog closes. Opens on the analysis sweep with a recommended step — both editable. On NEC2, N patterns cost **one** extra solver run, not N, and ~0.33 MB of output each. On openEMS they cost **neither** — the near-field box is recorded across the whole band in one run, so each extra frequency is another transform of data already held (the dialog says which applies). **The same dialog pops up automatically when you press Run Solver** (pre-filled; a checkbox mutes it — re-tick here to bring it back) |
 | **Run Solver** | Solve + open results (**S-Parameters / VSWR / Impedance / Smith / Pattern** tabs, Touchstone export; magnetics: powers, L/M/k, fields in 3-D). Since v1.14.0 an openEMS run's own **warnings** (amber ⚠ — the numbers may be wrong) and **notes** are listed under the summary line, not only in the Report view |
-| **Show Results** | Reopen the LAST solve's results for this analysis — plots, Touchstone export, PDF report, Show in 3-D View — **without running the solver again**. The results are stored on the analysis, so this is free and instant. **This is where the Smith chart lives.** Four tabs are ALWAYS present — **S-Parameters · VSWR · Impedance · Smith** — and the rest appear only when the solve actually produced that data: **Pattern** and **Pattern 3D** with a far field (3-D needs full-sphere data), **Currents** with wire currents (NEC2), **Near Field** with a near-field box. ⚠ Greyed out until that analysis has been solved at least once — there is nothing stored to reopen. ⚠⚠ **If Smith is absent, your INSTALLED copy is older than 1.11.0** — the workbench you run is the Add-on Manager's copy, not this source tree. Add-on Manager ▸ EMStudio ▸ Update, then restart FreeCAD. The `installed_copy` gate exists to catch exactly that drift |
+| **Show Results** | Reopen the LAST solve's results for this analysis — plots, Touchstone export, PDF report, Show in 3-D View — **without running the solver again**. The results are stored on the analysis, so this is free and instant. **This is where the Smith chart lives.** Four tabs are ALWAYS present — **S-Parameters · VSWR · Impedance · Smith** — and the rest appear only when the solve actually produced that data: **Pattern** and **Pattern 3D** with a far field (3-D needs full-sphere data), **Currents** with wire currents (NEC2), **Loads** with lumped loads (each load's current, voltage, power and share of the delivered power at every swept frequency, with a Delivered power box and Export CSV…), **Near Field** with a near-field box. ⚠ Greyed out until that analysis has been solved at least once — there is nothing stored to reopen. ⚠⚠ **If Smith is absent, your INSTALLED copy is older than 1.11.0** — the workbench you run is the Add-on Manager's copy, not this source tree. Add-on Manager ▸ EMStudio ▸ Update, then restart FreeCAD. The `installed_copy` gate exists to catch exactly that drift |
 | **Results ▸ Smith tab** | *(a tab in the results dialog, not a menu command — reached by **Run Solver** or **Show Results** above)* The impedance locus on the unit disc: constant-R/X grid, **VSWR 2 / 1.5 / 1.2** rings, a circle at the sweep start and a square at its end so the direction of increasing frequency is readable, and a star on the best match. The title states Z, VSWR, return loss and whether the load is inductive or capacitive. **Normalised to the PORT, and the z0 is printed on it** — on a 75 Ω or 100 Ω port an unlabelled Smith chart is actively misleading. ⚠ **Run a sweep, not a single frequency**: the locus is drawn across the swept points, so at one frequency the start, end and best-match markers all land on the same dot — not an error, just nothing to read. **Tutorial 37** teaches reading it, including the distinction an S11 dip cannot show: *resonant* is crossing the real axis, *matched* is crossing it AT THE CENTRE |
 | **WPT: Sweep Coil Gap** | Parametric study: coupling k across a range of coil gaps, plotted k(gap) |
 
@@ -81,8 +82,8 @@ thing; **System** designs a system of them. Every command has its own icon.
 | **Filter & Diplexer Designer** | Synthesise a filter ladder or a diplexer (§7.2): Butterworth or Chebyshev, low-pass / high-pass / band-pass / band-stop, with the component schedule in **real part values** rather than normalised g. Both diplexer families — the contiguous constant-R design (composite input impedance held under 1e-6 Ω at every order n = 1…7) and the non-contiguous UVSJ. **Since v1.10.0 it prices the BUILD, not the ideal**: give it a component Q and it rebuilds the ladder from physical parts carrying series `R = |X|/Q_u`, reporting the loss burnt in the components apart from the loss merely reflected. ⚠ The Q in the textbook estimate is the RESONATOR Q, not the component Q — every band-pass arm holds both an L and a C, so equal component Qs halve it and double the loss. ***EMStudio Pro** — §7 is the paid tier; the free workbench does not include this dialog* |
 | **RF Direction Finding** | Watson-Watt/Adcock aperture + octantal error, multi-baseline interferometer ambiguity/accuracy/CRLB, pseudo-Doppler ring sizing, and the correlative manifold built live from NEC2 element patterns. ***EMStudio Pro** — §7 is the paid tier; the free workbench does not include this dialog* |
 | **Small-Antenna Designer (VLF/LF)** | Electrically-small analytics: Rr, effective height, efficiency, Chu Q/bandwidth, loading + a band→method picker. The **Top loading & ground** tab designs the classic VLF vertical: hat capacitance (flat-top n-wires / T / inverted-L / plate — measured-model-verified constants), trapezoid effective height, a radial-ground-screen loss estimator (N radials, screen radius, four earth presets) with the honest grid-vs-earth crossover, the η efficiency ladder, and voltage-limited radiated power / bandwidth at your insulation limit |
-| **Antenna Isolation Matrix** | NEC2 Y-matrix isolation/coupling between 2+ wire antennas (the co-site coupling input) |
-| **Co-site Interference Calculator** | IMD products, receiver desensitization, broadband noise, frequency-plan clashes + a frequency-plan optimizer |
+| **Antenna Isolation Matrix** | *(System menu)* NEC2 Y-matrix isolation/coupling between 2+ wire antennas (the co-site coupling input). Refuses an analysis holding a transmission line or a lumped load, naming it: its drive decks are wires and feeds only, so it would solve without them |
+| **Co-site Interference Calculator** | IMD products, receiver desensitization, broadband noise, frequency-plan clashes + a frequency-plan optimizer. **From NEC2 matrix…** takes per-pair isolation from the active document's first EM Analysis (two or more ports and a NEC2 solver); any notes on that NEC-2 model open the Report tab |
 | **Point-to-Point Link Budget** | Path loss (free-space + two-ray plane-earth), received power, fade margin, field strength |
 | **Area Coverage Map** | Received-power / field-strength footprint over a lat/lon grid with optional DEM terrain shadowing (single- or multi-edge Deygout / Epstein–Peterson diffraction), antenna-pattern modulation, LF/MF ground-wave (P.368 flat earth or the P.368-10 spherical-earth LFMF port, 0.01–30 MHz to 10000 km), Okumura-Hata / COST-231 clutter environments, and KML export |
 | **Multi-Station Service / Interference** | Compose ≥2 transmitters onto one grid; per-cell wanted/unwanted D/U vs an FCC/ITU protection ratio → served / interference-limited / no-service, best-server view, and KML |
@@ -90,8 +91,8 @@ thing; **System** designs a system of them. Every command has its own icon.
 ### System
 | Command | What it does |
 |---|---|
-| **Antenna Isolation Matrix** | NEC2 multi-port |S21| between every antenna pair — the coupling number every other system tool needs |
-| **Co-site Interference** | Intermodulation products, receiver desensitization, broadband noise, and a frequency-plan optimizer |
+| **Antenna Isolation Matrix** | NEC2 multi-port |S21| between every antenna pair — the coupling number every other system tool needs (an analysis holding a transmission line or a lumped load is refused, by name) |
+| **Co-site Interference** | Intermodulation products, receiver desensitization, broadband noise, and a frequency-plan optimizer — per-pair isolation from the NEC2 matrix (**From NEC2 matrix…**), its model notes at the head of the Report tab |
 
 *EMStudio Pro adds impedance matching, phased arrays and RF direction finding
 to this same group — see [docs/PRO](docs/PRO.md).*
@@ -99,7 +100,7 @@ to this same group — see [docs/PRO](docs/PRO.md).*
 ### Setup
 | Command | What it does |
 |---|---|
-| **Detect / Install Solvers** | Setup wizard: backend status, one-line install command (apt on Linux, brew on macOS), guided no-sudo source builds with live output — and on Windows, one-click Install buttons that download prebuilt binaries (NEC2, Elmer, gmsh, openEMS since v1.8.0 and — since v1.13.0 — FastHenry, EMStudio's own CLI build; per-user, no admin rights) |
+| **Detect / Install Solvers** | Setup wizard: backend status — each found solver says where it was found (**found via** your saved path, the `EMSTUDIO_<KEY>` variable, PATH or a standard folder) — one-line install command (apt on Linux, brew on macOS), guided no-sudo source builds with live output — and on Windows, one-click Install buttons that download prebuilt binaries (NEC2, Elmer, gmsh, openEMS since v1.8.0 and — since v1.13.0 — FastHenry, EMStudio's own CLI build; per-user, no admin rights). Since v1.15.0 every row except OpenFOAM on Windows has **Browse… / Clear**: point EMStudio at a solver installed where it does not search — the program itself, e.g. `/usr/local/openEMS-custom/bin/openEMS` — and it is run the way Detect runs it and saved only if it is that solver (its file name must be one Detect looks for — `openEMS`, `nec2c`, `ElmerSolver`…; a renamed copy can still be set with `EMSTUDIO_<KEY>`); a refusal says why, and nothing is saved. Clear forgets it. openEMS's Python has its own row and field. OpenFOAM's field takes its `etc/bashrc` (Linux/macOS); on Windows OpenFOAM is found where its installer put it |
 
 ### Help
 | Command | What it does |
@@ -242,13 +243,15 @@ fails, the run proceeds.
 
 Every run's working directory (deck, raw solver output, `port_1.csv`,
 `port_1.s1p` — or `.s2p`/`.s3p` when the full S-matrix was solved —
-`farfield_port_1.csv`) is printed in the Report view.
+`farfield_port_1.csv`, and `loads.csv` when the analysis holds lumped
+loads, NEC-2 or openEMS) is printed in the Report view.
 
 ## Troubleshooting
 
 - Workbench missing → check the Mod symlink; FreeCAD ≥ 1.1 reads
   `~/.local/share/FreeCAD/v1-1/Mod/`.
-- Solver missing → **Detect Solvers** prints exact install commands.
+- Solver missing → **Detect / Install Solvers** prints exact install commands. Installed where
+  EMStudio does not search? Use that row's **Browse…** and pick the program itself (v1.15.0).
 - Wrong resonance → raise `MeshResolution` / `DomainPaddingWavelengths` on the
   Analysis object — but watch the grid line each openEMS run prints: away from
   locally refined parts the cell count grows as MeshResolution³, and EMStudio
@@ -268,6 +271,26 @@ Every run's working directory (deck, raw solver output, `port_1.csv`,
   metal or dielectric material). Parts picked inside a group are in the model.
   Two materials over the same volume at the same Priority are warned too:
   give the one that should win the higher Priority.
+- **NEC-2 "could not solve the model at X MHz … is NaN (not a number)"** →
+  NEC-2 found no solution there, so nothing from that run is used. Check the
+  model's loads and wire geometry. The segment it names is NEC's own number,
+  counted over every wire in the model (a wire's own segments start at 1).
+  (EMStudio 1.14.0 and older showed this as a one-point sweep with Zin =
+  0 + j0 — a dead short — and no error; the Antenna Isolation Matrix said
+  "wire tag 1 has 0 segments".)
+- **NEC-2 "The analysis sweep cannot be run by NEC-2: FrequencyStart is
+  0 MHz …"** → NEC-2 has no solution at 0 Hz (DC) or below. Set the
+  analysis's `FrequencyStart` and `FrequencyStop` above 0 Hz. (EMStudio
+  1.14.0 ran a sweep from 0 Hz and left the 0 Hz point out without a word;
+  from a negative start NEC-2 ran on, and in 1.14.0 neither a time limit
+  nor Cancel could stop it.)
+- **A solve that never finishes** → press Cancel: it stops the solver
+  and every process it started, such as Palace's MPI ranks, and it reaches
+  the meshing steps too (in 1.14.0 and older it only closed the dialog, and
+  the solver ran on). Every run also stops itself at its time limit (4 h for
+  each NEC-2 run), and a failed NEC-2 run's error ends with the last lines
+  of its output file, where nec2c writes the reason (for example
+  "SEGMENT CONNECTION ERROR").
 - **openEMS STL warnings** → "shared by more than two triangles" means two
   faces of that part touch along a line or at a point (open a small gap, or
   make the parts overlap); "NOT in the model at all" means the surface is open
@@ -302,6 +325,81 @@ Every run's working directory (deck, raw solver output, `port_1.csv`,
 - **"Thin-wire check" warning under the results** → NEC-2's kernel assumes a
   segment is ≳ 8 wire radii long and says nothing when it is not. Use a thinner
   conductor, a coarser wire path, or a volume solver (Elmer 3-D / Palace).
+- **"… is NOT connected to …" note under the results** (or in the Antenna
+  Isolation Matrix summary, or at the head of the co-site calculator's Report
+  tab after **From NEC2 matrix…**) → a wire END was drawn
+  onto another wire, and NEC-2 joins wires only where segment ENDS meet on the
+  centre line, so it solved them apart. Make that point a vertex of the other
+  wire (draw it as two edges meeting there, both kept in its material); if the
+  note says the segment carries the feed or a lumped load, give that its own
+  short edge and join the wire at one END of it; if it says the end is off the
+  centre line, draw it ON the centre line. User Manual: *Wires that touch in
+  the drawing but not in NEC-2*; **tutorial 39** walks through it on the
+  shipped dipole.
+- **"NEC-2 cannot solve this model as drawn — nec2c would stop with an error
+  or never finish" when you press Run Solver** → two
+  wire ends nearly meet but are joined from one side only (or a wire goes
+  under the ground plane, or lies in it), and nec2c would stop with "SEGMENT
+  CONNECTION ERROR" or never finish. The message names both edges and the
+  point: snap the two ends together (draw both edges to one shared vertex);
+  for a point part-way along an edge, make it a vertex of that edge first;
+  keep every point at z >= 0. User Manual: *Connections NEC-2 cannot solve*.
+- **"NEC-2 cannot solve this model as drawn: wires lie along each other in
+  the same place" when you press Run Solver** → a wire is in the model
+  twice, or two wires overlap along a line, and NEC-2 would solve that
+  WITHOUT an error into a meaningless answer (a dipole drawn twice reads
+  about 0 - j0.0002 ohm). The message names both edges: an edge listed by
+  two materials (or twice in one) — remove it from one; a copy left on top
+  of the original, or a line drawn twice (a copied arc too) — delete one;
+  two wires overlapping — trim one so they meet END to END at a shared
+  vertex; a wire inside another — delete it, or move it the two radii
+  added away; a coil whose turns are closer together, centre to centre,
+  than its wire radius — more pitch or a thinner radius; two wires the
+  deck's six figures write in one place far from the origin — move the
+  model nearer the origin. Wires that touch, or meet at a point and part
+  (a V, a T, a crossing, two arcs from one vertex), are not refused —
+  unless one ends still inside the other. User Manual: *A wire drawn
+  twice*.
+- **"The direction-finding manifold cannot be built from these element
+  positions" when you press Verify in RF Direction Finding (Pro)** → two of
+  the ring's elements are closer together than their wire radius, which is
+  a fixed 0.5 mm whatever the frequency. NEC-2 would solve that without an
+  error, and the manifold would be built from a meaningless solve. It
+  happens with a small ring at a high frequency (16 elements at
+  R = 0.05 lambda from about 11.7 GHz; 5 elements from about 35 GHz): use a
+  larger ring radius or fewer elements. The message comes after Verify's
+  prompt to approve its solves; it names the closest two (E1 is the element
+  at bearing 0), and the lines after its first paragraph speak of edges and
+  materials — the first paragraph's fix is the one that applies.
+- **"nec2++, the NEC-2 engine this run would use, cannot run this model as
+  drawn" when you press Run Solver (EMStudio's Windows nec2++)** → nec2++
+  2.3.4 refuses any wire that ENDS part-way along another wire, crosses it
+  or runs inside it (nec2c joins an end at a segment boundary instead), so
+  EMStudio stops before the run and names both edges and the point. Make
+  that point a vertex of the other wire — draw it as two edges meeting
+  there, both kept in its material — so the wires meet END to END; if that
+  wire carries the feed, draw it as THREE edges instead (the middle one
+  carrying the port, centred where the feed is now, ending at the
+  junction), or the feed moves; for a crossing, a vertex of both, or
+  re-route them more than the two radii apart. The same refusal comes from
+  the Antenna Isolation Matrix and the Array Designer. A nec2++ you built
+  yourself is not checked first: it refuses on its own — "GEOMETRY DATA
+  ERROR -- WIRE #m … INTERSECTS WIRE #n", or from necpp's current master
+  "SEGMENT #n … MIDPOINT LIES WITHIN SEGMENT #m" — with EMStudio's junction
+  notes after it; the numbers are deck wires (`case.nec` in the run
+  folder). User Manual: *Wires nec2++ refuses*.
+- **"… is written ON it (z = 0)" note under the results** (or in the Antenna
+  Isolation Matrix summary, or at the head of the co-site calculator's Report
+  tab after **From NEC2 matrix…**) → a base drawn a
+  hair off the ground plane (within 1 mm, above or below it) was written on
+  it, because NEC-2 would otherwise have left it floating beside the ground,
+  or refused it — or, on very long segments, NEC-2 grounds it anyway (a few
+  mm up) and it is now fed at its base, not its centre. Nothing to fix; draw
+  the base at z = 0 to make the note go away. If it says the base was NOT
+  written on the plane, a wire leaves it level (it would then lie in the
+  plane): draw the base at z = 0 with every wire rising from it, or lift the
+  junction clear of the ground. User Manual: *A base drawn a hair off the
+  ground plane*.
 
 ## Getting help
 

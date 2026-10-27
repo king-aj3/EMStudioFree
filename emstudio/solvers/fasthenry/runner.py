@@ -15,7 +15,8 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 
 from emstudio.setup import solvers as solver_setup
-from emstudio.solvers.base import SolverError, SolverJob, make_workdir
+from emstudio.solvers.base import (SolverError, SolverJob,
+                                   carry_cancel_scope, make_workdir)
 
 from . import parser, writer
 
@@ -70,7 +71,9 @@ def run_parallel_sweep(wire_paths, radius_m, sigma_s_per_m, fmin, fmax, ndec,
         return _run_single(info.path, workdir, tag, deck_writer, line_callback)
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        zc_paths = list(pool.map(make_task, freqs))
+        # carry: the pool's threads have no CancelScope of their own, so
+        # without it the GUI's Cancel would stop none of these solves.
+        zc_paths = list(pool.map(carry_cancel_scope(make_task), freqs))
 
     mats = []
     for f, zc in zip(freqs, zc_paths):

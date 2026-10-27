@@ -642,7 +642,22 @@ def run(analysis, solver, workdir=None, line_callback=None):
     Eigenmode -> EigenModeResult (cavity modes). Driven -> SweepResult
     (waveguide S-parameters). Dispatch on the solver's ``AnalysisType``.
     """
+    from emstudio.objects import query
     from emstudio.objects.analysis import Analysis
+
+    # Nothing in the Palace path reads a lumped load, so without this the run
+    # would come back for the structure WITHOUT it, looking complete. Palace
+    # itself could carry one (a non-excited lumped port: a PARALLEL R-L-C on
+    # a mesh face), but EMStudio's Palace paths have no internal face to put
+    # it on — that needs gmsh fragmenting and its own anchor, not built.
+    why = query.loads_refusal(
+        analysis, "Palace",
+        remedy="Palace's own lumped element would be a parallel R-L-C on a "
+               "mesh face, which EMStudio does not build yet. Remove the "
+               "load(s), or solve this analysis with NEC-2 (a load on a wire "
+               "edge) or openEMS (a load across a gap).")
+    if why:
+        raise SolverError(why)
 
     fast_sweep = bool(getattr(solver, "FastSweep", False))
     adaptive_tol = float(getattr(solver, "AdaptiveTol", 1.0e-3))

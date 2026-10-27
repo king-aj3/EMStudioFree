@@ -28,7 +28,8 @@ import threading
 from emstudio.meshing import gmsh_axi
 from emstudio.setup import solvers as solver_setup
 from emstudio.solvers import progress
-from emstudio.solvers.base import SolverError, SolverJob, make_workdir
+from emstudio.solvers.base import (SolverError, SolverJob,
+                                   carry_cancel_scope, make_workdir)
 
 from . import parser, writer
 
@@ -48,6 +49,11 @@ def find_elmergrid():
     ElmerGrid is a companion tool of the ``elmer`` backend, not a backend
     of its own — it is resolved relative to ElmerSolver rather than via a
     registry entry.
+
+    The path returned is ABSOLUTE: both pipelines start ElmerGrid in the
+    run's folder (``cwd=workdir``), where a relative path is not found
+    ("could not start elmbin/ElmerGrid", measured 2026-10-20 with
+    ``EMSTUDIO_ELMER=elmbin/ElmerSolver``).
     """
     info = solver_setup.find_backend("elmer")
     if info.found:
@@ -55,6 +61,13 @@ def find_elmergrid():
         # and the bare name misses it (caught live on the guided Windows
         # install, 2026-08-04 — ElmerSolver detected, ElmerGrid "not found"
         # while sitting in the same bin directory).
+        # The sibling is absolute because info.path is: find_backend makes
+        # every hit absolute, once, for every backend (setup/solvers.py
+        # _absolute) — not repeated here, so there is one rule to keep.
+        # It is looked for beside ElmerSolver AS FOUND, never beside a
+        # symlink's target: a folder of links (bin/ElmerSolver -> another
+        # install) keeps its ElmerGrid beside the link, and that is where
+        # this has always looked (solver_timeout 13g holds it to it).
         suffixes = ("", ".exe") if os.name == "nt" else ("",)
         for sfx in suffixes:
             cand = os.path.join(os.path.dirname(info.path), "ElmerGrid" + sfx)
@@ -62,13 +75,23 @@ def find_elmergrid():
                 return cand
     which = shutil.which("ElmerGrid")
     if which:
-        return which
+        # shutil.which answers relative to THIS process's folder for a
+        # relative PATH entry ("pathrel/ElmerGrid") or a bare name for an
+        # empty one, and checked the file there. Left relative it could not
+        # start from the run's folder. find_backend's own rule (a bare name
+        # included, which is why not gmsh_3d's "only with a folder part"),
+        # so an absolute answer stays exactly as PATH spelled it.
+        return solver_setup._absolute(which)
     raise SolverError(
         "ElmerGrid not found (needed to convert gmsh meshes).\n"
         + solver_setup.install_hint(solver_setup.BACKENDS["elmer"]))
 
 
 def _resolve_elmersolver():
+    """ElmerSolver's path, absolute (find_backend makes every hit so): both
+    pipelines start it in a run folder (``cwd=workdir`` / ``cwd=rundir``),
+    where a relative path would not be found. Raises SolverError if absent.
+    """
     info = solver_setup.find_backend("elmer")
     if not info.found:
         raise SolverError(
@@ -367,7 +390,9 @@ def run_model(model, freqs, workdir=None, line_callback=None,
 
         workers = min(len(cases), max(1, default_ranks()))
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            results = list(pool.map(_one, cases))
+            # carry: the pool's threads have no CancelScope of their own, so
+            # without it the GUI's Cancel would stop none of these solves.
+            results = list(pool.map(carry_cancel_scope(_one), cases))
     else:
         results = [_one(c) for c in cases]
 

@@ -18,6 +18,25 @@ dipole mutual-impedance table):
 Reciprocity (``Z_ij == Z_ji``) is exact and is used as a self-check. Free space by
 default; the solver's GroundType is honoured (monopoles over ground). Qt-free apart
 from the FreeCAD geometry read; the numerics are plain numpy.
+
+The drive decks are WIRES and feeds only: an analysis holding a lumped load
+or a TransmissionLine is REFUSED in words (``query.loads_refusal``,
+:func:`lines_refusal`) rather than solved without it — until v1.15.0 a line
+joining two ports was silently absent from the matrix.
+
+The result carries run NOTES from the same checks and wording Run Solver's
+writer uses, applied to THIS model's own wires: a wire end drawn onto another
+wire that NEC-2 leaves unconnected (``nec_writer.junction_report``), first,
+then a base written onto the ground plane (``snap_to_ground``). They change
+no card — every drive deck is byte for byte what it was without them. They
+match Run Solver's notes word for word only where the two models are
+segmented alike: here every port's edge gets an odd segment count and counts
+as fed, Excited or not, and there is no thin-wire cap, so a note's segment
+numbers and distances — and occasionally whether there is a note at all —
+can differ from Run Solver's for the same drawing (measured, review
+2026-10-20: a port left un-Excited, 11 segments here against Run Solver's 10,
+puts a strap from its centre mid-segment here and on a segment end there).
+Each note describes the deck it is printed beside.
 """
 from __future__ import annotations
 
@@ -28,10 +47,11 @@ import numpy as np
 
 from emstudio.objects import query
 from emstudio.setup import solvers as solver_setup
-from emstudio.solvers.base import (SolverError, SolverJob, make_workdir,
-                                   nec2_argv)
+from emstudio.solvers.base import (NEC2_TIMEOUT_S, SolverError, SolverJob,
+                                   make_workdir, nec2_argv, nec2_engine)
 from emstudio.solvers.nec2 import parser
 from emstudio.solvers.nec2 import writer as nec_writer
+from emstudio.solvers.nec2.runner import with_junction_notes
 
 C0 = 299792458.0
 MM_TO_M = 1e-3
@@ -41,15 +61,82 @@ class IsolationModelError(ValueError):
     """The analysis cannot be expressed as a multi-port NEC2 wire model."""
 
 
-def build_multiport_model(analysis, solver, f_hz=None):
+def lines_refusal(analysis):
+    """Why the isolation matrix must refuse this analysis, in words naming
+    every TransmissionLine object in it — or None when it holds none.
+
+    ⚠ Until v1.15.0 the matrix walked past them in silence: its drive decks
+    (:func:`_write_drive_deck`) carry no TL card, and nothing here reads
+    that type, so the coupling came back for the antennas WITHOUT the line
+    and was reported as complete — the same Z matrix, to the last digit, as
+    with the line deleted. MEASURED (tl-line-on-fed-edge fix-up,
+    2026-10-25, nec2c 1.3.1, 150 MHz) on two CROSSED dipoles with a port
+    each — orthogonal and on each other's axis of symmetry, so they do not
+    couple on their own (Z11 60.09 - j59.30, Z22 21.55 - j403.20 ohm) —
+    joined by an ideal 300 ohm line 0.7 m long: Z12 = -2.0e-18 - j1.0e-17
+    ohm, isolation 393.7 dB one way and 400.4 the other, with the line and
+    without it alike. Every bit of their coupling would have been the
+    line's; a pair that couples through space (the isolation gate's
+    parallel half-wave dipoles half a wavelength apart, Z21 measured there
+    -15.0 - j28.0 ohm on nec2c) is left with that alone.
+    A line joining two antennas couples them directly; no figure from this
+    model can say by how much. Refused in words, the way the Pro array
+    drive (system/array_system.drive_array) and openEMS
+    (solvers/openems/writer._tl_refusal) refuse a line — ANY line in the
+    analysis, between two ported antennas or to an element with no port
+    (an LPDA's feeder, a phasing line to a passive vertical), which the
+    isolation gate checks both. One function, so the builder below and the
+    two GUI buttons (System ▸ Antenna Isolation Matrix, and the co-site
+    calculator's "From NEC2 matrix…") cannot word it differently. Pure: no
+    FreeCAD GUI, no engine."""
+    tls = query.get_transmission_lines(analysis)
+    if not tls:
+        return None
+    return (
+        "this analysis holds transmission line(s) {0}: an ideal line between "
+        "two wire edges, which is NEC-2's TL card. The isolation matrix's "
+        "drive decks carry no TL card, so it would solve the antennas "
+        "WITHOUT the line and report their coupling as complete — the same "
+        "matrix, to the last digit, as with the line deleted. An antenna "
+        "fed through a line — an LPDA's feeder, a phasing line — cannot be "
+        "one of its antennas yet. Run Solver's NEC-2 sweep models the line; for the coupling "
+        "between antennas meant WITHOUT it, run the matrix on a copy of the "
+        "analysis with the TransmissionLine object(s) removed.".format(
+            ", ".join("'{0}'".format(getattr(t, "Label", "?")) for t in tls)))
+
+
+def build_multiport_model(analysis, solver, f_hz=None, engine=None):
     """Collect the wires + the per-port (wire, feed-segment) map.
 
     Returns (wires, ports, f_hz). ``wires`` is a list of dicts
-    {p1, p2, radius, nseg, key}; ``ports`` is a list of {label, wire, feed_seg}
-    (feed_seg is the 1-based local segment on that wire). Ports must sit on PEC
-    wires; at least two are required.
+    {p1, p2, radius, nseg, key}, a port's wire also ``fed: True``; ``ports``
+    is a list of {label, wire, feed_seg} (feed_seg is the 1-based local
+    segment on that wire). Ports must sit on PEC wires; at least two are
+    required.
+
+    ``engine``: the NEC-2 engine the drive decks are for
+    (``base.nec2_engine``) — ``"nec2++"`` also refuses the wires it would
+    refuse as intersecting, as Run Solver's writer does; ``None`` keeps
+    nec2c's rules alone (every caller before 2026-10-20).
     """
     from emstudio.objects.analysis import Analysis
+
+    # The drive decks below carry no LD cards, so a lumped load would be
+    # silently absent from the Y/Z matrix. This builder is shared with the Pro
+    # array drive chain, so the one refusal covers both.
+    why = query.loads_refusal(
+        analysis, "The multi-port NEC-2 model (isolation matrix / array "
+                  "drive)",
+        remedy="Remove the load(s), or run this on a copy of the analysis "
+               "without them. Run Solver's NEC-2 sweep does model them.")
+    if why:
+        raise IsolationModelError(why)
+    # ...and no TL card either: a line between the antennas would be absent
+    # from the Y/Z matrix, silently (lines_refusal). Before anything is
+    # built or run — the same place as the loads, for the same reason.
+    why = lines_refusal(analysis)
+    if why:
+        raise IsolationModelError(why)
 
     f1, f2, _npts = Analysis.freq_range_hz(analysis)
     f_hz = float(f_hz) if f_hz else f2
@@ -84,7 +171,7 @@ def build_multiport_model(analysis, solver, f_hz=None):
             "isolation needs at least two ports (found {0})".format(len(port_objs)))
 
     ge_card, gn_card, ground_active = nec_writer._ground_cards(solver)
-    ports = []
+    port_wires = []
     for p in port_objs:
         key = nec_writer._port_edge_key(p)
         if key not in key_to_wire:
@@ -94,10 +181,71 @@ def build_multiport_model(analysis, solver, f_hz=None):
         # a fed wire needs an odd segment count for a true centre segment
         if wires[widx]["nseg"] % 2 == 0:
             wires[widx]["nseg"] += 1
+        # Marked the way the single-port writer marks its fed wire, for ONE
+        # reader: junction_report, whose note tells a wire end landing on the
+        # feed segment "give the feed its own short edge". Without the mark it
+        # says "make that point a vertex" instead — and splitting the fed edge
+        # there MOVES the feed (a port feeds the edge it names at its centre,
+        # or over ground at its base) — the forum shield-wire trap again.
+        # Every port counts as fed: each is driven in one of the N decks. No
+        # deck writer reads "fed" (the snap below is handed the fed set
+        # explicitly), so no card changes.
+        wires[widx]["fed"] = True
+        port_wires.append((p, widx))
+    # The two pre-run checks Run Solver's deck gets (solvers.nec2.writer), on
+    # the finished segmentation: a base drawn a hair off the ground plane is
+    # written ON it before the feed segment is read from its z, and a
+    # connection nec2c cannot solve is refused rather than run once per port
+    # (nec2c would exit 255 with nothing to read, or never finish).
+    nec_writer.snap_to_ground(wires, ground_active,
+                              fed={widx for _p, widx in port_wires})
+    nec_writer.check_connections(wires, ground_active,
+                                 nec_writer._edge_labels(analysis),
+                                 error=IsolationModelError, engine=engine)
+    ports = []
+    for p, widx in port_wires:
         feed_seg = nec_writer._feed_segment(wires[widx], ground_active)
         ports.append({"label": p.Label, "wire": widx, "feed_seg": feed_seg})
 
     return wires, ports, (f_hz, ge_card, gn_card)
+
+
+def ground_snap_notes(analysis, wires):
+    """The run notes for the ends :func:`build_multiport_model` wrote onto the
+    ground plane (``nec_writer.snap_to_ground``)."""
+    return nec_writer.ground_snap_notes(nec_writer.ground_snap_report(
+        wires, nec_writer._edge_labels(analysis)))
+
+
+def wire_junctions(analysis, solver, wires):
+    """The wire ends NEC-2 leaves UNCONNECTED although they are drawn onto
+    another wire, in the model :func:`build_multiport_model` built —
+    ``nec_writer.junction_report`` on these wires, exactly as Run Solver's
+    writer calls it on its own: the deck's coordinates (after the ground
+    snap, which can move an end), the solver's ground flag and the user's
+    Labels.
+
+    The ground flag is re-read from the solver here rather than returned by
+    the builder (its return shape is shared with the Pro array chain and the
+    gates): ``_ground_cards`` is a pure function of the solver's GroundType,
+    the same call the builder makes. It matters twice: over a ground plane a
+    port's feed is its BASE segment (so a wire ending there gets the feed
+    advice, not the vertex one), and a grounded end is never "inside"
+    anything."""
+    return nec_writer.junction_report(
+        wires, nec_writer._ground_cards(solver)[2],
+        nec_writer._edge_labels(analysis))
+
+
+def _echo_notes(notes):
+    """Each note to the Report view, once — a dialog's copy is gone once it
+    closes, and a scripted run has none."""
+    try:
+        import FreeCAD
+        for n in notes:
+            FreeCAD.Console.PrintMessage("EMStudio: " + n + "\n")
+    except Exception:                                        # noqa: BLE001
+        pass
 
 
 def _write_drive_deck(wires, ports, drive_idx, f_hz, ge_card, gn_card, path):
@@ -150,13 +298,23 @@ def isolation_matrix(analysis, solver, f_hz=None, z0=50.0, workdir=None,
 
     Returns a dict: ``labels`` (list), ``freq_hz``, ``z`` (NxN complex ohms),
     ``s`` (NxN complex), ``isolation_db`` (NxN, -20log10|S_ij|; diagonal 0),
-    ``reciprocity_err`` (max |Z_ij - Z_ji|), ``workdir``.
+    ``reciprocity_err`` (max |Z_ij - Z_ji|), ``z0``, ``workdir``,
+    ``junctions`` (:func:`wire_junctions`' records) and ``notes`` (plain-
+    English run notes: the junction notes first, then the ground-snap
+    notes — Run Solver's order — each also echoed once to the Report view).
     """
     info = solver_setup.find_backend("nec2")
     if not info.found:
         raise SolverError("nec2c not found.\n" + solver_setup.install_hint(info.backend))
 
-    wires, ports, (f_hz, ge_card, gn_card) = build_multiport_model(analysis, solver, f_hz)
+    # nec2++ refuses a T or a crossing nec2c runs: judge the drive decks by
+    # the engine that will run them, before the first of N runs starts.
+    engine = nec2_engine(info.path, info.version)
+    wires, ports, (f_hz, ge_card, gn_card) = build_multiport_model(
+        analysis, solver, f_hz, engine=engine)
+    # Judged on the finished model, as Run Solver's writer judges its deck:
+    # the wires the drive decks below write, after the snap. Report only.
+    junctions = wire_junctions(analysis, solver, wires)
     n = len(ports)
     workdir = make_workdir("emstudio_isolation_", base=workdir)
 
@@ -166,8 +324,17 @@ def isolation_matrix(analysis, solver, f_hz=None, z0=50.0, workdir=None,
         out = os.path.join(workdir, "drive_{0}.out".format(i + 1))
         _write_drive_deck(wires, ports, i, f_hz, ge_card, gn_card, deck)
         job = SolverJob(nec2_argv(info.path, deck, out), cwd=workdir,
-                        line_callback=line_callback)
-        job.run_blocking(timeout=600)
+                        line_callback=line_callback, report_file=out)
+        try:
+            job.run_blocking(timeout=NEC2_TIMEOUT_S)
+        except SolverError as exc:
+            # The junction notes beside the engine's own words, as Run
+            # Solver's runner gives them (runner.with_junction_notes): a
+            # failed drive run otherwise showed deck numbers only.
+            noted = with_junction_notes(exc, job, junctions)
+            if noted is exc:
+                raise
+            raise noted from exc
         currents = parser.parse_currents(out, f_hz)
         for j in range(n):
             # V_i = 1 V on port i, all others shorted -> I_j = Y_ji
@@ -180,6 +347,14 @@ def isolation_matrix(analysis, solver, f_hz=None, z0=50.0, workdir=None,
         iso = -20.0 * np.log10(np.abs(s))
     np.fill_diagonal(iso, 0.0)
     reciprocity_err = float(np.max(np.abs(z - z.T)))
+    # The junction notes FIRST, as runner.run orders them: one says the
+    # structure solved is not the one drawn (a wire the drawing joins is loose
+    # in every drive deck — measured, a shield drawn from a dipole's feed
+    # point carried 7.5e-11 A against the dipole's 0.011 A), which qualifies
+    # every number above and every note after it.
+    notes = (nec_writer.junction_notes(junctions)
+             + ground_snap_notes(analysis, wires))
+    _echo_notes(notes)
 
     return {
         "labels": [p["label"] for p in ports],
@@ -190,6 +365,8 @@ def isolation_matrix(analysis, solver, f_hz=None, z0=50.0, workdir=None,
         "reciprocity_err": reciprocity_err,
         "z0": float(z0),
         "workdir": workdir,
+        "junctions": junctions,
+        "notes": notes,
     }
 
 
@@ -222,6 +399,8 @@ def summary_text(result):
     L.append("")
     L.append("Reciprocity check (max |Zij-Zji|): {0:.2e}".format(
         result["reciprocity_err"]))
+    for note in result.get("notes") or ():
+        L.append("NOTE: " + note)
     return "\n".join(L)
 
 
