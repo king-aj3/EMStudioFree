@@ -6,7 +6,7 @@ from __future__ import annotations
 import os
 
 from emstudio.setup import solvers as solver_setup
-from emstudio.solvers import progress
+from emstudio.solvers import console, progress
 from emstudio.solvers.base import (NEC2_TIMEOUT_S, SolverError, SolverJob,
                                    current_cancel_scope, make_workdir,
                                    nec2_argv, nec2_engine)
@@ -109,6 +109,10 @@ def run(analysis, solver, workdir=None, line_callback=None):
 
     Writes deck + results (CSV, Touchstone) into the working directory.
     """
+    from emstudio.model import snapshot
+
+    # The deck is written from a copy taken now, never the live document.
+    analysis, solver = snapshot.take(analysis, solver)
     info = solver_setup.find_backend("nec2")
     if not info.found:
         raise SolverError(
@@ -213,22 +217,22 @@ def run(analysis, solver, workdir=None, line_callback=None):
         # to a log.
         result.meta["warnings"] = (list(result.meta.get("warnings") or [])
                                    + warnings)
-        try:
-            import FreeCAD
-            for w in warnings:
-                FreeCAD.Console.PrintWarning("EMStudio: WARNING - " + w + "\n")
-        except Exception:                                    # noqa: BLE001
-            pass
+        # ...and in the Report view (``console.say``: FreeCAD's, or the report
+        # pane of a program with no FreeCAD; nowhere in a plain-python gate).
+        for w in warnings:
+            try:
+                console.say("EMStudio: WARNING - " + w + "\n", warning=True)
+            except Exception:                                # noqa: BLE001
+                pass                # a broken log sink must not fail a solve
     if notes:
         result.meta["notes"] = list(result.meta.get("notes") or []) + notes
         # ...and in the Report view, as the openEMS notes are: the dialog's
         # copy is gone once it closes, and a scripted run has no dialog.
-        try:
-            import FreeCAD
-            for n in notes:
-                FreeCAD.Console.PrintMessage("EMStudio: " + n + "\n")
-        except Exception:                                    # noqa: BLE001
-            pass
+        for n in notes:
+            try:
+                console.say("EMStudio: " + n + "\n")
+            except Exception:                                # noqa: BLE001
+                pass                # a broken log sink must not fail a solve
     result.save_csv(os.path.join(workdir, "port_1.csv"))
     result.write_touchstone(os.path.join(workdir, "port_1.s1p"))
 

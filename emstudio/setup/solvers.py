@@ -27,7 +27,9 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 
+from emstudio import legal as _legal
 from emstudio import procutil
 import sys
 from dataclasses import dataclass, field
@@ -35,6 +37,23 @@ from dataclasses import dataclass, field
 # Import-light (stdlib only at module level), so this cannot cycle: the
 # openfoam module imports solvers strictly inside functions.
 from emstudio.setup import openfoam as _openfoam
+
+
+def wsl2_clause(lead):
+    """The WSL2 advice a Windows user of the WORKBENCH gets, after ``lead``
+    — "install FreeCAD + EMStudio inside WSL2 (Ubuntu)": every Linux recipe
+    then applies. "" for a host program without FreeCAD (``legal.HOST``):
+    whether that program's own Linux build runs under WSL2 has not been
+    measured, and advice nobody has tried is not given."""
+    if _legal.in_freecad():
+        return lead + "install FreeCAD + EMStudio inside WSL2 (Ubuntu)"
+    return ""
+
+
+def _own_interpreter_words():
+    """The Python this program runs on, in words (it cannot host openEMS's
+    wheels): FreeCAD's in the workbench, the host program's otherwise."""
+    return "{0}'s own interpreter".format(_legal.host())
 
 
 def _is_mac():
@@ -560,12 +579,7 @@ def _pref_path(key):
     Import of FreeCAD is done lazily so this module stays usable without it.
     """
     try:
-        import FreeCAD  # noqa: PLC0415  (intentional lazy import)
-    except Exception:
-        return ""
-    try:
-        params = FreeCAD.ParamGet(PREF_GROUP)
-        return params.GetString(key, "")
+        return params().GetString(key, "")
     except Exception:
         return ""
 
@@ -652,14 +666,69 @@ def _run_version_probe(path, version_args):
     openEMS, NEVER ``--version``: see the BACKENDS entry, it aborts), the
     same timeout, no console window on Windows. Raises what
     ``subprocess.run`` raises; callers decide what a failure means.
+
+    ⚠ On Linux and macOS the program gets a TMPDIR of its OWN, removed as
+    soon as it returns (2026-11-13). An ElmerSolver built with MPI answers
+    ``--version`` by starting Open MPI, and Open MPI leaves its runtime files
+    in TMPDIR every time: two ``pmix-gds-shmem.*`` files and an
+    ``ompi.<host>.<uid>/jf.*`` job folder per probe, measured — a solve
+    leaves none, so it is the probe alone. Probes run on every Detect, every
+    Browse… pick and twice per Elmer run, and the reference box's /tmp held
+    2,482 of those files and 1,231 job folders one morning. The rules are
+    :func:`_probe_tmpdir`'s.
+
+    ⚠ One case still leaves a folder: a probe of an Open MPI 4.x ElmerSolver
+    that TIMES OUT while Open MPI is starting. The kill reaches ElmerSolver
+    but not the ``orted`` it started (that runs in a session of its own),
+    which later re-creates the removed folder with ``mkdir -p`` and leaves it
+    there, empty (review, 2026-11-13: 9 of 9 kills inside the first ~0.15 s).
+    A box that slow already shows no version and refuses the pick.
     """
-    return subprocess.run(
-        [path, *version_args],
-        capture_output=True,
-        text=True,
-        creationflags=procutil.CREATE_NO_WINDOW,
-        timeout=VERSION_PROBE_TIMEOUT_S,
-    )
+    tmp = _probe_tmpdir()
+    try:
+        return subprocess.run(
+            [path, *version_args],
+            capture_output=True,
+            text=True,
+            creationflags=procutil.CREATE_NO_WINDOW,
+            timeout=VERSION_PROBE_TIMEOUT_S,
+            # None inherits this process's environment: every probe before
+            # 2026-11-13, and still every probe on Windows.
+            env=None if tmp is None else dict(os.environ, TMPDIR=tmp),
+        )
+    finally:
+        if tmp is not None:
+            # ignore_errors: a folder left behind is what every probe left
+            # before; an exception HERE would blank the version Detect shows
+            # (_probe_version swallows it) or refuse a correct Browse… pick
+            # ("The check itself failed").
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _probe_tmpdir():
+    """A new, empty folder to be one version probe's TMPDIR, or None — and
+    None means the probe inherits this process's environment, as before.
+
+    * None on Windows, where the probe is left exactly as it was. What this
+      catches is Open MPI's (PMIx's ``pmix-gds-shmem.*`` files, the
+      ``ompi.*`` session folder), and no Windows Elmer starts Open MPI: the
+      one EMStudio installs is CSC's nompi build, and CSC's mpi builds (a
+      Browse… pick, or on PATH) need MS-MPI. Most Windows programs take
+      their temp folder from TMP/TEMP, not TMPDIR.
+    * None when the folder cannot be made (the temp folder full, read-only,
+      gone): a probe is never refused for want of somewhere to tidy up.
+    * A NEW folder per call, handed to the child alone (``env=``), never set
+      in ``os.environ``: Solver Setup probes from several threads at once,
+      and a process-wide TMPDIR would reach every program any of them —
+      or anything else in this process — starts meanwhile.
+    """
+    if os.name == "nt":
+        return None
+    import tempfile
+    try:
+        return tempfile.mkdtemp(prefix="emstudio_probe_")
+    except OSError:
+        return None
 
 
 def _first_version_line(text):
@@ -1103,6 +1172,83 @@ def saved_path_note(key, source):
             "Browse… to another.".format(saved, why))
 
 
+def elmergrid_for(info):
+    """Where an Elmer run takes ElmerGrid from, for ElmerSolver ``info``
+    (``find_backend("elmer")``'s answer): ``(path, how)`` — ``how`` is
+    ``"beside"`` (in ElmerSolver's own folder), ``"PATH"``, or ``""`` with
+    ``path`` ``""`` when there is none.
+
+    ⚠ THE one rule: ``elmer.runner.find_elmergrid`` (both Elmer pipelines)
+    asks it, and Solver Setup's Elmer row says its answer
+    (``elmergrid_note``), so the row and the run cannot disagree. ElmerGrid
+    is a companion tool of the ``elmer`` backend, not a backend of its own,
+    so it has no row, no saved path and no ``EMSTUDIO_`` variable: it is
+    found relative to ElmerSolver. Until 2026-11-11 the row said nothing
+    about it: a saved ElmerSolver with no ElmerGrid in its folder read
+    "found via your saved path" while every run quietly took the PATH's
+    ElmerGrid — possibly another Elmer's (measured; AJ's call to say it).
+
+    The path is ABSOLUTE: both pipelines start ElmerGrid in the run's
+    folder (``cwd=workdir``), where a relative path is not found ("could
+    not start elmbin/ElmerGrid", measured 2026-10-20 with
+    ``EMSTUDIO_ELMER=elmbin/ElmerSolver``). Cheap — file checks and a PATH
+    search, no program is run — so the dialog asks it on the GUI thread, as
+    it asks ``saved_path_note``.
+    """
+    if info is not None and info.found:
+        # Same suffix rule as find_backend: a Windows sibling is ElmerGrid.exe,
+        # and the bare name misses it (caught live on the guided Windows
+        # install, 2026-08-04 — ElmerSolver detected, ElmerGrid "not found"
+        # while sitting in the same bin directory).
+        # The sibling is absolute because info.path is: find_backend makes
+        # every hit absolute, once, for every backend (_absolute) — not
+        # repeated here, so there is one rule to keep.
+        # It is looked for beside ElmerSolver AS FOUND, never beside a
+        # symlink's target: a folder of links (bin/ElmerSolver -> another
+        # install) keeps its ElmerGrid beside the link, and that is where
+        # this has always looked (solver_timeout 13g holds it to it).
+        suffixes = ("", ".exe") if os.name == "nt" else ("",)
+        for sfx in suffixes:
+            cand = os.path.join(os.path.dirname(info.path), "ElmerGrid" + sfx)
+            if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                return cand, "beside"
+    which = shutil.which("ElmerGrid")
+    if which:
+        # shutil.which answers relative to THIS process's folder for a
+        # relative PATH entry ("pathrel/ElmerGrid") or a bare name for an
+        # empty one, and checked the file there. Left relative it could not
+        # start from the run's folder. find_backend's own rule (a bare name
+        # included, which is why not gmsh_3d's "only with a folder part"),
+        # so an absolute answer stays exactly as PATH spelled it.
+        return _absolute(which), "PATH"
+    return "", ""
+
+
+def elmergrid_note(info):
+    """What Solver Setup's Elmer row says about ElmerGrid, for a FOUND
+    ElmerSolver ``info``: ``(lead, tail)`` — ``lead`` goes BEFORE the path
+    (a warning: the Details cell drops the MIDDLE of a long text, so a
+    warning goes first, as ``saved_path_note``'s does), ``tail`` after the
+    version. The words follow ``elmergrid_for``, the run's own lookup.
+
+    It SEARCHES PATH (``elmergrid_for``), which can stall on an unreachable
+    network folder: Solver Setup asks it in its detection sweep, off the GUI
+    thread (review, 11-11)."""
+    path, how = elmergrid_for(info)
+    if how == "beside":
+        return "", " · ElmerGrid beside it"
+    if how == "PATH":
+        return ("ElmerGrid is not beside this ElmerSolver: runs use {0} (on "
+                "PATH).".format(path), "")
+    # A SAVED ElmerSolver is used before every other: reinstalling Elmer
+    # would change nothing while it stays saved (review, 11-11).
+    fix = ("clear your saved path, or Browse… to an ElmerSolver that has "
+           "ElmerGrid beside it." if info is not None and info.source == "pref"
+           else "reinstall Elmer.")
+    return ("⚠ No ElmerGrid beside this ElmerSolver or on PATH — Elmer runs "
+            "stop at the mesh; " + fix, "")
+
+
 def _refuse(key, path, reason):
     return PathCheck(key, path, False, reason)
 
@@ -1124,11 +1270,11 @@ def _file_refusal(key, path, program=True):
     # absolute (a relative pick resolves against FreeCAD's working folder).
     if is_ephemeral_path(path) or is_ephemeral_path(os.path.abspath(path)):
         return _refuse(key, path, (
-            "{0} is inside FreeCAD's AppImage, which is mounted at a new "
+            "{0} is inside {1}'s AppImage, which is mounted at a new "
             "folder every launch, so it cannot be saved. Choose a copy "
-            "installed on the system; while FreeCAD runs from the AppImage, "
+            "installed on the system; while {1} runs from the AppImage, "
             "Detect still finds the bundled one for that session.").format(
-                path))
+                path, _legal.host()))
     if os.path.isdir(path):
         return _refuse(key, path, "{0} is a folder. Choose the program file "
                        "inside it.".format(path))
@@ -1381,9 +1527,153 @@ def check_path(key, path):
     return validate_solver_path(key, path)
 
 
-def _params():
-    import FreeCAD  # noqa: PLC0415  (only the dialog writes; it has FreeCAD)
+#: Where the saved paths live in a process with NO FreeCAD: a JSON file a host
+#: names before Solver Setup is used; None = nothing saved, nothing read.
+#: Inside FreeCAD this is never consulted — FreeCAD's own preferences are.
+PREFS_FILE = None
+
+#: Reads and saves of ``PREFS_FILE`` take turns within this process (review,
+#: 2026-11-15). A worker thread read the file — the assistant's backend check
+#: resolved its endpoint and key there at EVERY request — and a Cancel on its
+#: progress frees the window while that worker runs on, so Settings…' Save
+#: could rewrite the file in the middle of a read. Since 2026-11-16 that check,
+#: like Settings…' own Test and Fetch models (2026-11-15), resolves them as it
+#: starts, and an Ask's worker reads them only as it starts its one request,
+#: under a window-modal progress: no assistant worker reads during a Save now,
+#: so for the assistant this lock is defence in depth. On Windows a read that
+#: holds the file open makes the save's ``os.replace`` raise WinError 5, and
+#: Save stopped after one or two of its three keys (4, then 6, of 10
+#: Cancel-then-Saves with Windows' sharing rule simulated; none of 10 with this
+#: lock). Held by the five public methods — a set's whole read-modify-write, so
+#: no read falls inside one — and never inside ``_read`` / ``_write``: a check
+#: that times those times the file access alone, never a wait. Re-entrant: a
+#: method that calls another cannot deadlock itself. ``_JsonPrefs`` is built
+#: only without FreeCAD (``params``), so inside FreeCAD this lock is never
+#: taken.
+_PREFS_LOCK = threading.RLock()
+
+
+class _JsonPrefs(object):
+    """The five ``ParamGet`` calls this module and Solver Setup make, on the
+    JSON file ``PREFS_FILE``. Written whole and atomically (a temp file
+    renamed over it), so a crash mid-save never leaves half a file."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def _read(self, to_write=False):
+        """The file's settings. A file that is not there is no settings.
+        One that is there and cannot be read is no settings for a READ
+        (the caller's default answers) — but ``to_write`` says the caller
+        is about to write the whole file back, and then (2026-11-25):
+
+        * a file that cannot be OPENED (a sharing violation, a permission)
+          raises: until then it read as empty, and the save that followed
+          replaced every saved solver path and the assistant's key with the
+          one value being set;
+        * a file that opens but is not this program's JSON is first kept
+          beside itself as ``<name>.unreadable``, then replaced."""
+        import json
+        if not self.path:
+            return {}                   # (_write says there is no file named)
+        # Read as BYTES: a file that is not UTF-8 is "not this program's
+        # JSON" like any other damage, never an exception out of a read.
+        try:
+            with open(self.path, "rb") as fh:
+                raw = fh.read()
+        except FileNotFoundError:
+            return {}
+        except (OSError, TypeError):
+            if to_write:
+                raise
+            return {}
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except ValueError:                  # (UnicodeDecodeError is one)
+            data = None
+        if isinstance(data, dict):
+            return data
+        if to_write and raw.strip():
+            # Kept for its owner alone, as the settings file is (it may
+            # still hold the assistant's key).
+            try:
+                fd = os.open(self.path + ".unreadable",
+                             os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0),
+                             0o600)
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(raw)
+            except OSError:
+                pass
+        return {}
+
+    def _write(self, data):
+        import json
+        if not self.path:
+            raise RuntimeError("no preferences file named (solvers.PREFS_FILE)")
+        os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
+        tmp = self.path + ".tmp"
+        # Readable by its owner only (0600): the file can hold an API key
+        # (the assistant's AssistantApiKey), and open(…, "w") made it 0664
+        # under a 0002 umask — readable by every account on the machine.
+        # The mode is given as the temp file is CREATED, so the key is never
+        # readable in between; os.replace keeps it on the file itself. A temp
+        # file a crash left behind is removed first: O_CREAT keeps an
+        # existing file's mode. O_BINARY (Windows only): open() sets it
+        # itself, a bare os.open does not, and the C runtime would then turn
+        # every newline the text layer already wrote as "\r\n" into "\r\r\n".
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0),
+                     0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=1, sort_keys=True)
+        os.replace(tmp, self.path)
+
+    # Each public method holds ``_PREFS_LOCK`` (see there) around its file
+    # access: a worker's read and the GUI thread's save take turns.
+    def GetString(self, key, default=""):                       # noqa: N802
+        with _PREFS_LOCK:
+            v = self._read().get(key)
+        return v if isinstance(v, str) else default
+
+    def SetString(self, key, value):                            # noqa: N802
+        with _PREFS_LOCK:
+            data = self._read(to_write=True)
+            data[key] = str(value)
+            self._write(data)
+
+    def RemString(self, key):                                   # noqa: N802
+        with _PREFS_LOCK:
+            data = self._read(to_write=True)
+            if data.pop(key, None) is not None:
+                self._write(data)
+
+    def GetBool(self, key, default=False):                      # noqa: N802
+        with _PREFS_LOCK:
+            v = self._read().get(key)
+        return v if isinstance(v, bool) else default
+
+    def SetBool(self, key, value):                              # noqa: N802
+        with _PREFS_LOCK:
+            data = self._read(to_write=True)
+            data[key] = bool(value)
+            self._write(data)
+
+
+def params():
+    """Where saved solver paths live: FreeCAD's preferences inside FreeCAD
+    (exactly as before), the ``PREFS_FILE`` JSON outside it."""
+    try:
+        import FreeCAD  # noqa: PLC0415  (intentional lazy import)
+    except ImportError:
+        return _JsonPrefs(PREFS_FILE)
     return FreeCAD.ParamGet(PREF_GROUP)
+
+
+def _params():
+    return params()
 
 
 def save_path(check):
@@ -2609,8 +2899,9 @@ def _complete_openems_py_env(target, env, say):
         raise SolverError(
             "no system Python matching the bundled wheels (need one of: {0}). "
             "Install Python {1} from https://www.python.org/downloads/ and "
-            "retry — FreeCAD's own interpreter cannot host these wheels."
-            .format(", ".join(env["py_tags"]), env["py_tags"][0]))
+            "retry — {2} cannot host these wheels."
+            .format(", ".join(env["py_tags"]), env["py_tags"][0],
+                    _own_interpreter_words()))
     py, tag = found
     cp = "cp" + tag.replace(".", "")
     wheel_dir = os.path.join(target, env["wheels_dir"])
@@ -3072,9 +3363,9 @@ def install_report_text():
             b = m["info"].backend
             lines.append("  {0}: {1}".format(
                 b.label, WINDOWS_HINTS.get(b.key, b.homepage or "see documentation")))
-        lines += ["", "For the complete 6-backend experience on Windows, install "
-                      "FreeCAD + EMStudio inside WSL2 (Ubuntu) — every Linux recipe "
-                      "then applies unchanged."]
+        advice = wsl2_clause("For the complete 6-backend experience on Windows, ")
+        if advice:
+            lines += ["", advice + " — every Linux recipe then applies unchanged."]
         return "\n".join(lines)
 
     if _is_mac():
@@ -3099,7 +3390,7 @@ def install_report_text():
                       "xcode-select --install", ""]
         lines += ["Homebrew itself: https://brew.sh — Apple Silicon installs under "
                   "/opt/homebrew, Intel under /usr/local; make sure that bin "
-                  "directory is on PATH before FreeCAD starts."]
+                  "directory is on PATH before {0} starts.".format(_legal.host())]
         return "\n".join(lines)
 
     lines = ["EMStudio solver installation report", ""]

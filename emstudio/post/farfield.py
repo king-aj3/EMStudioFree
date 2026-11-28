@@ -19,6 +19,30 @@ import numpy as np
 GAIN_FLOOR_DBI = -60.0
 
 
+def pattern_quantity(ff):
+    """``"Gain"`` or ``"Directivity"``: what a pattern's dBi values ARE.
+
+    Two backends mark a directivity pattern: an openEMS deck sets
+    ``meta["eta_rad"]`` = NaN wherever it cannot measure the radiation
+    efficiency (the power budget did not close, or the port accepts too
+    little of the incident power — a badly matched band edge), and Palace's
+    parser sets ``meta["quantity"] = "directivity"`` on every pattern (it has
+    no efficiency at all). Every other pattern (NEC-2's, a measured openEMS
+    efficiency) is gain.
+    ⚠ A title that said "Gain" over a directivity pattern overstated it by
+    the efficiency the run could not measure, with nothing on screen to say
+    so: the deck's warning reached the Report view only.
+    """
+    meta = getattr(ff, "meta", None) or {}
+    if str(meta.get("quantity", "")).lower() == "directivity":
+        return "Directivity"
+    eta = meta.get("eta_rad")
+    try:
+        return "Directivity" if eta is not None and float(eta) != float(eta) else "Gain"
+    except (TypeError, ValueError):
+        return "Gain"                   # an unreadable mark is no evidence either way
+
+
 class FarFieldResult:
     """Gain pattern G(theta, phi) in dBi at one frequency."""
 

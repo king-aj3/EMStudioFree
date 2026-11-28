@@ -221,8 +221,17 @@ FROZEN_V1140 = {
     # patch, notch, horn, IFA and PIFA templates) byte-identical after.
     "dipole_open": "d4de5a971412d3b5692d7a9c74dac6b2"
                    "5a945c5a85f104f4c25c84dab9b3a8c9",
-    "patch_template": "2bc048296eea763a3f0201ecdc033799"
-                      "30ed138335189e0f6a6a727a88cc56eb",
+    # ⚠ RE-PINNED 2026-11-08, deliberately: the band-edge gain fix (no
+    # "gain" where the port accepts too little power to measure the
+    # efficiency — writer.accepted_floor) changed every openEMS deck WITH A
+    # FAR FIELD by one block of lines, and the patch template has one. Proved
+    # with tools/deck_snapshot.py: 12 of 14 openEMS cases moved, all by the
+    # same lines, on 0.21.2 and 1.1.4, NEC-2 / Elmer / Palace and the decks
+    # without a far field byte-identical (PROJECT_MEMORY 2026-11-08). The
+    # dipole has no far field and keeps v1.14.0's hash. Measured twice, in
+    # two folders: the hash does not depend on the path.
+    "patch_template": "e3978f62c7a0ecc98b8ff0e3bad6772b"
+                      "6f7ae9bc77846cabf51e5f6eea1a3b4e",
 }
 
 

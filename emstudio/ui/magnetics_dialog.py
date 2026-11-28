@@ -10,7 +10,12 @@ from __future__ import annotations
 
 import os
 
-from PySide import QtCore, QtGui, QtWidgets
+try:
+    from PySide import QtCore, QtGui, QtWidgets
+except ImportError:
+    # ``PySide`` is FreeCAD's own wrapper module; outside FreeCAD the same
+    # names come from PySide6. Inside FreeCAD the try always succeeds.
+    from PySide6 import QtCore, QtGui, QtWidgets
 
 
 class MagneticsResultsDialog(QtWidgets.QDialog):
@@ -58,17 +63,42 @@ class MagneticsResultsDialog(QtWidgets.QDialog):
         close_btn.clicked.connect(self.accept)
         buttons.addWidget(close_btn)
         layout.addLayout(buttons)
+        # ⚠ Enter presses NO button here (found 11-21): Qt's own pick, with no
+        # default set, was Show Fields in 3D, so a stray Enter loaded the field into the document.
+        # A results box has nothing to type that Enter could finish; a button
+        # holding the focus answers Space. Every push button, as the antenna
+        # results; one made after this line must set this itself.
+        for b in self.findChildren(QtWidgets.QPushButton):
+            b.setAutoDefault(False)
+
+    def _fields_case(self):
+        """The case Show Fields in 3D draws — the lowest-frequency all-coils
+        case — and its label; ``(None, None)`` when the run has none."""
+        sweeps = self.result.sweep_cases()
+        if not sweeps:
+            return None, None
+        case = sweeps[0]
+        return case, "Magnetics fields ({0:.4g} Hz)".format(case["freq_hz"])
 
     def _show_fields(self):
-        import FreeCAD
+        try:
+            import FreeCAD
+        except ImportError:
+            # No FreeCAD in the process: a program that shows this dialog
+            # without it may hand ``results_dialog.viewer`` its own 3-D view,
+            # as for the antenna results' Show in 3D View. With none, this
+            # fails as it always did. Inside FreeCAD the import succeeds.
+            from emstudio.ui import results_dialog
+
+            if results_dialog.viewer is None:
+                raise
+            return self._show_in_viewer(results_dialog.viewer)
 
         from emstudio.post import vtk_out
 
-        sweeps = self.result.sweep_cases()
-        if not sweeps:
+        case, label = self._fields_case()
+        if case is None:
             return
-        case = sweeps[0]
-        label = "Magnetics fields ({0:.4g} Hz)".format(case["freq_hz"])
         try:
             vtk_out.show_in_freecad(case["vtu"], label)
             if FreeCAD.GuiUp:
@@ -76,6 +106,30 @@ class MagneticsResultsDialog(QtWidgets.QDialog):
 
                 FreeCADGui.SendMsgToActiveView("ViewFit")
         except Exception as exc:  # noqa: BLE001 — display is best-effort
+            QtWidgets.QMessageBox.warning(
+                self, "EMStudio", "Could not load the VTU:\n{0}".format(exc))
+
+    def _show_in_viewer(self, v):
+        """``_show_fields`` with no FreeCAD, into the handed-over view (see
+        ``results_dialog.viewer``): the same file and label, drawn as
+        ``vtk_out.show_in_freecad`` has FreeCAD draw it (opaque; the view
+        colours by the file's first field, as FreeCAD picks it), then
+        fitted, as ViewFit. One set at a time: a second press REPLACES the
+        first, as Show in 3D View does there — that view has no tree to
+        delete an old overlay from. A missing or unreadable file is said as
+        FreeCAD 1.1.4 says it (its pipeline's read raises — it asks the same
+        two things; measured 2026-11-10). VTK's own reader would say nothing."""
+        case, label = self._fields_case()
+        if case is None:
+            return
+        try:
+            vtu = case["vtu"] or ""
+            if not (os.path.isfile(vtu) and os.access(vtu, os.R_OK)):
+                raise OSError("File to load not existing or not readable")
+            v.clear()
+            v.show(case["vtu"], label)
+            v.fit()
+        except Exception as exc:  # noqa: BLE001 — display is best-effort, as there
             QtWidgets.QMessageBox.warning(
                 self, "EMStudio", "Could not load the VTU:\n{0}".format(exc))
 

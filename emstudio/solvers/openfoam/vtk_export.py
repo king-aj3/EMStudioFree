@@ -56,6 +56,7 @@ import subprocess
 import threading
 import time
 
+from emstudio import legal as _legal
 from emstudio import procutil
 from emstudio.solvers.base import SolverError, SolverJob, current_cancel_scope
 
@@ -285,7 +286,7 @@ class _WslStops:
                         "this conversion was not started: that stop ends "
                         "every foamToVTK in the distro by name, this one "
                         "included. Try again in a moment, or restart "
-                        "FreeCAD.".format(wait_s))
+                        "{1}.".format(wait_s, _legal.host()))
                 self._cond.wait(min(left, _WAIT_POLL_S))
             return self.sent
 

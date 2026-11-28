@@ -16,7 +16,13 @@ locations / frequencies / ground are user-supplied; no specific sites referenced
 
 from __future__ import annotations
 
-from PySide import QtGui, QtWidgets
+try:
+    from PySide import QtGui, QtWidgets
+except ImportError:
+    # ``PySide`` is FreeCAD's own wrapper module; outside FreeCAD the same
+    # names come from PySide6. Inside FreeCAD the try always succeeds (0.21's
+    # wrapper over PySide2, 1.x's over PySide6), so nothing there changes.
+    from PySide6 import QtGui, QtWidgets
 
 import matplotlib
 
@@ -161,6 +167,17 @@ class MultiStationDialog(QtWidgets.QDialog):
         self._model_changed()
         self._refresh_wanted()
         self._compute()
+        # ⚠ Enter presses NO button here (found 11-21). With no default set,
+        # Qt made the first auto-default push button in the focus chain the
+        # default as the dialog was shown — "+ station" — so Enter, typed to
+        # finish a number, ADDED A STATION ROW, which then went into the next
+        # result. Compute contours would be the natural default, but its cost
+        # is set by the inputs — 0.16 s to over a minute (measured), with no
+        # Cancel — so a stray Enter could freeze the window: it stays a
+        # deliberate click (or Space). Every push button, so none can take
+        # the role; one made after this line must set this itself.
+        for b in self.findChildren(QtWidgets.QPushButton):
+            b.setAutoDefault(False)
 
     # ---------------- helpers ----------------
     def _spin(self, form, label, value, suffix, lo, hi, decimals=3):
@@ -358,7 +375,17 @@ class MultiStationDialog(QtWidgets.QDialog):
             lo, hi = prot - 20, prot + 20
         lo = min(lo, prot - 1.0)
         hi = max(hi, prot + 1.0)
-        cmap = matplotlib.cm.get_cmap("RdYlGn").copy()
+        # ⚠ matplotlib 3.11 REMOVED cm.get_cmap (measured 2026-11-13: with
+        # 3.11.2 this view's Compute raised AttributeError inside its slot and
+        # left a blank plot under a stale read-out); FreeCAD's 3.6.3 and 3.10.8
+        # still have it. colormaps[] (>= 3.5) is the same registered map — the
+        # same colours — on every version (results_dialog's shim; the field and
+        # best-server views below take it the same way).
+        try:
+            from matplotlib import colormaps
+            cmap = colormaps["RdYlGn"].copy()
+        except ImportError:                    # matplotlib < 3.5
+            cmap = matplotlib.cm.get_cmap("RdYlGn").copy()
         cmap.set_bad(alpha=0.0)
         try:
             norm = TwoSlopeNorm(vmin=lo, vcenter=prot, vmax=hi)
@@ -381,7 +408,11 @@ class MultiStationDialog(QtWidgets.QDialog):
         res = self._result
         extent = self._extent(res.lats, res.lons)
         g = np.ma.masked_invalid(res.grid(metric))
-        cmap = matplotlib.cm.get_cmap("jet").copy()
+        try:                                   # matplotlib 3.11: see _draw_du
+            from matplotlib import colormaps
+            cmap = colormaps["jet"].copy()
+        except ImportError:                    # matplotlib < 3.5
+            cmap = matplotlib.cm.get_cmap("jet").copy()
         cmap.set_bad(alpha=0.0)
         im = ax.imshow(g, origin="lower", extent=extent, cmap=cmap, aspect="auto",
                        interpolation="bilinear")
@@ -396,7 +427,11 @@ class MultiStationDialog(QtWidgets.QDialog):
         extent = self._extent(bs["lats"], bs["lons"])
         srv = np.ma.masked_less(bs["server"], 0)
         k = bs["meta"]["n_stations"]
-        base = matplotlib.cm.get_cmap("tab10")
+        try:                                   # matplotlib 3.11: see _draw_du
+            from matplotlib import colormaps
+            base = colormaps["tab10"]
+        except ImportError:                    # matplotlib < 3.5
+            base = matplotlib.cm.get_cmap("tab10")
         cmap = ListedColormap([base(i % 10) for i in range(max(k, 1))])
         cmap.set_bad(alpha=0.0)
         im = ax.imshow(srv, origin="lower", extent=extent, cmap=cmap, aspect="auto",

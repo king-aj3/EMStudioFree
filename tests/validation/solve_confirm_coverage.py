@@ -134,6 +134,11 @@ _NOT_A_SOLVE = {
         "geometry marshalling only -- fs.build() derives the wire model and then "
         "tells the user to press Run Solver, so it PRECEDES a solve rather than "
         "being one. The solve it leads to is gated at _RunSolver.Activated.",
+    ("emstudio/ui/licence_dialog.py", "LicenceDialog", "_install"):
+        "licence-key verification by the paid module (one HTTPS request to "
+        "the store, or none for an offline key) -- no solver backend, no "
+        "estimate history; off the GUI thread so an offline computer does "
+        "not freeze while it waits.",
     ("emstudio/ui/assistant_dock.py", "AssistantDock", "_run_preflight"):
         "LLM endpoint reachability probe -- no solver backend, no estimate history.",
     ("emstudio/ui/assistant_dock.py", "AssistantDock", "_on_ask"):
@@ -162,6 +167,39 @@ _NOT_A_SOLVE = {
         "foamToVTK conversion of the case this dialog just solved (the solve "
         "itself was confirmed) -- not a solve.",
 }
+
+
+#: A module may also name its OWN exempt functions, beside the code, as a
+#: top-level literal ``NOT_A_SOLVE = {("Class", "function"): "reason", ...}``
+#: — read here from its source (never imported) and held to the same rules
+#: as the list above: each has a reason, and is stale once its function stops
+#: launching. WHY a second place (2026-11-12): code the free export leaves out
+#: keeps its exemptions out of it too — this gate is exported, and a central
+#: entry would publish the name of a file the free tree does not have.
+_LOCAL_NAME = "NOT_A_SOLVE"
+
+
+def _local_exemptions(src, rel):
+    """``{(rel, class, function): reason}`` a module declares in
+    ``NOT_A_SOLVE``; raises ``ValueError`` on one that is not a literal
+    mapping of ``(class, function)`` to a non-empty reason."""
+    out = {}
+    for node in ast.parse(src).body:
+        if not (isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == _LOCAL_NAME for t in node.targets)):
+            continue
+        try:
+            table = ast.literal_eval(node.value)
+        except ValueError:
+            raise ValueError("{0}: {1} is not a literal".format(rel, _LOCAL_NAME)) from None
+        for key, why in dict(table).items():
+            if not (isinstance(key, tuple) and len(key) == 2
+                    and all(isinstance(k, str) for k in key)
+                    and isinstance(why, str) and why.strip()):
+                raise ValueError("{0}: {1} entry {2!r} needs (class, function) and a "
+                                 "reason".format(rel, _LOCAL_NAME, key))
+            out[(rel,) + key] = why
+    return out
 
 
 #: The known answer: Run Solver's Elmer and Palace launches, each after the
@@ -640,6 +678,7 @@ def main():
     print("EMStudio solve-confirm coverage gate")
     errors, records, all_refs = [], {}, set()
     scanned_files = set()
+    allow = dict(_NOT_A_SOLVE)
     for tree_name in _TREES:
         root = os.path.join(_ROOT, tree_name)
         if not os.path.isdir(root):
@@ -649,6 +688,12 @@ def main():
             err, recs, refs = _scan(path, rel)
             if err:
                 errors.append(err)
+            else:
+                with open(path, encoding="utf-8") as fh:
+                    try:
+                        allow.update(_local_exemptions(fh.read(), rel))
+                    except ValueError as exc:
+                        errors.append(str(exc))
             records.update(recs)
             all_refs |= {(rel, ln) for ln in refs}
             scanned_files.add(rel)
@@ -660,7 +705,7 @@ def main():
     n_sites = len(read_calls)
     print("solve-confirm coverage: {0} files, {1} launch site(s) in {2} "
           "function(s), {3} allowlisted".format(
-              len(scanned_files), n_sites, len(records), len(_NOT_A_SOLVE)))
+              len(scanned_files), n_sites, len(records), len(allow)))
 
     check("every .py under emstudio/ and pro/ parses (a file the scan cannot "
           "read is a launch it cannot see)", not errors, "; ".join(errors))
@@ -701,6 +746,18 @@ def main():
             wrong.append("{0}: {1} (want {2})".format(
                 label, sorted(verdict) or "clean", sorted(want) or "clean"))
     n_flag = sum(1 for _l, w, _s in _KNOWN_ANSWERS if w)
+    # The module-declared exemptions are read — and one with no reason is
+    # refused — or a module could silence a real solve by declaring it.
+    planted = ('x = 1\nNOT_A_SOLVE = {("Dlg", "_go"): "a probe, not a solve"}\n')
+    try:
+        read = _local_exemptions(planted, "emstudio/ui/zz.py")
+        bare = _local_exemptions('NOT_A_SOLVE = {("Dlg", "_go"): " "}\n', "z")
+    except ValueError:
+        bare = "refused"
+    check("known answers: a module's own NOT_A_SOLVE is read ({0}), and one "
+          "with no reason refused".format(read),
+          read == {("emstudio/ui/zz.py", "Dlg", "_go"): "a probe, not a solve"}
+          and bare == "refused", repr(bare))
     check("known answers: {0} made-up launch shapes flagged and {1} clean "
           "ones passed, each as expected (the guard and reach detectors work, "
           "not only the product)".format(n_flag, len(_KNOWN_ANSWERS) - n_flag),
@@ -709,7 +766,7 @@ def main():
     # One check per launching function that is NOT allowlisted: an acted-on
     # guard must run before every launch in it, on every path.
     for key in sorted(records):
-        if key in _NOT_A_SOLVE:
+        if key in allow:
             continue
         lines, unguarded, _guards = records[key]
         check("{0} {1}.{2}: an acted-on {3} runs before each of its {4} "
@@ -733,12 +790,12 @@ def main():
     # time this gate was exported.) An entry is stale only when its file IS
     # present and its function has stopped calling the launcher; an absent file
     # means the entry does not apply to this tier, and prints no check.
-    for key in sorted(_NOT_A_SOLVE):
+    for key in sorted(allow):
         if key[0] not in scanned_files:
             continue
         check("allowlist: {0} {1}.{2} still calls {3} (not a solve: {4})"
               .format(key[0], key[1], key[2], _LAUNCHER,
-                      _NOT_A_SOLVE[key].split(" -- ")[0]),
+                      allow[key].split(" -- ")[0]),
               key in records, "" if key in records else
               "it no longer launches -- remove the entry")
 

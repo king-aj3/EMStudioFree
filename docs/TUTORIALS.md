@@ -1700,7 +1700,8 @@ mismatch. Those are different failures with different fixes.
 **What it measured.** The contiguous constant-R diplexer holds its composite
 input impedance to **under 1e-6 Ω at every order n = 1…7**. The non-contiguous
 design assembles to **0.112 dB insertion loss, VSWR 1.38 and 34.8 dB of port
-isolation**. The finite-Q path is anchored to the standard midband estimate
+isolation** (at 144 MHz, on a 144/439 MHz split whose arm corners are 200 and
+320 MHz, n = 5). The finite-Q path is anchored to the standard midband estimate
 `IL ≈ 4.343·Σg/(Q_res·FBW)`: **0.7 % agreement at Q 100, improving to 0.02 % at
 Q 5000** — the convergence signature of a first-order formula rather than a
 fitted constant.

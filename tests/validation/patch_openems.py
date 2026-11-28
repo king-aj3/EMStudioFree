@@ -75,6 +75,17 @@ def main():
         o for o in ana.Group if getattr(o, "EMStudioType", "") == "EMStudio::SolverOpenEMS"
     ][0]
 
+    # Two patterns, from one recording (no extra run): 2.0 GHz, inside the
+    # pulse's band but where this patch accepts only ~1.5 % of the incident
+    # power, and the 2.435 GHz resonance. The DEFAULT pattern
+    # (``result.farfield``, the second of two) is the resonance — the
+    # best-match pattern these gain checks always judged; the mismatched one
+    # is for _band_edge_checks. (Not the sweep's 1 GHz edge: the pulse is
+    # 20 dB down there and nf2ff's radiated power comes out negative, so there
+    # is no directivity either.)
+    solver.PatternFrequencies = 2
+    solver.PatternFreqStart = "2.0 GHz"
+    solver.PatternFreqStop = "2.435 GHz"
     result = openems.run(ana, solver)
 
     f_min, s11_min = result.min_s11()
@@ -101,8 +112,55 @@ def main():
         check("peak near boresight (theta <= 30 or >= 150 deg)",
               th_peak <= 30.0 or th_peak >= 150.0, "theta={0:.0f}".format(th_peak))
 
+    _band_edge_checks(np, solver, result)
     _nearfield_checks(FreeCAD, np, doc, solver, result)
     return _verdict()
+
+
+def _band_edge_checks(np, solver, result):
+    """No gain where the run cannot measure the efficiency (2026-11-08).
+
+    Where the port accepts too little of the incident power, the efficiency
+    P_rad / P_acc is noise — on the example patch's band edge (0.1 %) it came
+    out 0.24, 0.39, 0.48 or negative run to run, and the "gain" 13.7 dB apart
+    (writer.accepted_floor). At 2.0 GHz this patch accepts ~1.5 %, below the
+    20 % floor of the default -40 dB: the pattern must be DIRECTIVITY, marked,
+    labelled and explained. At the resonance it must stay a measured gain.
+    """
+    from emstudio.post.farfield import pattern_quantity
+    from emstudio.solvers.openems import writer
+
+    ffs = sorted(getattr(result, "farfields", None) or [], key=lambda f: f.freq)
+    check("two patterns: mismatched (2.0 GHz) and resonance", len(ffs) == 2,
+          ", ".join("%.4g GHz" % (f.freq / 1e9) for f in ffs))
+    if len(ffs) != 2:
+        return
+    floor = writer.accepted_floor(solver)
+    lo, mid = ffs[0], ffs[1]
+    acc_lo = lo.meta.get("accepted_frac", float("nan"))
+    check("the mismatched pattern records how little the port accepts: below the floor",
+          acc_lo < floor, "%.3g %% < %.3g %%" % (100.0 * acc_lo, 100.0 * floor))
+    eta_lo = lo.meta.get("eta_rad", 0.0)
+    d_lo = lo.meta.get("directivity_dbi", float("nan"))
+    check("...and is DIRECTIVITY there: no efficiency, peak = D",
+          eta_lo != eta_lo and abs(lo.peak()[0] - d_lo) < 1e-6,
+          "eta %r, peak %.4f vs D %.4f dBi" % (eta_lo, lo.peak()[0], d_lo))
+    check("...labelled Directivity (the dialog, the PDF)",
+          pattern_quantity(lo) == "Directivity", pattern_quantity(lo))
+    eta_mid = mid.meta.get("eta_rad", float("nan"))
+    d_mid = mid.meta.get("directivity_dbi", float("nan"))
+    g_want = d_mid + 10.0 * np.log10(eta_mid) if eta_mid > 0 else float("nan")
+    check("the resonance keeps a MEASURED gain: 0 < eta <= 1, peak = D + 10 log10(eta)",
+          0.0 < eta_mid <= 1.0 and mid.meta.get("accepted_frac", 0.0) >= floor
+          and abs(mid.peak()[0] - g_want) < 1e-6,
+          "%.4g GHz: eta %.4f, peak %.4f vs %.4f dBi" % (
+              mid.freq / 1e9, eta_mid, mid.peak()[0], g_want))
+    check("...labelled Gain", pattern_quantity(mid) == "Gain", pattern_quantity(mid))
+    notes = [n for n in result.meta.get("notes", []) if "DIRECTIVITY, not gain" in n]
+    check("the result says which patterns are directivity, and why",
+          len(notes) == 1 and "accepts only" in notes[0]
+          and "at %.4g GHz is" % (lo.freq / 1e9) in notes[0],
+          (notes[0][:160] if notes else "no note"))
 
 
 def _nearfield_checks(FreeCAD, np, doc, solver, result):

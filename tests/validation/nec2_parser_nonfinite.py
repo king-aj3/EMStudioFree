@@ -1080,42 +1080,38 @@ def _writer_refusal(_parser):
           not off, "; ".join(off) if off else
           "{0} cases".format(len(cases)))
 
-    # 8.2 — wired in FIRST. build_wire_model_multi reads the sweep through
-    # emstudio.objects.analysis, which imports FreeCAD; a stand-in module
-    # with the same one function lets this run in CI. The analysis and the
-    # solver are bare: a refusal anywhere later (after the ports, or after
-    # lam_min = C0 / f2) would meet them first and fail differently, which is
-    # also how the in-range control proves the stand-in reached the writer.
-    key = "emstudio.objects.analysis"
-    saved = sys.modules.get(key)
-    stub = types.ModuleType(key)
+    # 8.2 — wired in FIRST. build_wire_model_multi reads the sweep with
+    # emstudio.model.snapshot.freq_range_hz, which is FreeCAD-free (since
+    # 2026-11-02; until then it went through emstudio.objects.analysis, which
+    # imports FreeCAD, and this check stood a stand-in module in for it): a
+    # bare analysis carrying the three properties it reads is all it takes.
+    # The analysis and the solver are bare: a refusal anywhere later (after
+    # the ports, or after lam_min = C0 / f2) would meet them first and fail
+    # differently, which is also how the in-range control proves the bare
+    # analysis reached the writer.
+    class _Hz(object):
+        def __init__(self, hz):
+            self.hz = hz
 
-    class _Analysis(object):
-        @staticmethod
-        def freq_range_hz(obj):
-            return obj.sweep
+        def getValueAs(self, unit):                          # noqa: N802
+            assert unit == "Hz", unit
+            return self.hz
 
-    stub.Analysis = _Analysis
     got = {}
-    sys.modules[key] = stub
-    try:
-        for label, sweep in (("0 Hz start", (0.0, 70e6, 3)),
-                             ("in range", (140e6, 160e6, 3))):
-            ana = types.SimpleNamespace(sweep=sweep, Label="gate")
-            try:
-                writer.build_wire_model_multi(ana, None)
-                got[label] = "RETURNED"
-            except writer.SweepModelError as exc:
-                got[label] = ("SweepModelError" if isinstance(
-                    exc, writer.WireModelError) else "not a WireModelError")
-                got[label + " text"] = str(exc)
-            except Exception as exc:                         # noqa: BLE001
-                got[label] = type(exc).__name__
-    finally:
-        if saved is None:
-            sys.modules.pop(key, None)
-        else:
-            sys.modules[key] = saved
+    for label, sweep in (("0 Hz start", (0.0, 70e6, 3)),
+                         ("in range", (140e6, 160e6, 3))):
+        ana = types.SimpleNamespace(FrequencyStart=_Hz(sweep[0]),
+                                    FrequencyStop=_Hz(sweep[1]),
+                                    FrequencyPoints=sweep[2], Label="gate")
+        try:
+            writer.build_wire_model_multi(ana, None)
+            got[label] = "RETURNED"
+        except writer.SweepModelError as exc:
+            got[label] = ("SweepModelError" if isinstance(
+                exc, writer.WireModelError) else "not a WireModelError")
+            got[label + " text"] = str(exc)
+        except Exception as exc:                             # noqa: BLE001
+            got[label] = type(exc).__name__
     check("build_wire_model_multi refuses a 0 Hz sweep FIRST, as a "
           "SweepModelError (a WireModelError), and an in-range sweep gets "
           "past it",

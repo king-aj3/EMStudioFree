@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import math
 
+from emstudio.geometry import kernel
 from emstudio.objects import query
 
 C0 = 299792458.0  # m/s
@@ -174,18 +175,18 @@ def sweep_refusal(f1_hz, f2_hz):
 
 
 def _is_straight(edge):
-    return type(edge.Curve).__name__ == "Line"
+    return kernel.is_line(edge)
 
 
 def _achieved_deflection_mm(edge, pts):
     """How far the chords ACTUALLY stray from the curve, in mm."""
-    import Part
-
     worst = 0.0
     for a, b in zip(pts[:-1], pts[1:]):
-        mid = a.add(b).multiply(0.5)
+        # (a + b) * 0.5 is a.add(b).multiply(0.5), the spelling before the
+        # kernel move: the same two IEEE operations per component.
+        mid = (a + b) * 0.5
         try:
-            worst = max(worst, edge.distToShape(Part.Vertex(mid))[0])
+            worst = max(worst, kernel.point_distance(edge, mid))
         except Exception:                                    # noqa: BLE001
             return float("inf")        # cannot verify -> treat as a failure
     return worst
@@ -213,13 +214,13 @@ def _discretize_within(edge, defl_mm, tol=1.5):
     best = None
     attempts = [("Deflection", {"Deflection": defl_mm}),
                 ("QuasiDeflection", {"QuasiDeflection": defl_mm})]
-    n_est = max(2, int(math.ceil(edge.Length / max(defl_mm * 4.0, 1e-9))))
+    n_est = max(2, int(math.ceil(kernel.length(edge) / max(defl_mm * 4.0, 1e-9))))
     for mult in (1, 2, 4, 8):
         attempts.append(("Number", {"Number": min(n_est * mult, 20000)}))
 
     for _name, kw in attempts:
         try:
-            pts = edge.discretize(**kw)
+            pts = kernel.discretize(edge, **kw)
         except Exception:                                    # noqa: BLE001
             continue
         if not pts or len(pts) < 2:
@@ -233,7 +234,7 @@ def _discretize_within(edge, defl_mm, tol=1.5):
     if best is None:
         raise WireModelError(
             "could not discretize curved edge (length {0:.4g} mm)".format(
-                edge.Length))
+                kernel.length(edge)))
     got, pts = best
     raise WireModelError(
         "a curved edge could not be represented within {0:.4g} mm of the "
@@ -285,7 +286,7 @@ def _edge_chords(edge, radius_m, lam_min_m):
     if len(pts) < 2:
         raise WireModelError(
             "could not discretize curved edge (length {0:.4g} mm)".format(
-                edge.Length))
+                kernel.length(edge)))
 
     max_chord_m = lam_min_m / 10.0
     out = []
@@ -2789,7 +2790,7 @@ def _iter_material_edges(analysis, with_polyline_flag=False,
             if shape is None:
                 continue
             if sub == "":  # whole object: take all its edges
-                edges = shape.Edges
+                edges = kernel.edges(shape)
                 poly = len(edges) > 1
                 for i, edge in enumerate(edges):
                     key = _edge_key(link_obj, "Edge{0}".format(i + 1))
@@ -2809,7 +2810,7 @@ def _port_edge_key(port):
     for link_obj, shape, sub in query.resolved_references(port):
         if sub.startswith("Edge"):
             return _edge_key(link_obj, sub)
-        if sub == "" and shape is not None and len(shape.Edges) == 1:
+        if sub == "" and shape is not None and len(kernel.edges(shape)) == 1:
             return _edge_key(link_obj, "Edge1")
     # An error is only useful if it says what to DO. This one used to name the
     # symptom and stop, and a real user hit it on a solid coil, had nothing to
@@ -2827,8 +2828,8 @@ def _port_edge_key(port):
         # Face1 resolves to a Face, which has no .Solids, so testing only the
         # sub-shape misses the very case this message exists for.
         parent = getattr(link_obj, "Shape", None)
-        if (shape is not None and getattr(shape, "Solids", None)) or \
-                (parent is not None and getattr(parent, "Solids", None)):
+        if (shape is not None and kernel.solids(shape)) or \
+                (parent is not None and kernel.solids(parent)):
             solid_obj = name
     got = ", ".join(what) or "nothing"
     if solid_obj:
@@ -2861,7 +2862,7 @@ def _tl_edge_keys(tl):
     for link_obj, shape, sub in query.resolved_references(tl):
         if sub.startswith("Edge"):
             keys.append(_edge_key(link_obj, sub))
-        elif sub == "" and shape is not None and len(shape.Edges) == 1:
+        elif sub == "" and shape is not None and len(kernel.edges(shape)) == 1:
             keys.append(_edge_key(link_obj, "Edge1"))
     if len(keys) != 2:
         raise WireModelError(
@@ -3821,7 +3822,7 @@ def _load_edge_key(load):
     link_obj, shape, sub = refs[0]
     if sub.startswith("Edge"):
         return _edge_key(link_obj, sub)
-    if sub == "" and shape is not None and len(shape.Edges) == 1:
+    if sub == "" and shape is not None and len(kernel.edges(shape)) == 1:
         return _edge_key(link_obj, "Edge1")
     name = getattr(link_obj, "Label", "?")
     if sub.startswith("Vertex"):
@@ -3837,7 +3838,7 @@ def _load_edge_key(load):
             "length — that edge can be it).".format(load.Label, name, sub))
     what = "{0}:{1}".format(name, sub) if sub else (
         "the whole of '{0}' ({1} edges)".format(
-            name, len(shape.Edges) if shape is not None else 0))
+            name, len(kernel.edges(shape)) if shape is not None else 0))
     raise LoadModelError(
         "load '{0}' must reference ONE wire EDGE for NEC-2, but it references "
         "{1}.\n\n"
@@ -3849,7 +3850,7 @@ def _load_edge_key(load):
 def _load_spec(load):
     """The validated values of one load, as a dict, or a WireModelError that
     says which value is wrong and why."""
-    from emstudio.objects import load as load_mod
+    from emstudio.objects import load_circuit as load_mod
 
     lt, r, l, c, x = load_mod.load_values(load)
     if lt not in load_mod.NEC_LD_TYPE:
@@ -4237,7 +4238,7 @@ def load_notes(loads, sweep=None):
     """Plain-English lines for the results pane, one per load, then one per
     FIELD of it that looks like a unit slip (:func:`load_unit_slips`), then
     one caveat per Fixed R + jX load on a multi-point sweep."""
-    from emstudio.objects import load as load_mod
+    from emstudio.objects import load_circuit as load_mod
 
     notes = []
     f1, f2, npts = sweep if sweep else (None, None, 1)
@@ -4437,9 +4438,9 @@ def build_wire_model_multi(analysis, solver, engine=None):
     * a sweep starting or stopping at or below 0 Hz is refused
       (:class:`SweepModelError`, see :func:`sweep_refusal`).
     """
-    from emstudio.objects.analysis import Analysis
+    from emstudio.model import snapshot
 
-    f1, f2, npts = Analysis.freq_range_hz(analysis)
+    f1, f2, npts = snapshot.freq_range_hz(analysis)
     # FIRST, before anything reads the sweep: lam_min below divides by f2,
     # and every deck built from here writes f1..f2 onto its FR card. A sweep
     # NEC-2 cannot solve is refused here rather than run (see sweep_refusal).
@@ -4508,15 +4509,16 @@ def build_wire_model_multi(analysis, solver, engine=None):
         needs_center = ((key in feed_keys) or (key in tl_keys)
                         or (key in load_specs))
         if key in load_specs:
-            m = edge.valueAt((edge.FirstParameter + edge.LastParameter) / 2.0)
+            t0, t1 = kernel.parameter_range(edge)
+            m = kernel.value_at(edge, (t0 + t1) / 2.0)
             edge_mids[key] = (m.x * MM_TO_M, m.y * MM_TO_M, m.z * MM_TO_M)
 
         straight = _is_straight(edge)
         if straight:
             # UNCHANGED PATH — every existing model must produce the identical
             # card it did before curved edges were supported (frozen decks).
-            v1 = edge.Vertexes[0].Point
-            v2 = edge.Vertexes[-1].Point
+            ends = kernel.vertex_points(edge)
+            v1, v2 = ends[0], ends[-1]
             pieces = [((v1.x * MM_TO_M, v1.y * MM_TO_M, v1.z * MM_TO_M),
                        (v2.x * MM_TO_M, v2.y * MM_TO_M, v2.z * MM_TO_M))]
             # A LONE straight wire keeps the 3-segment floor: it is a whole
@@ -4552,7 +4554,8 @@ def build_wire_model_multi(analysis, solver, engine=None):
         # there is read off the snapped figures, the line rule's own test).
         fed_piece = 0
         if needs_center and len(pieces) > 1:
-            mid = edge.valueAt((edge.FirstParameter + edge.LastParameter) / 2.0)
+            t0, t1 = kernel.parameter_range(edge)
+            mid = kernel.value_at(edge, (t0 + t1) / 2.0)
             mid_m = (mid.x * MM_TO_M, mid.y * MM_TO_M, mid.z * MM_TO_M)
             fed_piece = min(
                 range(len(pieces)),
@@ -4598,7 +4601,7 @@ def build_wire_model_multi(analysis, solver, engine=None):
         # its seam as a foot (_edge_bases, _curve_feet, _stacked_on_ground).
         # Its seam stays a drawn vertex (edge_ends) for everything else: the
         # ground snap, the connection check and the junction words.
-        closed = not straight and edge.isClosed()
+        closed = not straight and kernel.is_closed(edge)
         if closed:
             for idx in range(first_piece, len(wires)):
                 wires[idx]["closed_edge"] = True

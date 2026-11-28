@@ -25,6 +25,7 @@ from __future__ import annotations
 import importlib
 import os
 import sys
+import threading
 import zipfile
 
 import FreeCAD
@@ -134,6 +135,11 @@ class LicenceDialog(QtWidgets.QDialog):
         super().__init__(parent)
         self.setWindowTitle("EMStudio Pro — install and activate")
         self.setMinimumWidth(640)
+        #: True while ONE request to the paid module's licence is in flight
+        #: off the GUI thread (a check or a key's verification), and the
+        #: check asked for meanwhile, to run when it ends — see _check_then.
+        self._flight = False
+        self._queued = None
         self._build_ui()
         self._refresh_status()
 
@@ -218,15 +224,18 @@ class LicenceDialog(QtWidgets.QDialog):
             # corrupt/partial Pro install also lands here as "not installed",
             # acceptable because reinstalling the zip fixes that state too,
             # and the pro import chain is stdlib-only so no third-party dep
-            # can fake this. No gate executes this branch (nothing in tests/
-            # imports licence_dialog); safe because no answer is computed
-            # here for a wrong one to hide in.
+            # can fake this. No gate executes this branch (gui_smoke's check
+            # of this dialog stands the paid module in); safe because no
+            # answer is computed here for a wrong one to hide in.
             self.status.setText(
                 "<b>Status:</b> Pro is not installed. "
                 "Install the zip below to add it.")
             self.remove_btn.setEnabled(False)
             return
-        ok, why = licence.check()
+        self.remove_btn.setEnabled(True)
+        self._check_then(licence, self._show_status)
+
+    def _show_status(self, ok, why):
         if ok:
             self.status.setText(
                 "<b>Status:</b> Pro is installed and <b>active</b> ({0}).".format(why))
@@ -234,7 +243,82 @@ class LicenceDialog(QtWidgets.QDialog):
             self.status.setText(
                 "<b>Status:</b> Pro is installed but <b>not active</b> — {0}. "
                 "Enter your licence key below.".format(why))
-        self.remove_btn.setEnabled(True)
+
+    def _check_then(self, licence, then):
+        """``licence.check()`` OFF the GUI thread, then ``then(ok, why)`` on it.
+
+        A Gumroad activation is re-verified online when its last check is
+        old, and that request waits up to 8 s for an answer: run here on the
+        GUI thread (until 2026-11-25) it froze this dialog — and FreeCAD
+        with it — for those 8 s on a computer that was offline, as the
+        dialog opened and again after every button. The usual answer needs
+        no network and is back within milliseconds, so it is waited for
+        briefly and shown at once; only a slow one shows "checking…" and
+        arrives later.
+
+        ⚠ ONE request at a time, and the buttons wait for it (``_waiting``).
+        ``check()`` reads the activation record, asks Gumroad, then SAVES
+        the record it read: let a button act meanwhile and a slow answer
+        about the OLD record would be written over what the button did — an
+        activation just removed back in force, a new key replaced by the old
+        one — and two saves at once share one temporary file. So a check
+        asked for while a request is in flight is queued (the latest wins),
+        runs when that request has ended, and the overtaken answer is
+        dropped.
+        """
+        if self._flight:
+            self._queued = (licence, then)
+            return
+        self._flight = True
+        box = {}
+
+        def work():
+            try:
+                box["answer"] = licence.check()
+            except Exception as exc:                       # noqa: BLE001
+                # check() promises not to raise; a module that does anyway
+                # is "not active", said with its reason — never a worker
+                # that dies silently with the status line left "checking…".
+                box["answer"] = (False, "the licence could not be checked "
+                                        "({0})".format(exc))
+
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+        thread.join(0.1)
+        if "answer" in box:
+            self._landed(then, box["answer"])
+            return
+        self.status.setText("<b>Status:</b> Pro is installed — checking the "
+                            "licence online…")
+        timer = QtCore.QTimer(self)
+
+        def poll():
+            if "answer" in box:
+                timer.stop()
+                timer.deleteLater()
+                self._landed(then, box["answer"])
+        timer.timeout.connect(poll)
+        timer.start(50)
+
+    def _landed(self, then, answer):
+        """The request in flight has ended. A check queued behind it runs now
+        and its answer is the one shown; otherwise ``then`` gets this one."""
+        self._flight = False
+        queued, self._queued = self._queued, None
+        if queued is not None:
+            self._check_then(*queued)
+        elif then is not None:
+            then(*answer)
+
+    def _waiting(self):
+        """True — and said in the log — while a licence request is in flight:
+        the button pressed does nothing yet (see ``_check_then`` for why it
+        must not). Not greyed instead: a button that greys itself passes the
+        keyboard focus on to its neighbour."""
+        if self._flight:
+            self._say("The licence is still being checked — press again when "
+                      "the status line above has its answer.")
+        return self._flight
 
     # ------------------------------------------------------------ actions ---
     def _browse(self):
@@ -245,6 +329,8 @@ class LicenceDialog(QtWidgets.QDialog):
             self.zip_edit.setText(path)
 
     def _install(self):
+        if self._waiting():
+            return
         zip_path = self.zip_edit.text().strip()
         key = self.key_edit.text().strip()
 
@@ -282,32 +368,82 @@ class LicenceDialog(QtWidgets.QDialog):
             # out their key again -- that message, shown next to a status
             # line saying "active", read as a demand and confused the very
             # first updater (AJ himself, 2026-08-05).
-            ok, why = licence.check()
-            if ok:
-                self._say("Updated. Your existing activation is kept ({0}) — "
-                          "no key needed. Restart FreeCAD to load the new "
-                          "version.".format(why))
-            else:
-                self._say("Enter your licence key to activate.")
-            self._refresh_status()
+            # One check answers both the message and the status line.
+            def updated(ok, why):
+                if ok:
+                    self._say("Updated. Your existing activation is kept "
+                              "({0}) — no key needed. Restart FreeCAD to load "
+                              "the new version.".format(why))
+                else:
+                    self._say("Enter your licence key to activate.")
+                self._show_status(ok, why)
+            self._check_then(licence, updated)
             return
 
-        ok, why = licence.activate(key)
-        if ok:
-            self._say("Activated ({0}). Restart FreeCAD to load the Pro "
-                      "commands.".format(why))
-            QtWidgets.QMessageBox.information(
-                self, "EMStudio Pro activated",
-                "Your licence was accepted ({0}).\n\n"
-                "Restart FreeCAD to load the Pro commands.".format(why))
-        else:
-            self._say("Activation failed: {0}".format(why))
-            QtWidgets.QMessageBox.warning(
-                self, "Activation failed",
-                "That key was not accepted.\n\n{0}".format(why))
-        self._refresh_status()
+        # A Gumroad key is verified ONLINE (up to 8 s with no answer): off
+        # the GUI thread, behind a progress box, so a computer that is
+        # offline does not freeze FreeCAD while it waits (it did until
+        # 2026-11-25). An AJK1 key needs no network and is back at once.
+        got = {}
+
+        def verify(_a, _b, _log):
+            got["answer"] = licence.activate(key)
+            return got["answer"]
+
+        def verdict(ok, why):
+            if ok:
+                self._say("Activated ({0}). Restart FreeCAD to load the Pro "
+                          "commands.".format(why))
+            else:
+                self._say("Activation failed: {0}".format(why))
+
+        def activated(answer):
+            ok, why = answer
+            verdict(ok, why)
+            if ok:
+                QtWidgets.QMessageBox.information(
+                    self, "EMStudio Pro activated",
+                    "Your licence was accepted ({0}).\n\n"
+                    "Restart FreeCAD to load the Pro commands.".format(why))
+            else:
+                QtWidgets.QMessageBox.warning(
+                    self, "Activation failed",
+                    "That key was not accepted.\n\n{0}".format(why))
+            self._landed(None, None)
+            self._refresh_status()
+
+        def failed(_exc):
+            # run_generic_gui has shown the error in its own box.
+            self._landed(None, None)
+            self._refresh_status()
+
+        def stopped_waiting():
+            # Cancel cannot stop the request: its answer still comes, and a
+            # key it accepts is saved all the same. Said now; the verdict is
+            # said, and the status line re-read, once the request has ended
+            # (ended_after_cancel) — until then the buttons wait for it.
+            self._say("Stopped waiting for the key to be checked. Its answer "
+                      "will be shown here when it comes: a key that is "
+                      "accepted is saved all the same.")
+
+        def ended_after_cancel():
+            if "answer" in got:
+                verdict(*got["answer"])
+            else:
+                self._say("The key could not be checked.")
+            self._landed(None, None)
+            self._refresh_status()
+
+        self._flight = True
+        from emstudio.ui import run_gui
+        run_gui.run_generic_gui(
+            "Checking the licence key", verify, activated, parent=self,
+            on_error=failed, on_cancel=stopped_waiting,
+            on_cancel_done=ended_after_cancel)
 
     def _trial(self):
+        if self._waiting():
+            return
         # Same install step as _install, then start_trial instead of a key.
         zip_path = self.zip_edit.text().strip()
         if zip_path:
@@ -350,6 +486,8 @@ class LicenceDialog(QtWidgets.QDialog):
         self._refresh_status()
 
     def _remove(self):
+        if self._waiting():
+            return
         try:
             licence = _import_pro()
         except ImportError:
@@ -363,6 +501,30 @@ class LicenceDialog(QtWidgets.QDialog):
             self._say("Pro is no longer importable — cannot remove the "
                       "activation from here.")
             self._refresh_status()
+            return
+        # Nothing to remove (no key here — a trial is not an activation, and
+        # removing nothing must not be asked about as if it ended one): said,
+        # not asked. ``_load`` is the paid module's own reader of its record;
+        # a module without it is asked the question as before.
+        load = getattr(licence, "_load", None)
+        try:
+            has_key = bool((load() or {}).get("key")) if callable(load) else True
+        except Exception:                                  # noqa: BLE001
+            has_key = True
+        if not has_key:
+            self._say("There is no licence key on this computer to remove.")
+            self._refresh_status()
+            return
+        # Asked first, with No the default (2026-11-25): one click — or a
+        # Space or an Enter on the focused button — removed the activation
+        # at once, and a Gumroad key then has to be found and typed again.
+        mbox = QtWidgets.QMessageBox
+        if mbox.question(
+                self, "Remove activation",
+                "Remove the EMStudio Pro activation from this computer?\n\n"
+                "Pro stays installed, but its commands stop working here "
+                "until the licence key is entered again.",
+                mbox.Yes | mbox.No, mbox.No) != mbox.Yes:
             return
         if licence.deactivate():
             self._say("Activation removed. The module is still installed at "

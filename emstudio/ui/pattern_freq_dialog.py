@@ -12,7 +12,12 @@ onto the NEC2 solver and nothing else — solving is still Run Solver.
 
 from __future__ import annotations
 
-from PySide import QtCore, QtWidgets
+try:
+    from PySide import QtCore, QtWidgets
+except ImportError:
+    # ``PySide`` is FreeCAD's own wrapper module; outside FreeCAD the same
+    # names come from PySide6. Inside FreeCAD the try always succeeds.
+    from PySide6 import QtCore, QtWidgets
 
 from emstudio.solvers.nec2 import pattern_band
 
@@ -46,9 +51,12 @@ class PatternFrequenciesDialog(QtWidgets.QDialog):
         self.setWindowTitle("EMStudio — Pattern Frequencies")
         self.setMinimumWidth(560)
 
-        from emstudio.objects.analysis import Analysis
+        # The snapshot's reading — what ``Analysis.freq_range_hz`` itself
+        # returns (it calls this), without importing the document object's
+        # module, which needs FreeCAD.
+        from emstudio.model.snapshot import freq_range_hz
 
-        self.sweep_f1, self.sweep_f2, self.sweep_pts = Analysis.freq_range_hz(analysis)
+        self.sweep_f1, self.sweep_f2, self.sweep_pts = freq_range_hz(analysis)
         # The SWEEP's spacing, held once. Recomputing it from whatever band is
         # on screen would move the grid every time the user narrowed the band,
         # which is precisely the alignment this feature is for.

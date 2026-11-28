@@ -48,7 +48,7 @@ def _farfield(ana, solver, f_hz):
     import numpy as np
 
     from emstudio.setup import solvers as solver_setup
-    from emstudio.solvers.base import SolverJob, make_workdir
+    from emstudio.solvers.base import SolverJob, make_workdir, nec2_argv
     from emstudio.solvers.nec2 import parser as nec_parser
     from emstudio.solvers.nec2 import writer as nec_writer
 
@@ -56,7 +56,12 @@ def _farfield(ana, solver, f_hz):
     wd = make_workdir("emstudio_lpda_ff_")
     ffd, ffo = os.path.join(wd, "ff.nec"), os.path.join(wd, "ff.out")
     nec_writer.write_nec_farfield(ana, solver, ffd, f_hz)
-    SolverJob([info.path, "-i", ffd, "-o", ffo], cwd=wd).run_blocking(timeout=300)
+    # Basenames, as every other nec2c run passes them: nec2c refuses an -i/-o
+    # name over 75 characters, and these absolute ones grew with TMPDIR —
+    # under a 65-character TMPDIR this gate failed "Input file name too long"
+    # (measured 2026-11-13; Windows' %TEMP% plus the battery's own per-gate
+    # folder is ~59).
+    SolverJob(nec2_argv(info.path, ffd, ffo), cwd=wd).run_blocking(timeout=300)
     ff = nec_parser.parse_radiation_patterns(ffo, f_hz)
     th, g0 = ff.cut(0.0)
     _, g180 = ff.cut(180.0)

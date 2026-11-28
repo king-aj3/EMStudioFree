@@ -147,18 +147,17 @@ class Analysis:
     @staticmethod
     def freq_range_hz(obj):
         """Return (f_start, f_stop, n_points) in plain Hz floats."""
-        f1 = float(obj.FrequencyStart.getValueAs("Hz"))
-        f2 = float(obj.FrequencyStop.getValueAs("Hz"))
-        return f1, f2, int(obj.FrequencyPoints)
+        # One reading for the document object and a run's copy of it.
+        from emstudio.model.snapshot import freq_range_hz
+
+        return freq_range_hz(obj)
 
     @staticmethod
     def boundary_list(obj):
         """openEMS boundary list [xmin, xmax, ymin, ymax, zmin, zmax]."""
-        return [
-            obj.BoundaryXmin, obj.BoundaryXmax,
-            obj.BoundaryYmin, obj.BoundaryYmax,
-            obj.BoundaryZmin, obj.BoundaryZmax,
-        ]
+        from emstudio.model.snapshot import boundary_list
+
+        return boundary_list(obj)
 
     # -- lifecycle hooks ----------------------------------------------------
     def onDocumentRestored(self, obj):

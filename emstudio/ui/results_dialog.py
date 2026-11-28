@@ -10,7 +10,13 @@ from __future__ import annotations
 import os
 import time
 
-from PySide import QtCore, QtGui, QtWidgets
+try:
+    from PySide import QtCore, QtGui, QtWidgets
+except ImportError:
+    # ``PySide`` is FreeCAD's own wrapper module; outside FreeCAD the same
+    # names come from PySide6. Inside FreeCAD the try always succeeds (0.21's
+    # wrapper over PySide2, 1.x's over PySide6), so nothing there changes.
+    from PySide6 import QtCore, QtGui, QtWidgets
 
 import matplotlib
 
@@ -21,6 +27,8 @@ from matplotlib.figure import Figure  # noqa: E402
 from matplotlib.patches import Circle  # noqa: E402  (Smith-chart grid)
 
 import numpy as np  # noqa: E402
+
+from emstudio.post.farfield import pattern_quantity  # noqa: E402
 
 #: Top of the familiar linear VSWR view. A curve that fits under this is drawn
 #: exactly as it always was; one that does not gets a log axis instead of being
@@ -196,6 +204,32 @@ def _budget_text(lp, k, power, kp):
 #: alive while shown — this list does. Entries remove themselves on destroy.
 _open_results = []
 
+#: Where "Show in 3D View" (and the magnetics dialog's "Show Fields in 3D",
+#: which needs only ``clear``, ``show`` and ``fit``) draws when FreeCAD is NOT
+#: in the process: a program
+#: that shows these dialogs without FreeCAD may hand them its own 3-D view
+#: here, as it hands ``run_gui.Console`` a ``sink`` for the log. None inside
+#: FreeCAD — nothing there sets it, and the results go into FreeCAD's document
+#: exactly as before. The dialog still WRITES every file (the same ``vtk_out``
+#: calls, the same framing rule); the view only draws them. It answers:
+#: ``framing()`` -> ``(centre_mm, extent_mm)``, measured as
+#: ``vtk_out.geometry_extent_mm`` measures the analysis' geometry;
+#: ``clear()``; ``show(path, label, transparency=0)`` -> a handle;
+#: ``reload(handle, path, label)`` -> False once that overlay is gone;
+#: ``scrub(farfields, index, on_change, retarget)`` — a frequency slider that
+#: calls ``on_change(i)`` while this dialog lives and ``retarget(i)`` after;
+#: ``follow(index)``; ``fit()``.
+viewer = None
+
+
+def _in_freecad():
+    """True when FreeCAD is importable — always, inside FreeCAD."""
+    try:
+        import FreeCAD  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
 
 def show_sweep_results(result, parent=None):
     """Show the sweep-results dialog NON-MODAL, deleted for real on close.
@@ -258,6 +292,55 @@ def _retarget_balloon(balloon, ctx, ff):
         FreeCAD.Console.PrintWarning(
             "EMStudio: balloon update failed: {0}\n".format(exc))
     return True
+
+
+def _viewer_balloon(handle, ctx, ff):
+    """``_retarget_balloon`` for a balloon drawn in ``viewer``: the same
+    rewrite (same path, centre and radius — only the pattern changes), then
+    the view re-reads the file. False when the overlay is gone."""
+    if viewer is None:
+        return False
+    if ff is None or not (ff.phi.size > 4 and ff.theta.size > 1):
+        return True                            # nothing drawable; keep the ref
+    from emstudio.post import vtk_out
+
+    path, centre, extent = ctx
+    try:
+        p = vtk_out.write_pattern_vtu(
+            ff, path,
+            radius_mm=(vtk_out.auto_radius_mm(extent) if extent else 100.0),
+            center_mm=centre)
+    except Exception as exc:                   # noqa: BLE001 — non-fatal
+        from emstudio.ui import run_gui
+        run_gui.Console.PrintWarning(
+            "EMStudio: balloon update failed: {0}\n".format(exc))
+        return True
+    return viewer.reload(handle, p, "Pattern balloon @ {0:.3f} GHz".format(ff.freq / 1e9))
+
+
+def _viewer_currents(handle, path, cur):
+    """The wire-currents overlay in ``viewer`` re-pointed at ``cur``."""
+    if viewer is None:
+        return False
+    from emstudio.post import vtk_out
+
+    return viewer.reload(handle, vtk_out.write_currents_vtu(cur, path),
+                         "Wire currents @ {0:.3f} GHz".format(float(cur.get("freq", 0.0)) / 1e9))
+
+
+def _viewer_retarget(balloon, ctx, farfields, currents_ctx):
+    """What the view's slider does once the dialog has closed: what
+    ``BalloonScrubber`` does solo — the balloon, and the wire colours when
+    there are per-frequency currents. Holds no reference to the dialog."""
+    ffs = list(farfields)
+
+    def retarget(idx):
+        ff = ffs[idx]
+        _viewer_balloon(balloon, ctx, ff)
+        if currents_ctx:
+            alls, obj, path = currents_ctx
+            _viewer_currents(obj, path, min(alls, key=lambda c: abs(c["freq"] - ff.freq)))
+    return retarget
 
 
 def _screen_geometry_for(widget, point):
@@ -623,14 +706,24 @@ class SweepResultsDialog(QtWidgets.QDialog):
         report_btn.setToolTip("A build-house-ready document: summary, S11/Zin, "
                               "radiation pattern, and BOM.")
         report_btn.clicked.connect(self._save_report)
-        show3d_btn = QtWidgets.QPushButton("Show in 3D View")
-        show3d_btn.setToolTip(
-            "Add the results to FreeCAD's 3D viewport alongside your geometry:\n"
-            "gain balloon (full-sphere pattern), current-colored wires, and the\n"
-            "near-field plane — rotate/zoom/pan/tilt with normal navigation."
-        )
-        show3d_btn.clicked.connect(self._show_in_3d)
-        buttons.addWidget(show3d_btn)
+        if _in_freecad() or viewer is not None:
+            # It adds the results to FreeCAD's document and 3-D view; with
+            # no FreeCAD in the process there is nowhere to add them unless
+            # a 3-D view was handed over (``viewer``), so without one the
+            # button is not offered (Export and the PDF report need no
+            # FreeCAD and stay).
+            show3d_btn = QtWidgets.QPushButton("Show in 3D View")
+            show3d_btn.setToolTip(
+                "Add the results to FreeCAD's 3D viewport alongside your geometry:\n"
+                "gain balloon (full-sphere pattern), current-colored wires, and the\n"
+                "near-field plane — rotate/zoom/pan/tilt with normal navigation."
+                if _in_freecad() else
+                "Add the results to the 3D view alongside your geometry:\n"
+                "gain balloon (full-sphere pattern), current-colored wires, and the\n"
+                "near-field plane."
+            )
+            show3d_btn.clicked.connect(self._show_in_3d)
+            buttons.addWidget(show3d_btn)
         close_btn = QtWidgets.QPushButton("Close")
         close_btn.clicked.connect(self.accept)
         buttons.addWidget(export_btn)
@@ -642,6 +735,18 @@ class SweepResultsDialog(QtWidgets.QDialog):
             # LAST, once the run notes and the buttons are in the layout:
             # the height the Loads tab needs depends on them too.
             self._grow_for_loads(parent)
+        # ⚠ Enter presses NO button here (found 11-21). With no default set,
+        # Qt made the first auto-default push button the default as the
+        # dialog was shown — Show in 3D View — so Enter in the frequency
+        # picker, or anywhere, added ANOTHER set of result overlays to the
+        # document each time (only the newest follows the picker); on a run
+        # with lumped loads it was the Loads tab's Export CSV… (a save box).
+        # Everything here follows the picker live, so Enter has nothing to
+        # do; a button holding the focus answers Space. Every push button —
+        # the Loads tab's too — so none can take the role; one made after
+        # this line must set this itself.
+        for b in self.findChildren(QtWidgets.QPushButton):
+            b.setAutoDefault(False)
 
     def _add_run_notes(self, layout, result):
         """One label for the run's WARNINGs, one for its NOTEs; none if empty.
@@ -670,9 +775,13 @@ class SweepResultsDialog(QtWidgets.QDialog):
             label.setObjectName(name)          # what gui_smoke finds it by
             label.setTextFormat(QtCore.Qt.PlainText)
             if len(items) > len(shown):
+                from emstudio import legal as _legal
+
                 text += ("\n… and {0} more — hover here for all of them, or "
-                         "see the solver log in FreeCAD's Report view".format(
-                             len(items) - len(shown)))
+                         "see the solver log in {1}".format(
+                             len(items) - len(shown),
+                             "FreeCAD's Report view" if _legal.in_freecad()
+                             else "the Report panel"))
                 # Qt guesses a tooltip's format from an HTML tag in its FIRST
                 # line; solver messages carry none, so it shows as written.
                 label.setToolTip("\n\n".join(lead + t for t in items))
@@ -927,11 +1036,23 @@ class SweepResultsDialog(QtWidgets.QDialog):
         y = r * np.sin(th) * np.sin(ph)
         z = r * np.cos(th) * np.ones_like(ph)
         norm = matplotlib.colors.Normalize(vmin=g_max + floor, vmax=g_max)
-        colors = matplotlib.cm.get_cmap("jet")(norm(g))
+        # ⚠ matplotlib 3.11 REMOVED cm.get_cmap (measured 2026-11-03: 3.11.2
+        # raises AttributeError and the whole dialog fails to open); FreeCAD's
+        # 3.6.3 and 3.10.8 still have it. colormaps[] (>= 3.5) is the same
+        # registered map — the same colours — on every version (cable_dialog's
+        # shim, for the same reason).
+        try:
+            from matplotlib import colormaps
+            cmap = colormaps["jet"]
+        except ImportError:                    # matplotlib < 3.5
+            cmap = matplotlib.cm.get_cmap("jet")
+        colors = cmap(norm(g))
         ax.plot_surface(x, y, z, facecolors=colors, rstride=1, cstride=1,
                         linewidth=0, antialiased=True, shade=False)
         m = matplotlib.cm.ScalarMappable(cmap="jet", norm=norm)
-        fig.colorbar(m, ax=ax, shrink=0.7, label="Gain (dBi)")
+        # What the values ARE (an openEMS band edge can be directivity).
+        fig.colorbar(m, ax=ax, shrink=0.7,
+                     label="{0} (dBi)".format(pattern_quantity(ff)))
         ax.set_title("3-D pattern @ {0:.3f} GHz — drag to rotate".format(ff.freq / 1e9),
                      fontsize=9)
         ax.set_box_aspect((1, 1, 1))
@@ -977,8 +1098,11 @@ class SweepResultsDialog(QtWidgets.QDialog):
             combo.addItem("{0:.4g} MHz".format(ff.freq / 1e6))
         combo.setCurrentIndex(self._ff_index)
         row.addWidget(combo)
+        # Names the button only where it exists (it is not offered without
+        # FreeCAD — see __init__).
         row.addWidget(QtWidgets.QLabel(
-            "({0} solved frequencies — 'Show in 3D View' uses this one)".format(
+            ("({0} solved frequencies — 'Show in 3D View' uses this one)"
+             if _in_freecad() or viewer is not None else "({0} solved frequencies)").format(
                 len(self._farfields))))
         row.addStretch(1)
         box.addLayout(row)
@@ -1056,6 +1180,10 @@ class SweepResultsDialog(QtWidgets.QDialog):
         sc = BalloonScrubber._instance
         if sc is not None and sc.balloon_is(getattr(self, "_balloon", None)):
             sc.set_index_silent(idx)
+        # ...and the handed-over view's slider, when OUR balloon is in it.
+        if getattr(self, "_in_viewer", False) and viewer is not None and \
+                getattr(self, "_balloon", None) is not None:
+            viewer.follow(idx)
 
     def _apply_selection(self):
         """Trailing edge of a scrub: build the visible plots, move the overlays."""
@@ -1079,7 +1207,8 @@ class SweepResultsDialog(QtWidgets.QDialog):
         if obj is None:
             return
         ff = self._selected_farfield()
-        if not _retarget_balloon(obj, self._balloon_ctx, ff):
+        retarget = _viewer_balloon if getattr(self, "_in_viewer", False) else _retarget_balloon
+        if not retarget(obj, self._balloon_ctx, ff):
             self._balloon = None
 
     def _selected_farfield(self):
@@ -1111,6 +1240,10 @@ class SweepResultsDialog(QtWidgets.QDialog):
             return
         cur = self._selected_currents()
         if cur is None:
+            return
+        if getattr(self, "_in_viewer", False):
+            if not _viewer_currents(obj, self._currents_path, cur):
+                self._currents_obj = None      # the view dropped it
             return
         try:
             doc = obj.Document
@@ -1918,8 +2051,8 @@ class SweepResultsDialog(QtWidgets.QDialog):
         g, th, phv = ff.peak()
         ax.set_theta_zero_location("N")
         ax.set_title(
-            "Gain (dBi) at {0:.3f} GHz — peak {1:.2f} dBi @ θ={2:.0f}° φ={3:.0f}°".format(
-                ff.freq / 1e9, g, th, phv
+            "{4} (dBi) at {0:.3f} GHz — peak {1:.2f} dBi @ θ={2:.0f}° φ={3:.0f}°".format(
+                ff.freq / 1e9, g, th, phv, pattern_quantity(ff)
             ),
             fontsize=10,
         )
@@ -2001,6 +2134,8 @@ class SweepResultsDialog(QtWidgets.QDialog):
         """Write result VTUs into the workdir and load them into the 3D viewport."""
         import os
 
+        if not _in_freecad() and viewer is not None:
+            return self._show_in_viewer()
         import FreeCAD
 
         from emstudio.post import vtk_out
@@ -2134,6 +2269,89 @@ class SweepResultsDialog(QtWidgets.QDialog):
                 "Added to the 3D view:\n• " + "\n• ".join(created) +
                 "\n\nRotate/zoom/pan with normal FreeCAD navigation. Color scale: "
                 "select the object and adjust in its view properties.")
+        else:
+            QtWidgets.QMessageBox.information(
+                self, "EMStudio",
+                "No 3D-viewable results in this run (need a full-sphere pattern, "
+                "currents, or a near-field plane).")
+
+    def _show_in_viewer(self):
+        """``_show_in_3d`` with no FreeCAD, into the handed-over ``viewer``:
+        the same files, written by the same calls into the same folder with
+        the same framing and labels, the balloon as transparent (55 %). One
+        set at a time — a second press REPLACES the first: this view has no
+        tree to delete an old overlay from, and a stack of balloons from
+        earlier presses would hide the one being looked at."""
+        import tempfile
+
+        from emstudio.post import vtk_out
+
+        v = viewer
+        workdir = self.result.meta.get("workdir", "")
+        if not workdir or not os.path.isdir(workdir):
+            workdir = tempfile.mkdtemp(prefix="emstudio_vis_")
+        v.clear()
+        self._in_viewer = True
+        self._balloon = self._currents_obj = None
+        created = []
+        ff = None
+        want_scrubber = False
+        try:
+            ff = self._selected_farfield()          # the picked one, as _show_in_3d
+            if ff is not None and ff.phi.size > 4 and ff.theta.size > 1:
+                centre, extent = v.framing()
+                p = vtk_out.write_pattern_vtu(
+                    ff, os.path.join(workdir, "pattern3d.vtu"),
+                    radius_mm=(vtk_out.auto_radius_mm(extent) if extent else 100.0),
+                    center_mm=(centre or (0.0, 0.0, 0.0)))
+                label = "Pattern balloon @ {0:.3f} GHz".format(ff.freq / 1e9)
+                self._balloon = v.show(p, label, transparency=55)
+                created.append(label)
+                self._balloon_ctx = (p, centre or (0.0, 0.0, 0.0), extent)
+                want_scrubber = len(getattr(self, "_farfields", [])) >= 2
+            cur = self._selected_currents() or getattr(self.result, "currents", None)
+            if cur is not None:
+                p = vtk_out.write_currents_vtu(cur, os.path.join(workdir, "currents.vtu"))
+                label = "Wire currents @ {0:.3f} GHz".format(float(cur.get("freq", 0.0)) / 1e9)
+                self._currents_obj = v.show(p, label)
+                self._currents_path = p
+                created.append(label)
+            if want_scrubber:
+                alls = list(getattr(self.result, "currents_all", None) or [])
+                cur_ctx = None
+                if len(alls) >= 2 and self._currents_obj is not None:
+                    cur_ctx = (alls, self._currents_obj, self._currents_path)
+                v.scrub(self._farfields, self._ff_index, self._select_frequency,
+                        _viewer_retarget(self._balloon, self._balloon_ctx,
+                                         self._farfields, cur_ctx))
+            nf = getattr(self.result, "nearfield", None)
+            if nf is not None:
+                p = vtk_out.write_field_plane_vtu(nf, os.path.join(workdir, "nearfield.vtu"))
+                v.show(p, "Near-field |E| plane")
+                created.append("Near-field |E| plane")
+        except vtk_out.PatternGridError as exc:
+            QtWidgets.QMessageBox.warning(
+                self, "EMStudio — no 3-D pattern",
+                "{0}\n\nAnything else the run produced (wire currents, "
+                "near field) has still been added.".format(exc))
+        except Exception as exc:
+            QtWidgets.QMessageBox.critical(self, "EMStudio", "3D view failed: {0}".format(exc))
+            return
+        if ff is not None and (ff.phi.size <= 4 or ff.theta.size <= 1):
+            QtWidgets.QMessageBox.warning(
+                self, "EMStudio — no 3-D pattern",
+                "This run's far field is a single cut ({0} theta x {1} phi), "
+                "not a full-sphere grid, so a 3-D balloon cannot be built "
+                "from it.\n\nUse the Pattern tab for the 2-D polar plot, or "
+                "re-run with a full-sphere pattern.".format(
+                    ff.theta.size, ff.phi.size))
+        if created:
+            v.fit()
+            QtWidgets.QMessageBox.information(
+                self, "EMStudio",
+                "Added to the 3D view:\n• " + "\n• ".join(created) +
+                "\n\nRotate with the left mouse button dragged, zoom with the wheel; "
+                "each overlay is coloured by its own scale.")
         else:
             QtWidgets.QMessageBox.information(
                 self, "EMStudio",

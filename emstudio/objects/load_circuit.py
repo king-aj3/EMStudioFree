@@ -94,3 +94,14 @@ def element_impedances(load_type, r, l, c, x, f_hz, omega_scale=1.0):
     if c > 0.0:
         out["c"] = 1.0 / (1j * w * c)
     return out
+
+
+def load_values(obj):
+    """(LoadType, R_ohm, L_H, C_F, X_ohm) of a load, in SI units — of the
+    document object or a run's copy of it alike (FreeCAD-free, so the deck
+    writers can read a load without importing the document object's module)."""
+    return (str(obj.LoadType),
+            float(obj.Resistance.getValueAs("Ohm")),
+            float(obj.Inductance.getValueAs("H")),
+            float(obj.Capacitance.getValueAs("F")),
+            float(obj.Reactance.getValueAs("Ohm")))

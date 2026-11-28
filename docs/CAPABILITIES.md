@@ -120,8 +120,19 @@ the templates (new optional dimension overrides, defaults byte-identical). The
 deterministic requirements→family recommender (`emstudio/antenna/element_picker.py`)
 carries a printable rationale per rule, the NBS TN-688 boom-class hint for gain
 targets, honest ships-in-E4/E5 flags for unbuilt families, and the Chu
-bandwidth guardrail. Gates: picker scenario tier + template-override tier in
-`element_designer.py`; gui_smoke 51 checks / 51 commands. (Check counts throughout this file are STATIC `check(` call sites in the named gate file — the derivable basis — gated by `capability_counts`. A helper that wraps `check(` — `table_check`, `pp_refused`, … — counts once, however many places call it. Where a row also quotes what a RUN does — "N executed, R nec2c runs; on nec2++ …" — those are the gate's own EXPECTED_* constants, which every run of the gate checks against itself and `capability_counts` holds this file to; they are the Pro tree's (in the free tree three Array Designer checks of the junction and connection gates are skipped, with that reason).)
+bandwidth guardrail. Verify runs on a click or Space, never on Enter, even
+with the focus on it. A typed Length survives Enter in f0, Conductor Ø and K
+(an Enter that leaves a value as it was is not a change of it), after a step
+too (the arrow keys, Page Up/Down, the box's buttons, the wheel: Qt adds a
+step unrounded, so the inputs are compared at each box's decimals); any real
+change of them still re-synthesizes, a step included — all but the change
+Length → f₀ itself makes, which keeps a typed Length (f0 moves to it).
+Gates: picker scenario tier +
+template-override tier in `element_designer.py`;
+gui_smoke 63 checks / 51 commands (`_enter_starts_no_solve` holds the Verify,
+`_enter_makes_no_edit` Accept & Generate, `_element_designer_keeps_typed_length`
+the typed Length, `_element_designer_lets_go_of_stale_verify` a Verify once its
+design has changed). (Check counts throughout this file are STATIC `check(` call sites in the named gate file — the derivable basis — gated by `capability_counts`. A helper that wraps `check(` — `table_check`, `pp_refused`, … — counts once, however many places call it. Where a row also quotes what a RUN does — "N executed, R nec2c runs; on nec2++ …" — those are the gate's own EXPECTED_* constants, which every run of the gate checks against itself and `capability_counts` holds this file to; they are the Pro tree's (in the free tree three Array Designer checks of the junction and connection gates are skipped, with that reason).)
 
 **Yagi-Uda synthesis (Element Designer E3) — ✅ validated (v0.59.0):**
 `emstudio/antenna/yagi.py` + `templates/yagi.py` + the Yagi dialog family — NBS
@@ -239,14 +250,17 @@ transducer and dissipation insertion loss (every identity holds to machine
 precision: det = 1, S↔ABCD round-trip, lossless ⇒ unitary S, cascade
 associativity) — plus the impedance-matching synthesis engine
 (`emstudio/system/matching.py`): L-match (lowpass & highpass, exact for complex
-loads via a direct conjugate-match solve), pi- and T-match (chosen loaded Q),
-quarter-wave and binomial (maximally-flat) multisection transformers,
-single-stub (open/short) tuner, hairpin (exact L-match), gamma match (flagged
-EMPIRICAL starting point), a rule-based balun type picker, a deterministic
-topology recommender, E-series (E6/E12/E24/E96) standard-value snapping, and a
-topology-correct finite-Q insertion-loss estimator. Engine only — Qt-free, no
-UI (the dialog is S2). Gate `tests/validation/system_matching.py` (76 checks,
-pure python3) reproduces the re-verified Phase-A anchors to the digit
+loads via a direct conjugate-match solve; with equal resistances one form is a
+single series part cancelling the reactance), pi- and T-match (chosen loaded Q),
+quarter-wave and binomial (maximally-flat) multisection transformers (with the
+load equal to Z0, each a Z0 line, with a warning that there is nothing to
+transform), single-stub (open/short) tuner, hairpin (exact L-match), gamma
+match (flagged EMPIRICAL starting point), a rule-based balun type picker, a
+deterministic topology recommender, E-series (E6/E12/E24/E96) standard-value
+snapping, and a topology-correct finite-Q insertion-loss estimator. Engine
+only — Qt-free, no UI (the dialog is S2). Gate
+`tests/validation/system_matching.py` (93 checks, pure python3) reproduces the
+re-verified Phase-A anchors to the digit
 (`docs/upstream/system-designer-anchors.md`) and cross-checks that the network
 dissipation equals the closed-form insertion loss.
 
@@ -261,12 +275,66 @@ T · quarter-wave · binomial · single-stub · hairpin) with a **Recommend** bu
 that ranks the applicable topologies with a printed rationale; predicted VSWR /
 return-loss / insertion-loss curves and a component/section schedule; an
 optional E-series standard-value snap on lumped components (showing the
-real-world post-rounding match); a **Verify** that re-sweeps the element live
-(NEC2, off-thread) and plots the ACHIEVED match against its real Z(f); and a
+real-world post-rounding match); a **Verify** that applies the network to the element's
+live NEC2 sweep (the one Sweep & ingest holds — Verify runs no new sweep) and
+plots the ACHIEVED match against its real Z(f); and a
 two-page **PDF Report**. Honest behaviour: the real-load-only topologies (pi / T
 / quarter-wave / binomial / hairpin) REFUSE a reactive element (it must be
-pre-resonated first); the L-match and single-stub absorb reactance directly.
-Gates: a `_system_matching_dialog` gui_smoke check (offscreen, both FreeCADs) +
+pre-resonated first); the L-match and single-stub absorb reactance directly;
+and Sweep & ingest sweeps the analysis's OWN band and REFUSES a design
+frequency outside it (or a sweep run downward) rather than read the band-edge
+value as Z(f0) — the read uses `np.interp`, which holds the end value. While
+the sweep is held, R + jX follows f0 and its unit on it (the same read and the
+same band rule: outside the sweep there is no design, and Recommend declines),
+and Verify's achieved VSWR at f0 is evaluated at f0 itself against the sweep's
+unrounded Z(f0), naming the analysis it read. With "Document antenna" chosen
+and NO sweep held (before any ingest, after a refused, cancelled or failed
+first one, or after Typed — which drops the sweep — and back) there is no
+design either: the greyed R + jX is nobody's impedance at f0, so Verify and
+PDF Report are greyed and Recommend declines in the banner's words. A source
+switch empties the Verify tab, and a switch or a kept sweep empties a failed
+Recommend's line (a successful ranking stays). With the element's R equal to
+Z0 the L-match's collapsed form is one series part (no infinite shunt), and
+the E-series snap runs inside the dialog's error handling, so a value it
+cannot round gives the Cannot-synthesize state, never a stale design. While
+a sweep is held the design and Recommend read the sweep's own Z(f0) — the
+value Verify reads; the greyed R + jX boxes only show it, to six figures —
+so an electrically small antenna is designed for its milliohms as swept
+(the shipped 0.5 m dipole at 1-30 MHz: VSWR 1.0000 on the antenna where the
+old 0.1 ohm floor gave up to 143.9 behind a banner of 1.000); a held Z(f0)
+within 1 part in 10,000 of real or of Z0 is designed as exactly that, with
+a note giving the antenna's Z and the cost (at most about VSWR 1.0001), so
+the real-load topologies design at a resonance read from a sweep; and an
+R(f0) at or below zero is refused in words. Typed, R + jX are held to
+0.000001 ohm, R down to 0.000001 ohm, and designed exactly as typed. With
+the element equal to Z0 (1:1) the binomial is designed — a ladder of Z0
+lines, where it divided by zero — and it and the quarter-wave say there is
+nothing to transform. With Typed, every design empties the Verify tab, as a
+source switch does, so a typed Verify's analytic reading never stays beside
+another design. Enter presses Design, which changes nothing outside the
+dialog — typed in an input, or with the focus on Sweep & ingest, clicked or
+tabbed to (any other button with the focus answers its own Enter); Sweep &
+ingest and Verify run only when pressed.
+Gates: a `_system_matching_dialog` gui_smoke check (offscreen, both FreeCADs;
+it drives the real ingest against a fixed sweep and holds the f0 follow, the
+band's edges, the no-design state and Verify's at-f0 read; and no design with
+no sweep held, the Verify tab emptied by a switch, and a failed Recommend's
+line cleared by a switch, a kept sweep or any new design (f0, its unit, the
+topology, Z0, R + jX, Design) — but kept through a refused or cancelled
+ingest, and a ranking that succeeded kept through a new design; the one-part L-match at R = Z0,
+Ideal and at E24, and a snap that raises; and a held sweep's design made
+from its own Z(f0), boxes set to something else moving neither it, Verify
+nor Recommend, the 1-in-10,000 tolerance on both edges of the check's own
+sweep, an R at or below zero refused, and R + jX typed to a micro-ohm and
+designed as typed; and a typed 1:1 element with Binomial three 50 ohm
+sections and the warning, the quarter-wave's too; and a typed Verify's
+reading emptied by the next typed design — E24 to Ideal, X, a refused
+topology — each reading first held to the design on screen) + an
+`_enter_starts_no_solve` gui_smoke check (Enter typed in every input and pane
+under either source — each topology's own box and the Schedule and Verify
+panes included — presses Design, never Sweep & ingest; a focused Recommend
+answers its own Enter; a clicked or tabbed-to Sweep & ingest is not pressed
+again — Enter there is Design) +
 a live `tests/validation/system_match_nec2.py` (ingest the shipped 300 MHz
 dipole ~71.9 Ω, match to 50 Ω → achieved VSWR ~1.01 vs the bare antenna's 1.43).
 **§7 filter + diplexer synthesis (S3) — ✅ validated (v0.66.0):** the
@@ -286,7 +354,9 @@ the assembled common-port match, both through paths and port-to-port isolation
 (power-conserving to 3e-16 on a lossless 3-port). Honest behaviour: the
 non-contiguous branches are synthesized from the **singly-terminated**
 prototype, which assembles to 0.112 dB through loss at VSWR 1.38 with 34.8 dB
-isolation for the 144/439 MHz case — the regime of measured UVSJ hardware;
+isolation at 144 MHz for the 144/439 MHz case (arm corners 200 and 320 MHz,
+n = 5; 0.120 dB / VSWR 1.39 / 34.3 dB at 439 MHz) — the regime of measured
+UVSJ hardware;
 the doubly-terminated construction is retained under `prototype="doubly"` but
 assembles to 1.67 dB at VSWR 3.6, and a **branch evaluated alone is never the
 diplexer's loss**. Contiguous isolation collapses to ~6 dB at the crossover, so
@@ -294,11 +364,20 @@ it splits spectrum rather than combining transmitters. Elements are ideal
 unless you give them a Q (see below). **Reachable from the GUI since
 2026-08-20** — **System ▸ Filter & Diplexer Designer** (Pro) drives both pages
 and reports the component schedule in real part values; the free build shows a
-teaser in its place.
+teaser in its place. For a non-contiguous design the dialog reports the
+common-port match at each arm's CORNER — complex Zc, return loss and VSWR
+(VSWR 2.57 at the 200/320 MHz corners above: the passband edge, where the match
+is worst by design) — and greys the crossover field it does not use. Either
+diplexer can be given its two OPERATING bands (optional): the dialog then
+reads the engine's 3-port solve there — insertion loss through that band's
+arm, common-port VSWR, isolation (0.112 dB / 1.38 / 34.8 dB at 144 MHz and
+0.120 / 1.39 / 34.3 at 439 MHz on those corners, n = 5; held by gui_smoke).
 ⭐ **Finite-Q loss (v1.10.0)**: the ladder's elements are no longer forced
 ideal. Give the designer a component Q and it builds the same filter from
 physical parts carrying series `R = |X|/Q_u`, and reports the DISSIPATED loss
-separately from the reflective part. Anchored to the standard midband estimate
+separately from the reflective part — an even-order Chebyshev evaluated on
+the termination it is designed for (R0·g(n+1) or R0/g(n+1)), which the
+read-out names. Anchored to the standard midband estimate
 `IL ≈ 4.343·Σg/(Q_res·FBW)` — agreement 0.7 % at Q 100 improving to 0.02 % at
 Q 5000, which is the convergence signature of a first-order formula.
 ⚠ `Q_res` is the RESONATOR Q, not the component Q: every band-pass arm holds
@@ -354,7 +433,8 @@ feed is a different feed model); deep nulls beyond −60 dBi are read from the
 raw NEC2 output. Gates: `tests/validation/system_arrays.py` (FAST battery,
 mutation-tested) + `tests/validation/array_nec2.py` (SOLVER tier, live chain
 under python3 AND freecadcmd) + an `_array_designer_dialog` gui_smoke check
-(offscreen, both FreeCADs).
+(offscreen, both FreeCADs) + `_enter_starts_no_solve` (Enter presses no
+button: Verify runs only when pressed).
 
 **§7 tapers / scan read-outs / 2-D arrays (S5) — ✅ validated (v0.68.0):**
 amplitude-taper synthesis (`emstudio/system/tapers.py`) on the S4 drive
@@ -468,7 +548,7 @@ halves (no openEMS on the Mac).
 | Per-bundle current sharing | ✅ validated | symmetry gates |
 | Ampacity estimate | ✅ | surface heat balance |
 | **Coax TEM analytics (§2 Cable Designer engine)** | ✅ validated | Z0/VF/C′/L′/TE11-cutoff/attenuation vs Belden 8262 RG-58 (50.0 Ω via the 0.94× stranded-centre correction; 100.1 vs 101 pF/m) + RG-142 (48.0 Ω, bottom of the MIL 50±2 window); smooth-conductor loss 55–100 % of braided datasheet (documented); matches the Palace-gated coax_z0 |
-| **Cable Designer UI (construction selector)** | ✅ validated (v0.37.0) | Litz \| Coax \| Single Wire in one shell; RG-58/RG-142 primary-datasheet presets reproduce the gated numbers in-dialog; Palace full-wave verify (RG-58: worst \|S11\| −31 dB, full-wave VF 0.6660 vs 1/√εr 0.6667 = −0.09 %); GUI-smoke exercised on both FreeCADs |
+| **Cable Designer UI (construction selector)** | ✅ validated (v0.37.0) | Litz \| Coax \| Single Wire in one shell; RG-58/RG-142 primary-datasheet presets reproduce the gated numbers in-dialog; Palace full-wave verify (RG-58: worst \|S11\| −31 dB, full-wave VF 0.6660 vs 1/√εr 0.6667 = −0.09 %); GUI-smoke exercised on both FreeCADs; Enter presses Update on every construction page and no edit or solve button answers it (gui_smoke `_enter_makes_no_edit`) |
 | **Single wire (ops=[] litz reuse)** | ✅ validated (v0.37.0) | Rac/Rdc == exact Kelvin solution (single-conductor internal-proximity term correctly vanishes); AWG-10 Rdc 3.277 mΩ/m handbook anchor; OD/ampacity/spec/PDF |
 | **Twisted pair (§2-B)** | ✅ validated (v0.38.0) | Exact two-wire acosh line + Lefferson 1971 εeff (θ in DEGREES — the degrees control 89.03 Ω is gated against the public radians bug 94.90); Cat5e 107.7 / Cat6 99.9 Ω vs the 100±15 Ω primary-datasheet band; C′ 44.2 vs Belden 49.2 pF/m; RDRE shielded form vs Miller's exact BSTJ solution (+0.08 % at d/s 0.1 → +5.1 % at 0.6, flagged); 120/78-Ω data-cable C·VF identities |
 | **Multi-design bundle (§2-C, geometric)** | ✅ validated (v0.39.0) | Tangency packing + minimal-enclosing-circle axis: exact for 2/3/7-member classics (7 equal → OD 3×, fill 7/9 exactly), n=4 documented ≤+15 %; no-overlap/containment invariants on unequal mixes; deterministic; core/finished OD + fill + weight + spec |
@@ -638,7 +718,7 @@ silently ran on the CPU would be a setting that changes nothing.
 ## §3 AI Assistant — what is wired and what is engine-only
 
 The chat assistant (A1–A6, Pro) shipped in v0.73.0 and is gated by the
-164-check assistant battery. **Three engine pieces have NO shipped caller and
+180-check assistant battery. **Three engine pieces have NO shipped caller and
 are recorded here so nobody discovers it the hard way** (the filter/diplexer
 precedent — "engine only" is a finding, not a status): `facts_block` renders a
 document-state block nothing sends to the model; `_interpret_results` cannot

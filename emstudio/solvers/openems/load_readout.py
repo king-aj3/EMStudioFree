@@ -75,10 +75,10 @@ import math
 try:
     from . import lumped
 except ImportError:
-    # Loaded BY PATH (the FAST gate, a FreeCAD-free caller): the package
-    # import runs openems/__init__ -> runner -> writer -> ``import FreeCAD``,
-    # so the sibling is loaded the same way (estimate.openems_preflight's
-    # route for preflight.py).
+    # Loaded BY PATH (a FAST gate does): there is no package to import the
+    # sibling from, so it is loaded the same way (estimate.openems_preflight's
+    # route for preflight.py). Until 2026-11-02 the package import also failed
+    # without FreeCAD (openems/__init__ -> runner -> writer -> FreeCAD).
     import importlib.util as _ilu
     import os as _os
     _spec = _ilu.spec_from_file_location(

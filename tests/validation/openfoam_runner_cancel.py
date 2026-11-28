@@ -162,6 +162,24 @@ def check(label, ok, detail=""):
         FAILURES.append(label)
 
 
+class _KillpgSpy:
+    """Stands in for the runner module's ``os`` while one stop runs: every
+    ``killpg(pgid, sig)`` is recorded, in order, and then really sent; all
+    else is the real ``os``. Set as ``runner.os`` only, so nothing outside
+    the runner — this gate's own clean-up included — goes through it."""
+
+    def __init__(self, real, sent):
+        self._real = real
+        self._sent = sent
+
+    def killpg(self, pgid, sig):
+        self._sent.append((pgid, sig))
+        return self._real.killpg(pgid, sig)
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
 class _FakeInfo:
     """Just enough of an OpenFoamInfo for `_command` to build a bash argv."""
 
@@ -1090,16 +1108,27 @@ def _watchdog_checks(wd, py, env_filter):
     # proves the patched scan was the one consulted; "at once" proves the
     # fallback ran (the watchdog would also end the step ~5 s later, once
     # run_chain gave up — a mutant that disabled the fallback passed so).
-    # ⚠ The step CATCHES SIGTERM, notes it, and runs on, so the fallback's
-    # SIGKILL half is what must stop it, and the note proves SIGTERM came
-    # and did not (review, 2026-10-19: deleting the SIGKILL passed; a child
-    # that merely ignored SIGTERM passed too once it stopped ignoring it).
+    # ⚠ The step CATCHES SIGTERM and runs on, so the fallback's SIGKILL half
+    # is what must stop it (review, 2026-10-19: deleting the SIGKILL passed;
+    # a child that merely ignored SIGTERM passed too once it stopped
+    # ignoring it).
+    # ⚠ That SIGTERM came FIRST is read from what the runner SENT — every
+    # os.killpg it makes, spied in its own module — not from the step's note.
+    # Here the group's leader is the step's bash, which dies on SIGTERM at
+    # once, so the fallback's SIGKILL follows within milliseconds; the
+    # stand-in's handler must be scheduled and create its note file in that
+    # gap, and on a busy CI runner it can lose that race to the SIGKILL. It
+    # went red so twice in four GitHub runs (11-14; 1 in 40 before), never
+    # once in 12 local runs on two loaded cores. The spy's list is fixed by
+    # the runner's own calls, so no scheduling can change it: SIGTERM, then
+    # SIGKILL, to the step's group. The note is still printed, as evidence.
     real_scan = runner._session_pids
     for n, (answer, what) in enumerate(
             ((None, "process table unreadable"),
              ([], "an EMPTY scan while the step's bash runs"))):
         leg = _MpiLeg(wd, "fallback_%d" % n, py, env_filter, notes_term=True)
         calls = []
+        sent = []
 
         def patched(sid, answer=answer, calls=calls):
             calls.append(sid)
@@ -1108,25 +1137,38 @@ def _watchdog_checks(wd, py, env_filter):
             cancel = threading.Event()
             leg.cancel_when_running(cancel, n=1)
             runner._session_pids = patched
+            runner.os = _KillpgSpy(os, sent)
             try:
                 rep = runner.run_chain(leg.dir, info=leg.info,
                                        steps=("fakeFoam",), timeout=120,
                                        cancel=cancel)
             finally:
                 runner._session_pids = real_scan
+                runner.os = os
             stop_s = time.monotonic() - leg.seen.get("t", time.monotonic())
             noted = bool(glob.glob(leg.beat + ".*.term"))
             alive = _gone_within(leg, 1.0)
-            check("%s: the group kill still stops the step at once — by "
-                  "SIGKILL (it noted SIGTERM and ran on)" % what,
+            # The step's group: the stand-in's own pgid, which it wrote down
+            # as it started (the step's bash leads it — start_new_session).
+            groups = {ids[1] for ids in leg.ids().values()}
+            to_step = [sig for pg, sig in sent if pg in groups]
+            check("%s: the group kill still stops the step at once — "
+                  "SIGTERM then SIGKILL to its group, and the SIGKILL is what "
+                  "stops it (it catches SIGTERM and runs on)" % what,
                   leg.seen.get("running") is True
-                  and rep.get("cancelled") is True and bool(calls) and noted
+                  and rep.get("cancelled") is True and bool(calls)
+                  and bool(groups)
+                  and to_step == [signal.SIGTERM, signal.SIGKILL]
                   and not alive and stop_s < 3.0,
-                  "running=%r cancelled=%r scans=%d noted SIGTERM=%r, "
-                  "%.2f s from the cancel, still beating: %s"
+                  "running=%r cancelled=%r scans=%d, sent to the step's group "
+                  "%s %s, noted SIGTERM=%r, %.2f s from the cancel, still "
+                  "beating: %s"
                   % (leg.seen.get("running"), rep.get("cancelled"),
-                     len(calls), noted, stop_s, alive))
+                     len(calls), sorted(groups),
+                     [signal.Signals(s).name for s in to_step], noted,
+                     stop_s, alive))
         finally:
+            runner.os = os
             leg.hygiene()
 
     # --- the watchdog's SIGKILL gap ---------------------------------------

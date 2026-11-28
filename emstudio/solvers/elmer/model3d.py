@@ -17,12 +17,15 @@ The closed-coil circulation SENSE is mesh-arbitrary (CoilSolver picks
 internal fixing nodes — pinned de-risk pitfall): if the field comes out
 inverted, toggle the Coil's ``Reversed`` property.
 
-FreeCAD imports stay inside functions (headless-importable).
+Every shape question goes through ``emstudio.geometry.kernel``; this module
+imports no FreeCAD at all (``tests/smoke.py`` fails if it does again).
 """
 from __future__ import annotations
 
 import math
 import os
+
+from emstudio.geometry import kernel
 
 
 class Axi3DModelError(ValueError):
@@ -32,8 +35,8 @@ class Axi3DModelError(ValueError):
 def _export_solid(shape, name, workdir):
     """Export one solid as BREP (mm). Returns (path, bbox_mm)."""
     path = os.path.join(workdir, "body_{0}.brep".format(name))
-    shape.exportBrep(path)
-    bb = shape.BoundBox
+    kernel.export_brep(shape, path)
+    bb = kernel.bbox(shape)
     return path, (bb.XMin, bb.YMin, bb.ZMin, bb.XMax, bb.YMax, bb.ZMax)
 
 
@@ -81,15 +84,16 @@ _TERMINAL_AXIS_DOT_MAX = 0.5
 def _faces_look_like_terminals(caps, normal):
     """True when a pair of end caps is really the conductor's two TERMINALS.
 
-    Deliberately FreeCAD-free — it only reads ``.x/.y/.z`` off whatever
-    ``normalAt`` returns, so the rule can be gated without FreeCAD present.
+    Deliberately FreeCAD-free — ``kernel.normal_at`` only reads ``.x/.y/.z``
+    off whatever ``normalAt`` returns, so the rule can be gated without
+    FreeCAD present.
     """
     try:
         na = math.sqrt(sum(float(c) ** 2 for c in normal))
         if na <= 0.0:
             return False
         for _area, face in caps:
-            n = face.normalAt(0, 0)
+            n = kernel.normal_at(face, 0, 0)
             nn = math.sqrt(n.x * n.x + n.y * n.y + n.z * n.z)
             if nn <= 0.0:
                 return False
@@ -120,7 +124,7 @@ def _end_caps_quiet(shape, normal=None):
 
 
 def _face_bbox(face):
-    bb = face.BoundBox
+    bb = kernel.bbox(face)
     return (bb.XMin, bb.YMin, bb.ZMin, bb.XMax, bb.YMax, bb.ZMax)
 
 
@@ -143,18 +147,20 @@ def _resolve_terminals(coil, shape, label, normal):
     """
     from emstudio.geometry import wire_extract
 
+    from emstudio.objects import query
+
     faces = []
     for prop in ("StartFace", "EndFace"):
         link = getattr(coil, prop, None)
         if not link:
             continue
-        obj, subs = link
+        _obj, subs = link
         subs = [s for s in (subs or []) if s.startswith("Face")]
         if len(subs) != 1:
             raise Axi3DModelError(
                 "coil '{0}': {1} must reference exactly ONE face".format(
                     label, prop))
-        faces.append(obj.Shape.getElement(subs[0]))
+        faces.append(query.link_element(coil, prop, subs[0]))
     if faces and len(faces) != 2:
         raise Axi3DModelError(
             "coil '{0}': set BOTH StartFace and EndFace, or neither (an open "
@@ -187,17 +193,16 @@ def _resolve_terminals(coil, shape, label, normal):
         how = "auto-detected as the smallest pair of equal-area planar faces"
 
     boxes = {"start": _face_bbox(faces[0]), "end": _face_bbox(faces[1])}
+    c0, c1 = kernel.center_of_mass(faces[0]), kernel.center_of_mass(faces[1])
     note = ("coil '{0}': OPEN conductor — terminal faces {1}. "
             "Start: area {2:.4g} mm^2 at ({3:.1f}, {4:.1f}, {5:.1f}); "
             "End: area {6:.4g} mm^2 at ({7:.1f}, {8:.1f}, {9:.1f}). Current "
             "enters through Start and leaves through End; swap them (or set "
             "Reversed) if the field comes out inverted.".format(
                 label, how,
-                float(faces[0].Area), faces[0].CenterOfMass.x,
-                faces[0].CenterOfMass.y, faces[0].CenterOfMass.z,
-                float(faces[1].Area), faces[1].CenterOfMass.x,
-                faces[1].CenterOfMass.y, faces[1].CenterOfMass.z))
-    return boxes, note, float(faces[0].Area)
+                float(kernel.area(faces[0])), c0.x, c0.y, c0.z,
+                float(kernel.area(faces[1])), c1.x, c1.y, c1.z))
+    return boxes, note, float(kernel.area(faces[0]))
 
 
 def _turns_from_areas(section_area_mm2, cap_area_mm2):
@@ -238,16 +243,13 @@ def _measure_geometric_turns(shape, normal, cap_area_mm2,
     nothing rather than printing a fabricated turn count.
     """
     try:
-        import FreeCAD
-        import Part
-
-        n = FreeCAD.Vector(*normal).normalize()
-        bb = shape.BoundBox
+        n = kernel.vector(*normal).normalize()
+        bb = kernel.bbox(shape)
         reach = bb.DiagonalLength * 2.0 + 10.0
         centre = bb.Center
-        seed = FreeCAD.Vector(1.0, 0.0, 0.0)
+        seed = kernel.vector(1.0, 0.0, 0.0)
         if abs(seed.dot(n)) > 0.9:
-            seed = FreeCAD.Vector(0.0, 1.0, 0.0)
+            seed = kernel.vector(0.0, 1.0, 0.0)
         radial0 = (seed - n * seed.dot(n)).normalize()
         perp = n.cross(radial0)
 
@@ -259,8 +261,8 @@ def _measure_geometric_turns(shape, normal, cap_area_mm2,
             p1 = p0 + n * reach
             p2 = p1 + radial * reach
             p3 = p0 + radial * reach
-            face = Part.Face(Part.makePolygon([p0, p1, p2, p3, p0]))
-            area = float(shape.common(face).Area)
+            face = kernel.polygon_face([p0, p1, p2, p3, p0])
+            area = float(kernel.area(kernel.common(shape, face)))
             t = _turns_from_areas(area, cap_area_mm2)
             if t is not None:
                 counts.append(t)
@@ -292,29 +294,26 @@ def _coil_section_area_m2(shape, normal):
     check rather than inventing a number.
     """
     try:
-        import FreeCAD
-        import Part
-
-        n = FreeCAD.Vector(*normal).normalize()
-        bb = shape.BoundBox
+        n = kernel.vector(*normal).normalize()
+        bb = kernel.bbox(shape)
         reach = bb.DiagonalLength * 2.0 + 10.0
         centre = bb.Center
         # A radial direction perpendicular to the axis.
-        seed = FreeCAD.Vector(1.0, 0.0, 0.0)
+        seed = kernel.vector(1.0, 0.0, 0.0)
         if abs(seed.dot(n)) > 0.9:
-            seed = FreeCAD.Vector(0.0, 1.0, 0.0)
+            seed = kernel.vector(0.0, 1.0, 0.0)
         radial = (seed - n * seed.dot(n)).normalize()
-        # Half-plane: from the axis outward, spanning the full axial extent.
-        origin = centre - n * (reach / 2.0)
-        face = Part.makePlane(reach, reach / 2.0, origin, n.cross(radial))
-        # makePlane's local axes are awkward to reason about; build explicitly.
+        # Half-plane: from the axis outward, spanning the full axial extent,
+        # built from its four corners. (A Part.makePlane here — local axes
+        # awkward to reason about — was built and then overwritten unread;
+        # dropped 2026-11-01 when this moved behind the kernel.)
         p0 = centre - n * (reach / 2.0)
         p1 = p0 + n * reach
         p2 = p1 + radial * reach
         p3 = p0 + radial * reach
-        face = Part.Face(Part.makePolygon([p0, p1, p2, p3, p0]))
-        sect = shape.common(face)
-        area = float(sect.Area)
+        face = kernel.polygon_face([p0, p1, p2, p3, p0])
+        sect = kernel.common(shape, face)
+        area = float(kernel.area(sect))
         return (area * 1e-6) if area > 0.0 else None      # mm^2 -> m^2
     except Exception:
         return None
@@ -323,7 +322,7 @@ def _coil_section_area_m2(shape, normal):
 def build_3d_model(analysis, solver, workdir):
     """Extract the model3d dict (mm units) from a FreeCAD analysis."""
     from emstudio.solvers.elmer.model import AxiModelError, _referenced_solids
-    from emstudio.objects import coil as coil_mod
+    from emstudio.model import coil as coil_mod
     from emstudio.objects import query
 
     lc_user = float(solver.MeshSizeBodies.getValueAs("mm")) \
@@ -504,6 +503,10 @@ def run3d(analysis, solver, workdir=None, line_callback=None):
 
     from .runner3d import run_model3d
 
+    from emstudio.model import snapshot
+
+    # The deck is written from a copy taken now, never the live document.
+    analysis, solver = snapshot.take(analysis, solver)
     t0 = time.time()
     workdir = make_workdir("emstudio_elmer3d_", base=workdir)
     model = build_3d_model(analysis, solver, workdir)

@@ -276,6 +276,13 @@ def write_pattern_vtu(farfield, path, radius_mm=100.0, floor_db=-30.0,
             c, d = (i + 1) * npnts + j, (i + 1) * npnts + j2
             cells.append((a, b, d))
             cells.append((a, d, c))
+    # ⚠ The field keeps ONE name, Gain_dBi, even over a directivity pattern
+    # (farfield.pattern_quantity). Considered 2026-11-08 and rejected: the
+    # balloon is RE-READ in place as the frequency slider moves
+    # (results_dialog._retarget_balloon), and a name that changed between two
+    # patterns can leave FreeCAD's view provider on no field at all — the
+    # monochrome balloon show_in_freecad was written to prevent. The dialog
+    # titles and the result's note say what the values are.
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(_vtu(pts, cells, 5, {"Gain_dBi": scal}))
     return path
@@ -354,6 +361,154 @@ def show_pattern(farfield, label, extent_mm=None, center_mm=(0.0, 0.0, 0.0),
 FOAM_PATCH_TRANSPARENCY = 78
 
 
+#: An OpenFOAM case's length unit (the metre) in FreeCAD's (the millimetre).
+FOAM_M_TO_MM = 1000.0
+#: Where the millimetre copies go, under the folder of the file copied. Two
+#: levels below the case's VTK time folder for a volume, so neither
+#: ``vtk_export.find_internal_vtu`` (one level) nor ``boundary_vtps`` (the
+#: ``boundary`` folder alone) ever takes a copy for a converted file.
+FOAM_MM_DIR = "millimetres"
+
+
+def foam_mm_copy(path, out_path, factor=FOAM_M_TO_MM):
+    """Write ``path`` (a .vtu or .vtp as foamToVTK writes it) to ``out_path``
+    with its POINTS multiplied by ``factor`` and its short field names made
+    ones FreeCAD 0.21.2 can show (``foam_field_name``); every other byte the
+    same.
+
+    Read as bytes, no VTK needed (FreeCAD's Python need not have it): the
+    layout MEASURED on v2512 (2026-11-27) — one ``<Points>`` block holding
+    one ``DataArray``, ``format='binary'`` (base64 inline), a ``header_type``
+    byte count then the raw little-endian Float32/Float64 triples,
+    uncompressed. Anything else raises ``ValueError`` and writes nothing:
+    a guessed layout would move the wrong numbers."""
+    import base64
+    import re
+    import struct
+
+    with open(path, "rb") as fh:
+        data = fh.read()
+    head = re.search(br"<VTKFile\b[^>]*>", data)
+    if head is None:
+        raise ValueError("not a VTK XML file")
+    tag = head.group(0)
+    if b"compressor" in tag or b"BigEndian" in tag:
+        raise ValueError("a compressed or big-endian VTK file")
+    h64 = re.search(br"header_type=['\"]UInt64['\"]", tag) is not None
+    blocks = re.findall(br"<Points>.*?</Points>", data, re.S)
+    if len(blocks) != 1:
+        raise ValueError("expected one <Points> block, found %d" % len(blocks))
+    m = re.search(br"<Points>\s*(<DataArray\b[^>]*>)(.*?)</DataArray>\s*</Points>",
+                  data, re.S)
+    if m is None:
+        raise ValueError("no DataArray in <Points>")
+    arr, text = m.group(1), m.group(2)
+    if re.search(br"format=['\"]binary['\"]", arr) is None:
+        raise ValueError("the points are not inline binary")
+    kind = re.search(br"type=['\"](Float32|Float64)['\"]", arr)
+    if kind is None or re.search(br"NumberOfComponents=['\"]3['\"]", arr) is None:
+        raise ValueError("the points are not Float32/Float64 triples")
+    code, size = ("f", 4) if kind.group(1) == b"Float32" else ("d", 8)
+    raw = base64.b64decode(b"".join(text.split()), validate=True)
+    hsize = 8 if h64 else 4
+    if len(raw) < hsize:
+        raise ValueError("the points block is too short")
+    (nbytes,) = struct.unpack("<Q" if h64 else "<I", raw[:hsize])
+    body = raw[hsize:]
+    if nbytes != len(body) or nbytes % (3 * size):
+        raise ValueError("the points block's length does not match its header")
+    if b"<AppendedData" in data:
+        raise ValueError("a VTK file with appended data")
+    n = nbytes // size
+    values = struct.unpack("<%d%s" % (n, code), body)
+    scaled = struct.pack("<%d%s" % (n, code), *[v * factor for v in values])
+    new = base64.b64encode(raw[:hsize] + scaled)
+    lead = text[:len(text) - len(text.lstrip())]
+    trail = text[len(text.rstrip()):]
+    # The field names, each side of the points block (which is base64 and
+    # can hold any bytes): see ``foam_field_name``.
+    out = (_foam_names(data[:m.start(2)]) + lead + new + trail
+           + _foam_names(data[m.end(2):]))
+    part = out_path + ".part"
+    try:
+        with open(part, "wb") as fh:
+            fh.write(out)
+        os.replace(part, out_path)
+    finally:
+        if os.path.exists(part):
+            os.remove(part)
+    return out_path
+
+
+#: OpenFOAM's one- and two-letter field names, as a person reads them.
+FOAM_FIELD_NAMES = {"T": "T_temperature", "U": "U_velocity", "p": "p_pressure",
+                    "k": "k_turbulence_energy", "nu": "nu_viscosity",
+                    "G": "G_incident_radiation", "h": "h_enthalpy",
+                    "e": "e_internal_energy", "qr": "qr_radiative_flux"}
+#: Names shorter than this are renamed (``foam_field_name``).
+FOAM_NAME_MIN = 3
+
+
+def foam_field_name(name):
+    """The name a field is given in the copy FreeCAD loads.
+
+    ⚠ FreeCAD 0.21.2 cannot show a field whose name is shorter than THREE
+    characters: its post-processing view reads the name's last three
+    (``basic_string::substr: __pos (which is 18446744073709551614) >
+    this->size() (which is 1)``), the load of the WHOLE object fails, and
+    nothing is drawn — measured 2026-11-28 on a real converted case, where
+    renaming the fields alone made it draw. OpenFOAM's fields are named T,
+    U and p, so under 0.21.2 a solved field had never been shown at all.
+    Longer names are kept as they are."""
+    if len(name) >= FOAM_NAME_MIN:
+        return name
+    return FOAM_FIELD_NAMES.get(name, name + "_field")
+
+
+def _foam_names(xml):
+    """``xml`` (bytes of the file's XML, never its base64 data) with every
+    short field name replaced: a DataArray's ``Name`` and the ``Scalars`` /
+    ``Vectors`` attributes that point at one."""
+    import re
+
+    def swap(m):
+        return (m.group(1) + m.group(2)
+                + foam_field_name(m.group(3).decode("ascii")).encode("ascii")
+                + m.group(2))
+    return re.sub(br"(\b(?:Name|Scalars|Vectors)=)(['\"])([A-Za-z0-9_]{1,2})\2",
+                  swap, xml)
+
+
+def _foam_mm(path):
+    """The millimetre copy of a converted file, made beside it
+    (``FOAM_MM_DIR``); the file itself when no copy can be made — said in
+    the Report view, because the field is then drawn 1000 times too small."""
+    try:
+        if not os.path.isfile(path):           # (never a folder made for nothing)
+            raise ValueError("the file is not there")
+        folder = os.path.join(os.path.dirname(path), FOAM_MM_DIR)
+        os.makedirs(folder, exist_ok=True)
+        return foam_mm_copy(path, os.path.join(folder, os.path.basename(path)))
+    except (ValueError, OSError) as exc:
+        try:
+            import FreeCAD
+
+            FreeCAD.Console.PrintWarning(
+                "EMStudio: {0} is shown at the file's own scale (metres drawn "
+                "as millimetres — 1000 times smaller than the model): {1}\n"
+                .format(os.path.basename(path), exc))
+        except Exception:                      # noqa: BLE001 — no console
+            pass
+        return path
+
+
+#: Set by a host that is not FreeCAD: ``foam_viewer(vtu_path, patch_paths,
+#: label_prefix, transparency)`` draws a solved OpenFOAM case in ITS 3-D view
+#: and returns what it drew. None (FreeCAD): ``show_foam_case`` makes result
+#: objects in the document, as it always did.
+foam_viewer = None
+
+
 def show_foam_case(vtu_path, patch_paths=(), doc=None, label_prefix="Convection",
                    patch_transparency=None):
     """Load an OpenFOAM volume field and its boundary patches. Returns objects.
@@ -368,13 +523,23 @@ def show_foam_case(vtu_path, patch_paths=(), doc=None, label_prefix="Convection"
     """
     trans = (FOAM_PATCH_TRANSPARENCY if patch_transparency is None
              else patch_transparency)
-    objs = [show_in_freecad(vtu_path, "{0} field".format(label_prefix), doc)]
+    # A host with no FreeCAD document draws the case itself (``foam_viewer``).
+    if foam_viewer is not None:
+        return foam_viewer(vtu_path, list(patch_paths), label_prefix, trans)
+    # OpenFOAM writes METRES; FreeCAD draws a file's numbers as millimetres.
+    # Shown as written, the field was a thousandth the size of the part it
+    # was solved for (AJ's ruling, 2026-11-27: fix it). So what is loaded is
+    # a COPY with its points in millimetres (``foam_mm_copy``); the solved
+    # case's own files are never changed. A file whose layout is not the one
+    # foamToVTK writes is shown as it is, and that is SAID.
+    objs = [show_in_freecad(_foam_mm(vtu_path),
+                            "{0} field".format(label_prefix), doc)]
     for path in patch_paths:
         name = os.path.splitext(os.path.basename(path))[0]
         try:
             objs.append(show_in_freecad(
-                path, "{0} patch — {1}".format(label_prefix, name), doc,
-                transparency=trans))
+                _foam_mm(path), "{0} patch — {1}".format(label_prefix, name),
+                doc, transparency=trans))
         except Exception:                      # noqa: BLE001 — context only
             continue
     return objs

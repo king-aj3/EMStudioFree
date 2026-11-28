@@ -41,3 +41,11 @@ docs/results/cht_ref_*.log
 docs/results/cht_refinement_run.log
 docs/results/cht_refinement_run.log.err
 docs/results/mirror_*.log
+
+# Nuitka builds (Build_Scripts): build venv, build tree, caches, log
+/build_env/
+/build/
+/*.build/
+/*.dist/
+/*.onefile-build/
+/build.log

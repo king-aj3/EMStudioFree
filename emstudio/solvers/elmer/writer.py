@@ -9,9 +9,15 @@ Writes a complete ``case.sif`` driving ``MagnetoDynamics2DHarmonic`` +
 
 Keyword pitfalls this writer encodes (discovered the hard way — keep them):
 
-* ``Current Density Im`` / ``Potential Re`` / ``Potential Im`` are NOT in
-  Elmer's keyword database — they need an explicit ``Real`` type token or
-  the sif parser mis-attributes every following line (and still exits 0!).
+* ``Current Density Im`` / ``Potential Re`` / ``Potential Im`` always carry
+  an explicit ``Real`` type token: a keyword Elmer's keyword database does
+  not declare for its section needs one, or the sif parser mis-attributes
+  every following line (and still exits 0!). Which are declared depends on
+  the build (measured 2026-11-21 on eleven noble PPA builds, 202610171348
+  of 2026-10-17 to 202611191723 of 2026-11-19): all declare the three for
+  boundary conditions, where the potentials go; ``current density im`` for
+  body forces, where this writer puts it, first appears in 202611191723 —
+  the ten earlier builds lack it. The token is right on every build.
 * ``body int`` in SaveScalars silently yields 0 unless the target Body
   carries ``Save Scalars = Logical True`` (the mask).
 * The mesh is in mm; ``Coordinate Scaling = Real 0.001`` converts to SI at

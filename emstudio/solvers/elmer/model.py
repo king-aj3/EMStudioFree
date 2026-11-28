@@ -9,13 +9,17 @@ outer radius is the largest face radius, the inner radius the smallest
 (0 for solid cylinders); z extent from the bounding box. Anything else
 raises ``AxiModelError`` with an actionable message.
 
-FreeCAD imports stay inside functions — the rest of the Elmer backend is
-importable without FreeCAD (plain-python validation gates).
+Every shape question goes through ``emstudio.geometry.kernel``; this module
+imports no FreeCAD at all, so the Elmer backend loads in plain-python
+validation gates (``tests/smoke.py`` fails if it imports FreeCAD or Part
+again).
 """
 from __future__ import annotations
 
 import math
 import re
+
+from emstudio.geometry import kernel
 
 MU0 = 4.0e-7 * math.pi
 
@@ -30,23 +34,21 @@ class AxiModelError(ValueError):
 
 def solid_to_rect(shape, label):
     """Classify a solid of revolution into (r0, r1, z0, z1) in mm."""
-    import Part
-
     radii = set()
-    for face in shape.Faces:
-        surf = face.Surface
-        if isinstance(surf, Part.Cylinder):
-            axis = surf.Axis
+    for face in kernel.faces(shape):
+        cyl = kernel.cylinder(face)
+        if cyl is not None:
+            axis = cyl.axis
             if abs(abs(axis.z) - 1.0) > _DIR_TOL:
                 raise AxiModelError(
                     "'{0}': cylindrical face not aligned with the Z axis — "
                     "magnetics bodies must be coaxial with Z".format(label))
-            center = surf.Center
+            center = cyl.center
             if math.hypot(center.x, center.y) > _AXIS_TOL_MM:
                 raise AxiModelError(
                     "'{0}': cylindrical face not centered on the Z axis "
                     "(offset {1:.3g} mm)".format(label, math.hypot(center.x, center.y)))
-            radii.add(round(surf.Radius, 9))
+            radii.add(round(cyl.radius, 9))
     if not radii:
         raise AxiModelError(
             "'{0}' has no cylindrical faces — the axisymmetric Elmer backend "
@@ -54,7 +56,7 @@ def solid_to_rect(shape, label):
             "(use Part Cylinder, or a cut of two cylinders for a ring)".format(label))
     r1 = max(radii)
     r0 = min(radii) if len(radii) > 1 else 0.0
-    bb = shape.BoundBox
+    bb = kernel.bbox(shape)
     _check_full_revolution(r1, (bb.XMax, -bb.XMin, bb.YMax, -bb.YMin), label)
     return r0, r1, bb.ZMin, bb.ZMax
 
@@ -132,7 +134,7 @@ def _referenced_solids(obj):
         if link_obj.Name in seen:
             continue
         seen.add(link_obj.Name)
-        if shape is None or not getattr(shape, "Solids", None):
+        if shape is None or not kernel.solids(shape):
             raise AxiModelError(
                 "'{0}' reference '{1}' has no solid shape".format(obj.Label, link_obj.Label))
         out.append((link_obj, shape))
@@ -141,10 +143,10 @@ def _referenced_solids(obj):
 
 def build_axi_model(analysis, solver):
     """Extract the axi model dict from a FreeCAD analysis. See writer docs."""
+    from emstudio.model import snapshot
     from emstudio.objects import query
-    from emstudio.objects.analysis import Analysis
 
-    _f1, f2, _n = Analysis.freq_range_hz(analysis)
+    _f1, f2, _n = snapshot.freq_range_hz(analysis)
     lc_user = float(solver.MeshSizeBodies.getValueAs("mm")) if hasattr(solver, "MeshSizeBodies") else 0.0
 
     bodies = []

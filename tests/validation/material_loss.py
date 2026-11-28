@@ -39,6 +39,15 @@ offering the choice, because the result looks computed.
 * With FreeCAD present, the emitted DECKS are read back: a Conductor wire
   produces both GW geometry and its LD card; a Conductor sheet produces
   ``AddConductingSheet``; a Conductor SOLID falls back to PEC and says so.
+* **No gain where the efficiency cannot be measured (2026-11-08).** Where the
+  port accepts less of the incident power than the run can measure the
+  efficiency from (``writer.accepted_floor``: 20 % at the default -40 dB), the
+  deck reports DIRECTIVITY — the accepted power there is the difference of two
+  near-equal numbers, and the "gain" from it moved 13.7 dB run to run on the
+  shipped patch's band edge. The deck read-back asserts the check, its floor
+  at two end criteria, and that it runs BEFORE the budget check; plain python
+  asserts that such a pattern is LABELLED directivity
+  (``farfield.pattern_quantity``). The solved half is in ``patch_openems``.
 
 Run:  python3 tests/validation/material_loss.py                      (library + preset)
       freecadcmd tests/run_gate.py tests/validation/material_loss.py  (adds the decks)
@@ -88,6 +97,109 @@ def check(name, ok, detail=""):
 
 class _Stub(object):
     """Enough of a FreeCAD object for apply_preset: it only sets attributes."""
+
+
+def _check_accepted_floor(text, deck, solver, ems_writer):
+    """The deck's far field: directivity below the accepted-power floor."""
+    floor = ems_writer.accepted_floor(solver)
+    cond = " if not (acc >= {0!r}) and p_rad > 0 and Dmax_dbi == Dmax_dbi:"
+    line = cond.format(floor)
+    check("the deck measures the share of the incident power the port accepts",
+          " p_inc = float(np.real(np.ravel(port.P_inc)[_i]))" in text
+          and " acc = (p_acc / p_inc) if p_inc > 0 else float('nan')" in text)
+    check("...reports DIRECTIVITY below the floor, with a real radiated power: %r at "
+          "EndCriteriaDB %g dB" % (floor, float(solver.EndCriteriaDB)),
+          abs(floor - 0.2) < 1e-12 and line in text)
+    i_acc, i_budget = text.find(line), text.find("power budget did not close")
+    check("...checked BEFORE the power budget (which it would flip on and off)",
+          0 <= i_acc < i_budget, "at %d vs %d" % (i_acc, i_budget))
+    check("...and writes the share beside the pattern (accepted_frac)",
+          "(f_ff, Dmax_dbi, eta, p_acc, p_rad, acc)" in text
+          and "accepted_frac" in text)
+    # The floor FOLLOWS the end criterion: a deeper one leaves less of the
+    # signal untruncated, so it can measure the efficiency at a smaller share.
+    old_db = float(solver.EndCriteriaDB)
+    try:
+        solver.EndCriteriaDB = -60.0
+        deep_floor = ems_writer.accepted_floor(solver)
+        deep = deck()
+    finally:
+        solver.EndCriteriaDB = old_db
+    # The literal is taken from the same call, not typed: 20 * 10**-3 need not
+    # print as 0.02 on every C library's pow().
+    check("...at EndCriteriaDB -60 dB the floor is 2 %",
+          abs(deep_floor - 0.02) < 1e-12 and cond.format(deep_floor) in deep,
+          repr(deep_floor))
+
+
+def check_pattern_quantity():
+    """What a pattern's dBi values ARE, as the dialog and the PDF label it."""
+    import numpy as np
+
+    from emstudio.post.farfield import FarFieldResult, pattern_quantity
+
+    def ff(meta):
+        return FarFieldResult(2.4e9, [0.0, 90.0], [0.0, 90.0], np.zeros((2, 2)), meta=meta)
+
+    check("an openEMS pattern with no measurable efficiency is labelled Directivity",
+          pattern_quantity(ff({"eta_rad": float("nan")})) == "Directivity")
+    check("...one with a measured efficiency is labelled Gain",
+          pattern_quantity(ff({"eta_rad": 0.96})) == "Gain")
+    check("...and a NEC-2 pattern (no efficiency mark at all) is Gain",
+          pattern_quantity(ff({"backend": "NEC2"})) == "Gain"
+          and pattern_quantity(ff(None)) == "Gain")
+    check("...and a Palace pattern (always directivity: no efficiency) is Directivity",
+          pattern_quantity(ff({"backend": "palace", "quantity": "directivity"}))
+          == "Directivity")
+
+
+def check_directivity_note():
+    """The runner's line for every directivity pattern, in each of its cases."""
+    import types
+
+    import numpy as np
+
+    from emstudio.post.farfield import FarFieldResult
+    from emstudio.solvers.openems import runner
+
+    nan = float("nan")
+
+    def ff(f_ghz, **meta):
+        return FarFieldResult(f_ghz * 1e9, [0.0, 90.0], [0.0, 90.0], np.zeros((2, 2)),
+                              meta=dict({"backend": "openEMS"}, **meta))
+
+    def notes_for(db, *ffs):
+        res = types.SimpleNamespace(farfields=list(ffs), meta={"notes": ["an earlier note"]})
+        runner._note_directivity(res, types.SimpleNamespace(EndCriteriaDB=db))
+        return res.meta.get("notes", []), res.meta.get("warnings", [])
+
+    ok = dict(directivity_dbi=6.0, p_rad_w=1.0, p_acc_w=1.0)
+    notes, warns = notes_for(
+        -40.0,
+        ff(1.44, eta_rad=nan, accepted_frac=0.001, **ok),          # too little accepted
+        ff(2.40, eta_rad=0.96, accepted_frac=0.90, **ok),          # a measured gain
+        ff(3.00, eta_rad=nan, accepted_frac=0.90, directivity_dbi=6.0,
+           p_rad_w=1.3, p_acc_w=1.0),                              # budget did not close
+        ff(1.00, eta_rad=nan, accepted_frac=0.001, directivity_dbi=nan,
+           p_rad_w=-1.0, p_acc_w=1.0))                             # no directivity at all
+    check("too little accepted power: ONE note, first, naming 1.44 GHz and 0.1 %",
+          len(notes) == 2 and "1.44 GHz is DIRECTIVITY" in notes[0]
+          and "accepts only 0.1 %" in notes[0] and "1 GHz" not in notes[0],
+          notes[0][:120])
+    check("a budget that did not close: a WARNING with the ratio, not a note",
+          any("3 GHz is DIRECTIVITY" in w and "P_rad/P_acc = 1.3" in w for w in warns))
+    check("no positive radiated power: a WARNING that it is no directivity either "
+          "— never the benign note, whatever the share",
+          any("1 GHz is not a valid directivity" in w for w in warns)
+          and not any("2.4 GHz" in t for t in notes + warns))
+    deep, _w = notes_for(-80.0, ff(1.44, eta_rad=nan, accepted_frac=0.001, **ok))
+    check("at EndCriteriaDB -80 dB the floor quoted is 0.2 % and the advice is relative",
+          "below the 0.2 %" in deep[0] and "each 20 dB deeper" in deep[0]
+          and "-60" not in deep[0], deep[0][:160])
+    many, _w = notes_for(-40.0, *[ff(1.0 + 0.1 * k, eta_rad=nan, accepted_frac=0.001, **ok)
+                                  for k in range(8)])
+    check("eight such patterns: one line, six listed, then ...",
+          len(many) == 2 and many[0].count(" GHz") == 1 and ", ..." in many[0], many[0][:140])
 
 
 def check_library():
@@ -264,6 +376,7 @@ def check_openems_decks():
         # emissions. Same reason as the NEC2 "no LD card" check above: a
         # correctness fix that also moved existing results is its own incident.
         pec = deck()
+        _check_accepted_floor(pec, deck, solver, ems_writer)
         check("a PEC material emits AddMetal and NO conducting sheet",
               "AddConductingSheet" not in pec and "CSX.AddMetal(" in pec,
               "%d sheet line(s)" % pec.count("AddConductingSheet"))
@@ -388,6 +501,8 @@ def main():
     print("== material loss reaches the solver, and gain is gain ==")
     check_library()
     check_presets()
+    check_pattern_quantity()
+    check_directivity_note()
 
     # ⚠ The deck half is selected BY THE INVOCATION, not by a flag: plain
     # python3 cannot import FreeCAD, freecadcmd always can. So an absent

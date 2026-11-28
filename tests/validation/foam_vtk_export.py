@@ -802,6 +802,151 @@ def main():
         objs = vtk_out.show_foam_case("/case/internal.vtu", ["/case/b/x.vtp"])
         check("a failed patch does not lose the field", objs == ["obj"],
               "got {0!r}".format(objs))
+
+        # --- metres become millimetres (2026-11-27) ------------------------
+        # OpenFOAM writes metres and FreeCAD draws a file's numbers as
+        # millimetres: shown as written, the field was a thousandth the size
+        # of the part beside it. What is loaded is a COPY with its points in
+        # millimetres; the case's own files are never changed.
+        import base64
+        import struct
+        import tempfile as _tf
+
+        def _file(kind, pts, header="UInt64", fmt="binary", extra=""):
+            raw = struct.pack("<%df" % len(pts), *pts)
+            head = struct.pack("<Q" if header == "UInt64" else "<I", len(raw))
+            body = (base64.b64encode(head + raw).decode() if fmt == "binary"
+                    else " ".join(repr(p) for p in pts))
+            return ("<?xml version='1.0'?>\n<VTKFile type='{k}' version='0.1' "
+                    "byte_order='LittleEndian' header_type='{h}'{x}>\n  <{k}>\n"
+                    "    <Piece NumberOfPoints='{n}'>\n      <PointData>\n"
+                    "        <DataArray type='Float32' Name='T' format='binary'>\n"
+                    "{t}        </DataArray>\n      </PointData>\n      <Points>\n"
+                    "        <DataArray type='Float32' Name='Points' "
+                    "NumberOfComponents='3' format='{f}'>\n{b}\n"
+                    "        </DataArray>\n      </Points>\n    </Piece>\n  </{k}>\n"
+                    "</VTKFile>\n").format(
+                        k=kind, h=header, x=extra, n=len(pts) // 3, f=fmt, b=body,
+                        t=base64.b64encode(struct.pack("<Q3f", 12, 300.0, 310.0,
+                                                       320.0)).decode())
+
+        def _points(path):
+            text = open(path).read()
+            blob = text.split("<Points>")[1].split(">")[1].split("<")[0]
+            raw = base64.b64decode("".join(blob.split()))
+            return list(struct.unpack("<%df" % ((len(raw) - 8) // 4), raw[8:]))
+
+        tmp = _tf.mkdtemp(prefix="emstudio-foam-mm-")
+        try:
+            tdir = os.path.join(tmp, "VTK", "c_300")
+            os.makedirs(os.path.join(tdir, "boundary"))
+            pts = [0.0, 0.0, 0.0, 0.04, 0.02, 0.01, -0.183, 0.5, 1.25]
+            vtu = os.path.join(tdir, "internal.vtu")
+            vtp = os.path.join(tdir, "boundary", "hot.vtp")
+            old = os.path.join(tdir, "boundary", "ascii.vtp")
+            open(vtu, "w").write(_file("UnstructuredGrid", pts))
+            open(vtp, "w").write(_file("PolyData", pts[:6]))
+            open(old, "w").write(_file("PolyData", pts[:6], fmt="ascii"))
+            before = {p: open(p, "rb").read() for p in (vtu, vtp, old)}
+            calls[:] = []
+            vtk_out.show_in_freecad = _rec
+            vtk_out.show_foam_case(vtu, [old, vtp])
+            got = [c["path"] for c in calls]
+            mm = os.path.join(tdir, vtk_out.FOAM_MM_DIR, "internal.vtu")
+            mmp = os.path.join(tdir, "boundary", vtk_out.FOAM_MM_DIR, "hot.vtp")
+            check("FreeCAD is handed MILLIMETRE copies of the volume and of each "
+                  "patch (a file in another layout as it is), named after the "
+                  "patch all the same", got == [mm, old, mmp]
+                  and [c["label"].rsplit("— ", 1)[-1] for c in calls[1:]]
+                  == ["ascii", "hot"], repr(got))
+            want = struct.unpack("<9f", struct.pack("<9f", *[1000.0 * p for p in
+                   struct.unpack("<9f", struct.pack("<9f", *pts))]))
+            src, new = open(vtu).read(), open(mm).read()
+            cut = lambda t: (t.split("<Points>")[0], t.split("</Points>")[1])
+            named = lambda t: t.replace("Name='T'", "Name='T_temperature'")
+            check("  ...the copy's points are the file's times 1000 "
+                  "(0.04 m -> 40 mm) and every other byte is the same but "
+                  "the field's NAME (the temperatures untouched)",
+                  _points(mm) == list(want) and _points(mmp) == list(want[:6])
+                  and cut(new) == tuple(named(t) for t in cut(src))
+                  and cut(new) != cut(src), repr(_points(mm)[:6]))
+            # FreeCAD 0.21.2 cannot show a field whose name is shorter than
+            # three characters (it reads the name's last three; the load of
+            # the whole object fails and NOTHING is drawn — measured
+            # 2026-11-28). OpenFOAM's are T, U and p.
+            names = [vtk_out.foam_field_name(n) for n in
+                     ("T", "U", "p", "k", "nu", "Zz", "p_rgh", "alphat", "abc")]
+            check("  ...and a field name shorter than three characters is "
+                  "given one FreeCAD 0.21.2 can show (T, U, p by what they "
+                  "are; any other with '_field'); three or more are kept",
+                  names == ["T_temperature", "U_velocity", "p_pressure",
+                            "k_turbulence_energy", "nu_viscosity", "Zz_field",
+                            "p_rgh", "alphat", "abc"]
+                  and all(len(n) >= 3 for n in names), repr(names))
+            got_xml = vtk_out._foam_names(
+                b"<PointData Scalars='p' Vectors=\"U\"><DataArray Name='T' "
+                b"format='binary'><DataArray Name='p_rgh'><Piece "
+                b"NumberOfPoints='42'>")
+            check("  ...in the file: every DataArray's Name and the Scalars / "
+                  "Vectors that point at one, and nothing else (a count, a "
+                  "longer name)",
+                  got_xml == b"<PointData Scalars='p_pressure' Vectors=\""
+                  b"U_velocity\"><DataArray Name='T_temperature' "
+                  b"format='binary'><DataArray Name='p_rgh'><Piece "
+                  b"NumberOfPoints='42'>", repr(got_xml))
+            check("  ...and the solved case's own files are not changed",
+                  all(open(p, "rb").read() == b for p, b in before.items()))
+            from emstudio.solvers.openfoam import vtk_export as _ve
+            check("  ...nor is a copy ever taken for a converted file: the newest "
+                  "volume and the patch list are what they were",
+                  _ve.find_internal_vtu(tmp) == vtu
+                  and _ve.boundary_vtps(tmp) == [old, vtp],
+                  repr((_ve.find_internal_vtu(tmp), _ve.boundary_vtps(tmp))))
+            def _short(text):
+                # the POINTS block four base64 characters (three bytes) short
+                a_, b_ = text.split("<Points>")
+                blob = b_.split(">")[1].split("<")[0]
+                return a_ + "<Points>" + b_.replace(blob, blob.rstrip()[:-4] + "\n", 1)
+
+            refused = []
+            for label, text in (
+                    ("ascii points", _file("PolyData", pts[:6], fmt="ascii")),
+                    ("a compressed file", _file("PolyData", pts[:6],
+                                                extra=" compressor='vtkZLibDataCompressor'")),
+                    ("a short block", _short(_file("PolyData", pts[:6]))),
+                    ("appended data", _file("PolyData", pts[:6]).replace(
+                        "</VTKFile>", "<AppendedData encoding='raw'>_x"
+                        "</AppendedData></VTKFile>")),
+                    ("not VTK", "hello")):
+                p = os.path.join(tmp, "odd.vtp")
+                open(p, "w").write(text)
+                if os.path.exists(os.path.join(tmp, "odd-out.vtp")):
+                    os.remove(os.path.join(tmp, "odd-out.vtp"))
+                try:
+                    vtk_out.foam_mm_copy(p, os.path.join(tmp, "odd-out.vtp"))
+                    refused.append((label, "accepted"))
+                except ValueError:
+                    refused.append((label, os.path.exists(
+                        os.path.join(tmp, "odd-out.vtp"))))
+            check("  ...a layout that is not foamToVTK's is REFUSED, nothing "
+                  "written (ascii points, a compressed file, a block shorter "
+                  "than its header says, appended data, a file that is not "
+                  "VTK)",
+                  [r[1] for r in refused] == [False] * 5, repr(refused))
+            p32 = os.path.join(tmp, "h32.vtp")
+            open(p32, "w").write(_file("PolyData", pts[:6], header="UInt32"))
+            ok32 = open(vtk_out.foam_mm_copy(p32, os.path.join(tmp, "h32-out.vtp"))
+                        ).read()
+            raw32 = base64.b64decode("".join(
+                ok32.split("<Points>")[1].split(">")[1].split("<")[0].split()))
+            check("  ...a 32-bit block header is read as one",
+                  list(struct.unpack("<6f", raw32[4:])) == list(want[:6]))
+            vtk_out.show_foam_case(os.path.join(tmp, "missing", "internal.vtu"), [])
+            check("  ...and a file that is not there makes no folder",
+                  not os.path.exists(os.path.join(tmp, "missing")))
+        finally:
+            import shutil as _sh
+            _sh.rmtree(tmp, ignore_errors=True)
     finally:
         vtk_out.show_in_freecad = real_show
 
@@ -1350,10 +1495,17 @@ def main():
         print("  convert() call sites read: {0}".format(", ".join(sites)))
         check("the three callers are found (Show Convection Field, the "
               "Solid Convection and CHT dialogs: the scan sees what it "
-              "must)", len(sites) == 3 and {s.split(":")[0] for s in sites}
-              == {"emstudio/commands.py",
+              "must)",
+              # At least these three: a tree may hold a further caller of
+              # its own, and the next check holds EVERY one found — theirs
+              # too — to running off the GUI thread.
+              len(sites) >= 3 and {s.split(":")[0] for s in sites}
+              >= {"emstudio/commands.py",
                   "emstudio/ui/solid_convection_dialog.py",
-                  "emstudio/ui/cht_dialog.py"}, repr(sites))
+                  "emstudio/ui/cht_dialog.py"}
+              and len([s for s in sites if s.split(":")[0] in (
+                  "emstudio/commands.py", "emstudio/ui/solid_convection_dialog.py",
+                  "emstudio/ui/cht_dialog.py")]) == 3, repr(sites))
         check("every one runs the conversion in a function handed to "
               "run_generic_gui (off the GUI thread, with a Cancel)",
               sites and not bare, repr(bare))

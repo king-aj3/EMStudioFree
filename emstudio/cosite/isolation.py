@@ -16,8 +16,12 @@ dipole mutual-impedance table):
   impedance. Isolation ``= -20*log10|S_ij|`` (dB).
 
 Reciprocity (``Z_ij == Z_ji``) is exact and is used as a self-check. Free space by
-default; the solver's GroundType is honoured (monopoles over ground). Qt-free apart
-from the FreeCAD geometry read; the numerics are plain numpy.
+default; the solver's GroundType is honoured (monopoles over ground). Qt-free and
+FreeCAD-free: the wires are read through the geometry kernel
+(``emstudio.geometry.kernel``, FreeCAD's ``Part`` inside FreeCAD), the sweep through
+the run's-copy reader (``model.snapshot.freq_range_hz``) and the notes are said
+through ``solvers.console`` (FreeCAD's Report view inside FreeCAD); the numerics are
+plain numpy.
 
 The drive decks are WIRES and feeds only: an analysis holding a lumped load
 or a TransmissionLine is REFUSED in words (``query.loads_refusal``,
@@ -119,7 +123,11 @@ def build_multiport_model(analysis, solver, f_hz=None, engine=None):
     refuse as intersecting, as Run Solver's writer does; ``None`` keeps
     nec2c's rules alone (every caller before 2026-10-20).
     """
-    from emstudio.objects.analysis import Analysis
+    # The run's-copy sweep reader — the very function the document class's
+    # Analysis.freq_range_hz returns — and the geometry kernel: no FreeCAD
+    # import here (the seam checks in tests/smoke.py hold this module to it).
+    from emstudio.geometry import kernel
+    from emstudio.model.snapshot import freq_range_hz
 
     # The drive decks below carry no LD cards, so a lumped load would be
     # silently absent from the Y/Z matrix. This builder is shared with the Pro
@@ -138,7 +146,7 @@ def build_multiport_model(analysis, solver, f_hz=None, engine=None):
     if why:
         raise IsolationModelError(why)
 
-    f1, f2, _npts = Analysis.freq_range_hz(analysis)
+    f1, f2, _npts = freq_range_hz(analysis)
     f_hz = float(f_hz) if f_hz else f2
     seg_per_wl = max(10, int(solver.SegmentsPerWavelength))
     lam_min = C0 / max(f_hz, 1.0)
@@ -152,8 +160,10 @@ def build_multiport_model(analysis, solver, f_hz=None, engine=None):
         if not nec_writer._is_straight(edge):
             raise IsolationModelError(
                 "edge {0} is not straight; NEC2 wires must be line segments".format(key))
-        v1 = edge.Vertexes[0].Point
-        v2 = edge.Vertexes[-1].Point
+        # The NEC-2 writer's own read of a straight edge's ends (its first
+        # vertex and its last; FreeCAD's ``[v.Point for v in Vertexes]``).
+        ends = kernel.vertex_points(edge)
+        v1, v2 = ends[0], ends[-1]
         p1 = (v1.x * MM_TO_M, v1.y * MM_TO_M, v1.z * MM_TO_M)
         p2 = (v2.x * MM_TO_M, v2.y * MM_TO_M, v2.z * MM_TO_M)
         length = math.dist(p1, p2)
@@ -239,13 +249,14 @@ def wire_junctions(analysis, solver, wires):
 
 def _echo_notes(notes):
     """Each note to the Report view, once — a dialog's copy is gone once it
-    closes, and a scripted run has none."""
-    try:
-        import FreeCAD
-        for n in notes:
-            FreeCAD.Console.PrintMessage("EMStudio: " + n + "\n")
-    except Exception:                                        # noqa: BLE001
-        pass
+    closes, and a scripted run has none. Through ``console.say``: inside
+    FreeCAD the same ``FreeCAD.Console.PrintMessage`` call; with no FreeCAD,
+    the report pane of a program that gives it one (``console.sink``), else
+    nothing, as before."""
+    from emstudio.solvers import console
+
+    for n in notes:
+        console.say("EMStudio: " + n + "\n")
 
 
 def _write_drive_deck(wires, ports, drive_idx, f_hz, ge_card, gn_card, path):

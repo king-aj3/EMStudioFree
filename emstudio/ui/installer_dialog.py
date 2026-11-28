@@ -27,8 +27,16 @@ import os
 import threading
 import time
 
-import FreeCAD
-from PySide import QtCore, QtGui, QtWidgets
+try:
+    from FreeCAD import Console
+except ImportError:
+    from emstudio.ui.run_gui import Console     # the run code's own fallback
+try:
+    from PySide import QtCore, QtGui, QtWidgets
+except ImportError:
+    # ``PySide`` is FreeCAD's own wrapper module; outside FreeCAD the same
+    # names come from PySide6. Inside FreeCAD the try always succeeds.
+    from PySide6 import QtCore, QtGui, QtWidgets
 
 from emstudio.setup import solvers
 
@@ -72,8 +80,47 @@ def fit_size(widget, width, height):
 
 
 class SolverInstallerDialog(QtWidgets.QDialog):
+    #: Every dialog made that may still have a build running behind it
+    #: (Close only puts a dialog away) — see ``__new__``.
+    _with_a_build = []
+
+    def __new__(cls, *args, **kwargs):
+        """The SAME dialog again while a build it started is still running.
+
+        Until 2026-11-25 every opening of Solver Setup made a new dialog. A
+        source build started in one and put away with Close ran on behind
+        it, and the next Solver Setup knew nothing of it: no progress, no
+        Abort for it, and Build… on the same solver started a second build
+        into the same folder. Now ``SolverInstallerDialog(parent)`` hands
+        back the dialog that holds the build — its log and its Abort with it
+        — and ``__init__`` leaves it as it is. With no build running a new
+        dialog is made, as before (it detects afresh).
+
+        Here, in the class, and not in an opener function: every caller —
+        the workbench's command, another program's menu — opens this
+        dialog as ``SolverInstallerDialog(parent=…).exec()``, and each
+        would have had to be changed, and kept changed."""
+        live = []
+        for d in cls._with_a_build:
+            try:
+                if type(d) is cls and d._busy_key:
+                    live.append(d)
+            except RuntimeError:        # its window is gone, and it with it
+                pass
+            except AttributeError:      # (never finished its __init__)
+                pass
+        cls._with_a_build[:] = [d for d in cls._with_a_build
+                                if d in live or type(d) is not cls]
+        if live:
+            return live[0]
+        return super().__new__(cls, *args, **kwargs)
+
     def __init__(self, parent=None):
+        if getattr(self, "_built", False):
+            return          # the dialog a running build lives in, come back
         super().__init__(parent)
+        self._built = True
+        type(self)._with_a_build.append(self)
         self._is_win = os.name == "nt"
         self.setWindowTitle("EMStudio — Solver Setup")
         # 1400 x 760 since the path column (Browse… / Clear), the "found
@@ -100,8 +147,9 @@ class SolverInstallerDialog(QtWidgets.QDialog):
                 "This window shows which are installed. Backends with an "
                 "Install button download the official prebuilt Windows binaries "
                 "for you (per-user, no admin rights). For the rest, see Details "
-                "/ the Report view — or install FreeCAD + EMStudio inside WSL2 "
-                "(Ubuntu) for the complete toolchain.")
+                "/ the Report view{0}.".format(
+                    solvers.wsl2_clause(" — or ")
+                    and solvers.wsl2_clause(" — or ") + " for the complete toolchain"))
         else:
             intro_text = (
                 "EMStudio drives open-source solvers as separate programs. "
@@ -177,10 +225,25 @@ class SolverInstallerDialog(QtWidgets.QDialog):
         close_btn = QtWidgets.QPushButton("Close", self)
         close_btn.clicked.connect(self.accept)
         buttons.addWidget(close_btn)
+        # ⚠ No button in Solver Setup is auto-default (found 11-21): nothing
+        # here is typed and submitted, detection reruns by itself, and every
+        # button is a deliberate action — so Enter presses nothing. Qt's own
+        # pick was Copy (greyed once apt has nothing to provide, and a greyed
+        # default presses nothing), and a click focuses a push button (Linux,
+        # Windows), so Enter after Build… or Install… asked again — where a
+        # second Enter answered Yes on the Windows/KDE button order (the
+        # questions now default to No). The row buttons _populate makes set
+        # this where they are made.
+        for b in (self.copy_btn, self.redetect_btn, self.abort_btn, close_btn):
+            b.setAutoDefault(False)
         layout.addLayout(buttons)
 
         self._timer = QtCore.QTimer(self)
         self._timer.timeout.connect(self._poll)
+        # a build left running behind this dialog stops with the application
+        app = QtWidgets.QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self._stop_for_quit)
         # Detection runs OFF the GUI thread and reports back through this one.
         self._detect = None
         self._detect_timer = QtCore.QTimer(self)
@@ -222,7 +285,8 @@ class SolverInstallerDialog(QtWidgets.QDialog):
         if self._detect is not None and not self._detect["done"]:
             self._again = True           # one sweep at a time; run it after
             return
-        state = {"done": False, "error": None, "plan": None, "py": ("", "")}
+        state = {"done": False, "error": None, "plan": None, "py": ("", ""),
+                 "grid": None}
         self._detect = state
         self._set_detecting()
 
@@ -243,6 +307,12 @@ class SolverInstallerDialog(QtWidgets.QDialog):
                         if i.backend.key == "openems"]
                 state["py"] = solvers.openems_python_info(
                     openems=oems[0] if oems else None)
+                # ElmerGrid's words for the Elmer row (where every Elmer run
+                # takes its mesh converter from), found HERE: they search
+                # PATH, which can stall on an unreachable network folder,
+                # and the GUI thread must not (review, 2026-11-11).
+                elm = [i for i in plan["found"] if i.backend.key == "elmer"]
+                state["grid"] = solvers.elmergrid_note(elm[0]) if elm else None
                 state["plan"] = plan
             except Exception as exc:      # noqa: BLE001 — surfaced in the table
                 state["error"] = exc
@@ -282,22 +352,24 @@ class SolverInstallerDialog(QtWidgets.QDialog):
             self.table.setRowCount(1)
             self.table.setItem(0, 0, QtWidgets.QTableWidgetItem("detection failed"))
             self.table.setItem(0, 2, QtWidgets.QTableWidgetItem(str(state["error"])))
-            FreeCAD.Console.PrintError(
+            Console.PrintError(
                 "EMStudio: solver detection failed: {0}\n".format(state["error"]))
             return
-        self._last_plan = (state["plan"], state["py"])
-        self._populate(state["plan"], state["py"])
+        self._last_plan = (state["plan"], state["py"], state["grid"])
+        self._populate(state["plan"], state["py"], state["grid"])
 
     def row_of(self, key):
         """The table row showing ``key`` (a backend key, or
         ``solvers.OPENEMS_PYTHON_KEY``), or -1."""
         return self._rows.index(key) if key in self._rows else -1
 
-    def _populate(self, plan, py=("", "")):
+    def _populate(self, plan, py=("", ""), grid=None):
         """Fill the table from an already-computed plan. GUI thread only.
 
         ``py`` is ``solvers.openems_python_info()``'s answer, shown on its
-        own row under openEMS.
+        own row under openEMS. ``grid`` is ``solvers.elmergrid_note()``'s
+        answer for the found ElmerSolver (where ElmerGrid comes from), shown
+        on the Elmer row; None asks it here.
         """
         rows = [(info, None) for info in plan["found"]]
         rows += [(m["info"], m) for m in plan["missing"]]
@@ -316,6 +388,7 @@ class SolverInstallerDialog(QtWidgets.QDialog):
         self.table.setRowCount(len(rows))
         for i, (info, miss) in enumerate(rows):
             b = info.backend
+            elmer_lead = ""
             self.table.setCellWidget(i, 4, self._path_cell(b.key))
             self.table.setItem(i, 0, QtWidgets.QTableWidgetItem(b.label))
             # WHERE a found path came from, on the Status cell: the
@@ -339,6 +412,19 @@ class SolverInstallerDialog(QtWidgets.QDialog):
                 detail = info.path + ((" — v" + ver) if ver else "")
                 if solvers.is_ephemeral_path(info.path):
                     detail += "  (bundled/ephemeral — re-detected each session)"
+                if b.key == "elmer":
+                    # Where ElmerGrid (Elmer's mesh converter, run before
+                    # every ElmerSolver) comes from — by the run's own
+                    # lookup. It has no row: a saved ElmerSolver with no
+                    # ElmerGrid in its folder read plain "found" while every
+                    # run took the PATH's, maybe another Elmer's (AJ's call,
+                    # 2026-11-11). A warning goes first, a confirmation last.
+                    # ``grid`` is the sweep's answer (found off the GUI
+                    # thread); a caller handing a plan of its own gets it
+                    # asked here.
+                    elmer_lead, tail = (grid if grid is not None
+                                        else solvers.elmergrid_note(info))
+                    detail += tail
             elif os.name == "nt":
                 detail = solvers.WINDOWS_HINTS.get(b.key, b.homepage)
             elif miss and not miss["prereqs_ok"]:
@@ -372,6 +458,11 @@ class SolverInstallerDialog(QtWidgets.QDialog):
             saved_note = solvers.saved_path_note(b.key, info.source)
             if saved_note:
                 detail = saved_note + "  " + detail
+            if elmer_lead:
+                # Before even a saved path's note: the cell drops the MIDDLE
+                # of a long text, and "Elmer runs stop at the mesh" must not
+                # be what it drops (review, 2026-11-11).
+                detail = elmer_lead + "  " + detail
             item = QtWidgets.QTableWidgetItem(detail)
             item.setToolTip(detail if info.found else (miss or {}).get("steps", detail))
             status.setToolTip(detail if info.found else "")
@@ -381,6 +472,7 @@ class SolverInstallerDialog(QtWidgets.QDialog):
             bplan = solvers.build_plan(b.key)
             if not info.found and bplan is not None:
                 btn = QtWidgets.QPushButton("Build…", self.table)
+                btn.setAutoDefault(False)   # Enter never presses it (see __init__)
                 btn.setToolTip("Runs the no-sudo source build ({0}); output "
                                "streams below.".format(bplan["estimate"]))
                 if miss and not miss["prereqs_ok"]:
@@ -393,6 +485,7 @@ class SolverInstallerDialog(QtWidgets.QDialog):
             elif not info.found and solvers.win_install_plan(b.key) is not None:
                 wplan = solvers.win_install_plan(b.key)
                 btn = QtWidgets.QPushButton("Install…", self.table)
+                btn.setAutoDefault(False)   # Enter never presses it (see __init__)
                 btn.setToolTip(
                     "Downloads the Windows build ({0}); progress streams "
                     "below. Per-user, no admin rights needed.".format(
@@ -410,6 +503,7 @@ class SolverInstallerDialog(QtWidgets.QDialog):
                 # if no compiler exists, so this button can always actually run.
                 splan = solvers.win_source_build_plan(b.key)
                 btn = QtWidgets.QPushButton("Build…", self.table)
+                btn.setAutoDefault(False)   # Enter never presses it (see __init__)
                 btn.setToolTip(
                     "Compiles {0} from source with the toolchain found on this "
                     "machine ({1}); progress streams below. Per-user, no admin "
@@ -423,6 +517,7 @@ class SolverInstallerDialog(QtWidgets.QDialog):
                 # honest when WSL2 itself is missing — it explains the one
                 # admin step instead of failing at the first command.
                 btn = QtWidgets.QPushButton("Install…", self.table)
+                btn.setAutoDefault(False)   # Enter never presses it (see __init__)
                 btn.setToolTip(
                     "Creates EMStudio's own WSL2 distro and installs the "
                     "official ESI OpenFOAM inside it (per-user, no Store). "
@@ -488,10 +583,12 @@ class SolverInstallerDialog(QtWidgets.QDialog):
         lay.setSpacing(6)
         saved = solvers.saved_path(key)
         browse = QtWidgets.QPushButton("Browse…", cell)
+        browse.setAutoDefault(False)   # Enter never presses it (see __init__)
         browse.setToolTip(
             "Choose the file EMStudio should use. It is checked first — "
             "run the way Detect runs it — and saved only if it passes.")
         clear = QtWidgets.QPushButton("Clear", cell)
+        clear.setAutoDefault(False)
         clear.setEnabled(bool(saved))
         clear.setToolTip(
             "Forget your saved path ({0}) and search again.".format(saved)
@@ -608,7 +705,7 @@ class SolverInstallerDialog(QtWidgets.QDialog):
             solvers.save_path(chk)
             self.log.appendPlainText(
                 "Saved the path for {0}: {1}".format(label, chk.reason))
-            FreeCAD.Console.PrintMessage(
+            Console.PrintMessage(
                 "EMStudio: saved the path for {0}: {1}\n".format(label, chk.path))
             self.refresh()
             return
@@ -639,7 +736,7 @@ class SolverInstallerDialog(QtWidgets.QDialog):
 
     def _copy_apt(self):
         QtWidgets.QApplication.clipboard().setText(self.apt_edit.text())
-        FreeCAD.Console.PrintMessage("EMStudio: apt command copied to clipboard.\n")
+        Console.PrintMessage("EMStudio: apt command copied to clipboard.\n")
 
     # -- builds ----------------------------------------------------------------
 
@@ -648,12 +745,22 @@ class SolverInstallerDialog(QtWidgets.QDialog):
             return
         bplan = solvers.build_plan(key)
         label = solvers.BACKENDS[key].label
+        # Default No (found 11-21): with no default named, Qt makes the FIRST
+        # button in the box's order the default — Yes on Windows and KDE —
+        # so a stray Enter started a build or an install (measured). Yes
+        # takes a click. The same for every yes/no question in this dialog —
+        # but not for Windows' OpenFOAM route box (_openfoam_install): a
+        # choice of route, not a yes/no question, it names "Install native
+        # (recommended)" as its default, so Enter there still starts that
+        # install. It opens only on a click (or Space) on Install…, which no
+        # longer answers Enter.
         answer = QtWidgets.QMessageBox.question(
             self, "EMStudio — build {0}?".format(label),
             "Build {0} from source now?\n\nEstimated time: {1}\nInstalls to: {2}\n\n"
             "No sudo is used; you can keep working while it runs.".format(
                 label, bplan["estimate"], bplan["prefix"]),
-            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+            QtWidgets.QMessageBox.No)
         if answer != QtWidgets.QMessageBox.Yes:
             return
 
@@ -697,7 +804,8 @@ class SolverInstallerDialog(QtWidgets.QDialog):
             "admin rights needed.".format(
                 label, wplan["estimate"],
                 os.path.join(solvers.win_install_root(), key)),
-            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+            QtWidgets.QMessageBox.No)
         if answer != QtWidgets.QMessageBox.Yes:
             return
 
@@ -747,7 +855,8 @@ class SolverInstallerDialog(QtWidgets.QDialog):
             "shipped to you, and no admin rights are needed.".format(
                 label, splan["estimate"], cc,
                 os.path.join(solvers.win_install_root(), key, "bin")),
-            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+            QtWidgets.QMessageBox.No)
         if answer != QtWidgets.QMessageBox.Yes:
             return
 
@@ -806,8 +915,11 @@ class SolverInstallerDialog(QtWidgets.QDialog):
                                    QtWidgets.QMessageBox.AcceptRole)
         wsl_btn = box.addButton("Install via WSL2",
                                 QtWidgets.QMessageBox.AcceptRole)
-        box.addButton(QtWidgets.QMessageBox.Cancel)
-        box.setDefaultButton(native_btn)
+        # Cancel is the DEFAULT (2026-11-25; "recommended" stays in the
+        # native button's words, as the maps installer does it): with the
+        # native route the default, a click or a Space on Install… followed
+        # by one stray Enter started a ~200 MB download and an installer.
+        box.setDefaultButton(box.addButton(QtWidgets.QMessageBox.Cancel))
         box.exec_()
         clicked = box.clickedButton()
         if clicked is native_btn:
@@ -832,7 +944,8 @@ class SolverInstallerDialog(QtWidgets.QDialog):
             "4 GB of disk). Per-user — no admin rights needed for this "
             "part.\n\nRemove it later with:  wsl --unregister {0}".format(
                 of_setup.WSL_DISTRO),
-            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+            QtWidgets.QMessageBox.No)
         if answer != QtWidgets.QMessageBox.Yes:
             return
 
@@ -888,7 +1001,7 @@ class SolverInstallerDialog(QtWidgets.QDialog):
         self._state = None
         self.refresh()
         if key:
-            FreeCAD.Console.PrintMessage(
+            Console.PrintMessage(
                 "EMStudio: build of '{0}' finished.\n".format(key))
 
     def _abort(self):
@@ -905,16 +1018,51 @@ class SolverInstallerDialog(QtWidgets.QDialog):
         # The same for a path check: its worker writes only its own dict,
         # and nothing is saved unless _poll_check runs.
         self._check_timer.stop()
-        if self._busy_key:
+        if self._busy_key and not self.isVisible():
+            # Closed while HIDDEN: FreeCAD is quitting (it closes its child
+            # dialogs as its main window closes). FreeCAD then exits
+            # whatever is answered here, so a question could only choose
+            # between stopping the build cleanly and leaving the running
+            # step's processes behind — and since 2026-11-21 its default
+            # (No, so that Enter never aborts a build from the visible
+            # dialog) chose the second. No question: stop it.
+            self._stop_for_quit()
+        elif self._busy_key:
             answer = QtWidgets.QMessageBox.question(
                 self, "EMStudio", "A build is still running — abort it?",
-                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                QtWidgets.QMessageBox.No)
             if answer != QtWidgets.QMessageBox.Yes:
                 event.ignore()
                 return
             self._abort()
             self._wait_for_stop()
         super().closeEvent(event)
+
+    def _stop_for_quit(self):
+        """The application is going: stop a build that runs on behind this
+        dialog, and wait until it has stopped — what answering Yes to the
+        close question always did.
+
+        ⚠ Close (and Esc) only hide this dialog, and a build runs on behind
+        it. Called from two places, because neither alone is enough
+        (measured 2026-11-25 with a real quit): the close event of a HIDDEN
+        dialog — FreeCAD 0.21.2 (Qt 5) delivers one to a dialog put away
+        with Close; FreeCAD 1.1.4 (Qt 6) delivers none, and the build was
+        simply left running as FreeCAD went — and the application's
+        aboutToQuit, which both send. Where there is no job to stop there
+        is nothing to wait for: the Windows guided installs run their own
+        way, and a build's first step has not started while its
+        prerequisites are still being checked. The build's poll stops too:
+        its next tick would open "build failed" for the stop just asked
+        for, on a dialog that is going. Safe to call twice: a build that
+        has stopped is left alone."""
+        state = self._state
+        if (self._busy_key and self._job is not None
+                and state is not None and not state["done"]):
+            self._abort()
+            self._wait_for_stop()
+        self._timer.stop()
 
     def _wait_for_stop(self):
         """Hold the close until the aborted build has really stopped.
@@ -947,7 +1095,7 @@ def maybe_show_first_run(parent=None):
     would be swallowed and could destabilize activation).
     """
     try:
-        params = FreeCAD.ParamGet(solvers.PREF_GROUP)
+        params = solvers.params()
         if params.GetBool(_FIRST_RUN_FLAG, False):
             return None
         params.SetBool(_FIRST_RUN_FLAG, True)
@@ -958,7 +1106,7 @@ def maybe_show_first_run(parent=None):
         return dlg
     except Exception as exc:  # noqa: BLE001 — first-run popup is best-effort
         try:
-            FreeCAD.Console.PrintWarning(
+            Console.PrintWarning(
                 "EMStudio: first-run installer skipped: {0}\n".format(exc))
         except Exception:
             pass

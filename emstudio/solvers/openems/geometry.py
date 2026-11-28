@@ -10,6 +10,9 @@ Two primitive paths per referenced shape:
   the deck via ``AddPolyhedronReader`` (verified native STL support in CSXCAD).
 
 All coordinates stay in FreeCAD's mm; the deck sets the CSXCAD drawing unit to mm.
+
+Every shape question goes through ``emstudio.geometry.kernel``; this module
+imports no FreeCAD at all (``tests/smoke.py`` fails if it does again).
 """
 
 from __future__ import annotations
@@ -17,24 +20,36 @@ from __future__ import annotations
 import math
 import os
 
+from emstudio import legal as _legal
+from emstudio.geometry import kernel
+from emstudio.solvers import console
+
+
+def _repair_words():
+    """Where an open surface is closed, in words: FreeCAD's Mesh workbench
+    in the workbench; a host program without FreeCAD has no such menu."""
+    if _legal.in_freecad():
+        return "(FreeCAD Mesh: Analyze > Evaluate and repair)"
+    return "(in your CAD or mesh program)"
+
 _EPS = 1e-6  # mm-scale tolerance for box/sheet detection
 
 
 def _bbox_tuple(shape):
-    bb = shape.BoundBox
+    bb = kernel.bbox(shape)
     return (bb.XMin, bb.YMin, bb.ZMin), (bb.XMax, bb.YMax, bb.ZMax)
 
 
 def _is_axis_aligned_box(shape):
     """Solid whose volume fills its bounding box -> axis-aligned box."""
     try:
-        if not shape.Solids:
+        if not kernel.solids(shape):
             return False
-        bb = shape.BoundBox
+        bb = kernel.bbox(shape)
         vol_bb = bb.XLength * bb.YLength * bb.ZLength
         if vol_bb <= 0:
             return False
-        return abs(shape.Volume - vol_bb) <= 1e-3 * vol_bb
+        return abs(kernel.volume(shape) - vol_bb) <= 1e-3 * vol_bb
     except Exception:
         return False
 
@@ -42,10 +57,10 @@ def _is_axis_aligned_box(shape):
 def _is_axis_aligned_sheet(shape):
     """Planar rectangular face with an axis-aligned normal -> degenerate box."""
     try:
-        faces = shape.Faces
-        if len(faces) != 1 or shape.Solids:
+        faces = kernel.faces(shape)
+        if len(faces) != 1 or kernel.solids(shape):
             return False
-        bb = shape.BoundBox
+        bb = kernel.bbox(shape)
         dims = [bb.XLength, bb.YLength, bb.ZLength]
         collapsed = [i for i, d in enumerate(dims) if d <= _EPS]
         if len(collapsed) != 1:
@@ -53,13 +68,13 @@ def _is_axis_aligned_sheet(shape):
         # area of the face must fill the bbox rectangle (i.e. really a rectangle)
         other = [d for i, d in enumerate(dims) if i != collapsed[0]]
         area_bb = other[0] * other[1]
-        return area_bb > 0 and abs(faces[0].Area - area_bb) <= 1e-3 * area_bb
+        return area_bb > 0 and abs(kernel.area(faces[0]) - area_bb) <= 1e-3 * area_bb
     except Exception:
         return False
 
 
 def _sheet_normal_axis(shape):
-    bb = shape.BoundBox
+    bb = kernel.bbox(shape)
     dims = [bb.XLength, bb.YLength, bb.ZLength]
     return int(min(range(3), key=lambda i: dims[i]))  # collapsed axis index
 
@@ -127,15 +142,12 @@ def export_stl(shape, path, mesh_res_mm=None, feature_mm=None):
     with neither keyword it is the pre-v1.14.0 rule exactly (0.5 % of the
     diagonal), so a caller that passes nothing gets the facets it always got.
     """
-    import Mesh  # noqa: F401  (registers the STL writer on some builds)
-    import MeshPart
-
-    mesh = MeshPart.meshFromShape(
-        Shape=shape,
-        LinearDeflection=stl_deflection_mm(shape.BoundBox.DiagonalLength,
-                                           mesh_res_mm, feature_mm),
-        AngularDeflection=_ANGULAR_DEFLECTION, Relative=False)
-    mesh.write(path)
+    mesh = kernel.tessellate(
+        shape,
+        stl_deflection_mm(kernel.bbox(shape).DiagonalLength, mesh_res_mm,
+                          feature_mm),
+        _ANGULAR_DEFLECTION)
+    kernel.write_stl(mesh, path)
     return path
 
 
@@ -350,9 +362,9 @@ def _topology_defects(topo):
 #: Re-exported so every existing caller keeps working. The definition
 #: LIVES in ``emstudio.geometry.measure`` because it is not an openEMS
 #: concept -- the Elmer 3-D mesh-size default needs the same number, and
-#: importing it from HERE drags this package's __init__ -> runner ->
-#: writer -> objects.analysis -> ``import FreeCAD``, which a FreeCAD-free
-#: caller (or gate) cannot afford.
+#: until 2026-11-02 importing it from HERE dragged this package's __init__ ->
+#: runner -> writer -> objects.analysis -> ``import FreeCAD`` in, which a
+#: FreeCAD-free caller (or gate) could not afford.
 from emstudio.geometry.measure import min_feature_mm  # noqa: F401,E402
 
 
@@ -370,22 +382,14 @@ _HOLLOW_MIN_RATIO = 4.0
 #: at most 5 of 8 across any axis) while every closed ring hits all eight.
 _HOLLOW_RAYS = 8
 
-#: Surface types whose orientation is ONE direction, and the attribute that
-#: carries it (a plane's ``Axis`` is its normal; the rest are their axis of
-#: symmetry or of extrusion). A body built only from these has a frame of its
-#: own that can be READ, exactly, from its faces — see :func:`_own_frame`.
-_FRAME_DIR_ATTR = {
-    "Part::GeomPlane": "Axis",
-    "Part::GeomCylinder": "Axis",
-    "Part::GeomCone": "Axis",
-    "Part::GeomToroid": "Axis",
-    "Part::GeomSurfaceOfRevolution": "Direction",
-    "Part::GeomSurfaceOfExtrusion": "Direction",
-}
-
-#: ...and the one that has no orientation at all: a sphere looks the same in
-#: every frame, so it neither sets one nor contradicts one.
-_FRAME_FREE = ("Part::GeomSphere",)
+#: Surfaces whose orientation is ONE direction — planes (their normal),
+#: cylinders, cones and tori (their axis), surfaces of revolution and of
+#: extrusion (their direction) — are the ones ``kernel.surface_axis`` returns
+#: a direction for. A body built only from these has a frame of its own that
+#: can be READ, exactly, from its faces — see :func:`_own_frame`. A sphere
+#: has no orientation at all: it looks the same in every frame, so it neither
+#: sets one nor contradicts one. (Until 2026-11-01 this was a table of
+#: FreeCAD type names here; it moved into the kernel's FreeCAD backend.)
 
 #: |cos| within this of 0 or 1 counts as perpendicular / parallel. Directions
 #: read from an OpenCASCADE surface are exact to ~1e-15 after FreeCAD's own
@@ -430,18 +434,14 @@ def _own_frame(solid):
     "must NOT be filled". Reading the frame from the faces (the cylinders'
     axis, the end caps' normals) measures the tube in its OWN frame instead.
     """
-    import FreeCAD
-
     found = []
-    for face in solid.Faces:
-        surf = face.Surface
-        tid = getattr(surf, "TypeId", "")
-        if tid in _FRAME_FREE:
+    for face in kernel.faces(solid):
+        kind, axis = kernel.surface_axis(face)
+        if kind == "sphere":
             continue
-        attr = _FRAME_DIR_ATTR.get(tid)
-        if attr is None:
+        if axis is None:
             return None                 # no exact direction: no frame to trust
-        d = FreeCAD.Vector(getattr(surf, attr))
+        d = kernel.vector(axis.x, axis.y, axis.z)
         if d.Length <= 0.0:
             return None
         d.normalize()
@@ -455,9 +455,9 @@ def _own_frame(solid):
             # Perpendicular to every direction found so far — so at most
             # three ever get here, by construction.
             found.append(d)
-    axes = (FreeCAD.Vector(1, 0, 0), FreeCAD.Vector(0, 1, 0),
-            FreeCAD.Vector(0, 0, 1))
-    frame = list(found) or [FreeCAD.Vector(axes[2])]
+    axes = (kernel.vector(1, 0, 0), kernel.vector(0, 1, 0),
+            kernel.vector(0, 0, 1))
+    frame = list(found) or [kernel.vector(*axes[2])]
     if len(frame) == 1:
         # One direction only (a round tube: its cylinders and end caps all
         # share the axis) — the cross-section is round, so ANY perpendicular
@@ -481,15 +481,6 @@ def _own_frame(solid):
     return tuple(tuple(float(c) for c in e) for e in frame), aligned
 
 
-def _frame_matrix(frame):
-    """The rotation taking GLOBAL coordinates into ``frame``'s (rows = axes)."""
-    import FreeCAD
-
-    (a, b, c) = frame
-    return FreeCAD.Matrix(a[0], a[1], a[2], 0.0, b[0], b[1], b[2], 0.0,
-                          c[0], c[1], c[2], 0.0, 0.0, 0.0, 0.0, 1.0)
-
-
 def _in_frame(shape, frame):
     """A COPY of ``shape`` expressed in ``frame`` (``frame`` None: itself).
 
@@ -500,9 +491,8 @@ def _in_frame(shape, frame):
     """
     if frame is None:
         return shape
-    out = shape.copy()
-    out.transformShape(_frame_matrix(frame))
-    return out
+    # The rotation taking GLOBAL coordinates into ``frame``'s (rows = axes).
+    return kernel.rotated_copy(shape, frame)
 
 
 def _envelope_consistent(solid, outline, length):
@@ -512,7 +502,7 @@ def _envelope_consistent(solid, outline, length):
     side = 0.5 * math.pi * (a + b) * float(length)
     if side <= 0.0:
         return False
-    r = 0.5 * float(solid.Area) / side
+    r = 0.5 * float(kernel.area(solid)) / side
     return _ENVELOPE_RATIO[0] <= r <= _ENVELOPE_RATIO[1]
 
 
@@ -550,9 +540,6 @@ def hollow_envelope(solid, feature_mm):
     box is not its cross-section, fails it) -> None. A body the advice
     cannot measure gets no advice; it never gets a wrong one.
     """
-    import FreeCAD
-    import Part
-
     try:
         t = float(feature_mm)
         if t <= 0.0:
@@ -562,20 +549,20 @@ def hollow_envelope(solid, feature_mm):
             return None                 # no frame we can trust: no advice
         frame = None if own[1] else own[0]
         body = _in_frame(solid, frame)
-        bb = body.BoundBox
+        bb = kernel.bbox(body)
         ext = [bb.XLength, bb.YLength, bb.ZLength]
         if min(ext) < _HOLLOW_MIN_RATIO * t:
             return None
         centre = bb.Center
         tol = max(1e-7, 1e-9 * bb.DiagonalLength)
-        if body.isInside(centre, tol, True):
+        if kernel.is_inside(body, centre, tol, True):
             return None                 # metal at the centre: a solid body
         reach = 2.0 * bb.DiagonalLength
 
         def _hits(direction):
-            end = centre + FreeCAD.Vector(*direction) * reach
-            ray = Part.LineSegment(centre, end).toShape()
-            return body.distToShape(ray)[0] <= tol
+            end = centre + kernel.vector(*direction) * reach
+            ray = kernel.segment(centre, end)
+            return kernel.distance(body, ray)[0] <= tol
 
         # The LONG axis first: a tube is hollow about its length, and a closed
         # box (hollow about every axis) is then described along its longest.
@@ -675,16 +662,13 @@ def bore_occupant(solid, hollow, others):
     too large to convert, a boolean that throws) returns its name, because
     the cost of a wrong answer here is advice that deletes the feed.
     """
-    import FreeCAD
-    import Part
-
     frame = hollow.get("frame")
     lo, hi = hollow["box"]
     ax = int(hollow["axis"])
     u, v = [i for i in range(3) if i != ax]
     try:
         body = _in_frame(solid, frame)
-        gbb = solid.BoundBox
+        gbb = kernel.bbox(solid)
         tol = max(1e-7, 1e-9 * gbb.DiagonalLength)
         span = float(hi[ax]) - float(lo[ax])
         # A point within this of either end plane is ON the end, not inside:
@@ -709,8 +693,8 @@ def bore_occupant(solid, hollow, others):
         for p, q in [(a0, a1)] + list(zip(cuts[:-1], cuts[1:])):
             pa, pb = list(centre), list(centre)
             pa[ax], pb[ax] = p, q
-            pieces.append(Part.LineSegment(FreeCAD.Vector(*pa),
-                                           FreeCAD.Vector(*pb)).toShape())
+            pieces.append(kernel.segment(kernel.vector(*pa),
+                                         kernel.vector(*pb)))
     except Exception:                                        # noqa: BLE001
         return "a part that could not be checked"
 
@@ -721,15 +705,14 @@ def bore_occupant(solid, hollow, others):
         if not (float(lo[u]) < c[u] < float(hi[u])
                 and float(lo[v]) < c[v] < float(hi[v])):
             return False
-        if body.isInside(pt, tol, True):
+        if kernel.is_inside(body, pt, tol, True):
             return False                # in (or on) the wall itself
         for k in range(_HOLLOW_RAYS):
             th = 2.0 * math.pi * k / _HOLLOW_RAYS
             d = [0.0, 0.0, 0.0]
             d[u], d[v] = math.cos(th), math.sin(th)
-            ray = Part.LineSegment(
-                pt, pt + FreeCAD.Vector(*d) * reach).toShape()
-            if body.distToShape(ray)[0] > tol:
+            ray = kernel.segment(pt, pt + kernel.vector(*d) * reach)
+            if kernel.distance(body, ray)[0] > tol:
                 return False            # escapes: outside the ring
         return True
 
@@ -740,25 +723,25 @@ def bore_occupant(solid, hollow, others):
         name = o.get("name") or "another part"
         try:
             if "segment" in o:
-                a, b = (FreeCAD.Vector(*o["segment"][0]),
-                        FreeCAD.Vector(*o["segment"][1]))
-                shp = (Part.Vertex(a) if (b - a).Length <= tol
-                       else Part.LineSegment(a, b).toShape())
-            elif hasattr(geo, "Topology") and hasattr(geo, "CountFacets"):
-                if geo.CountFacets > _BORE_MESH_MAX_FACETS:
-                    obb = geo.BoundBox
+                a, b = (kernel.vector(*o["segment"][0]),
+                        kernel.vector(*o["segment"][1]))
+                shp = (kernel.vertex(a) if (b - a).Length <= tol
+                       else kernel.segment(a, b))
+            elif kernel.is_mesh(geo):
+                if kernel.facet_count(geo) > _BORE_MESH_MAX_FACETS:
+                    obb = kernel.bbox(geo)
                     if obb.intersect(gbb):
                         return name     # too big to check: assume inside
                     continue
-                shp = Part.Shape()
-                shp.makeShapeFromMesh(geo.Topology, 1e-6)
+                shp = kernel.shape_from_mesh(geo, 1e-6)
             else:
                 shp = geo
-            if shp is None or shp.isNull() or not shp.BoundBox.intersect(gbb):
+            if shp is None or kernel.is_null(shp) or \
+                    not kernel.bbox(shp).intersect(gbb):
                 continue
             shp_f = _in_frame(shp, frame)
             for piece in pieces:
-                _d, pairs, _info = piece.distToShape(shp_f)
+                _d, pairs = kernel.distance(piece, shp_f)
                 if any(_in_bore(p_o) for _p, p_o in pairs):
                     return name
         except Exception:                                    # noqa: BLE001
@@ -766,15 +749,14 @@ def bore_occupant(solid, hollow, others):
     return None
 
 
-#: Surfaces that are RULED along an axis, by FreeCAD type: the face is the
-#: same at every coordinate along that axis, so a grid line ACROSS it adds
-#: nothing between the face's own ends. A plane qualifies when it CONTAINS
-#: the axis (normal perpendicular to it), a cylinder or extrusion when its
-#: generator IS the axis. Everything else — cones, spheres, tori, B-splines,
-#: inclined planes, a cylinder lying across the axis — changes the section
-#: along the axis and is resolved over its whole extent.
-_RULED_ALONG = ("Part::GeomPlane", "Part::GeomCylinder",
-                "Part::GeomSurfaceOfExtrusion")
+#: Surfaces that are RULED along an axis, by kind (``kernel.surface_axis``):
+#: the face is the same at every coordinate along that axis, so a grid line
+#: ACROSS it adds nothing between the face's own ends. A plane qualifies when
+#: it CONTAINS the axis (normal perpendicular to it), a cylinder or extrusion
+#: when its generator IS the axis. Everything else — cones, spheres, tori,
+#: B-splines, inclined planes, a cylinder lying across the axis — changes the
+#: section along the axis and is resolved over its whole extent.
+_RULED_ALONG = ("plane", "cylinder", "extrusion")
 
 
 def axis_profile(solid, axis):
@@ -808,7 +790,7 @@ def axis_profile(solid, axis):
     try:
         e = [0.0, 0.0, 0.0]
         e[axis] = 1.0
-        bb = solid.BoundBox
+        bb = kernel.bbox(solid)
         tol = max(1e-7, 1e-7 * bb.DiagonalLength)
         lo_hi = ((bb.XMin, bb.XMax), (bb.YMin, bb.YMax), (bb.ZMin, bb.ZMax))
         fills, planes = [], []
@@ -819,30 +801,28 @@ def axis_profile(solid, axis):
         def _dot(v):
             return abs(v.x * e[0] + v.y * e[1] + v.z * e[2])
 
-        for face in solid.Faces:
-            a, b = _rng(face.BoundBox)
+        for face in kernel.faces(solid):
+            a, b = _rng(kernel.bbox(face))
             if b - a <= tol:
                 planes.append(0.5 * (a + b))
                 continue
-            surf = face.Surface
-            tid = getattr(surf, "TypeId", "")
+            kind, d = kernel.surface_axis(face)
             ruled = False
-            if tid == "Part::GeomPlane":
-                ruled = _dot(surf.Axis) <= 1e-9          # contains the axis
-            elif tid == "Part::GeomCylinder":
-                ruled = _dot(surf.Axis) >= 1.0 - 1e-9    # generator = axis
-            elif tid == "Part::GeomSurfaceOfExtrusion":
-                ruled = _dot(surf.Direction) >= 1.0 - 1e-9
+            if kind == "plane":
+                ruled = _dot(d) <= 1e-9                  # contains the axis
+            elif kind == "cylinder":
+                ruled = _dot(d) >= 1.0 - 1e-9            # generator = axis
+            elif kind == "extrusion":
+                ruled = _dot(d) >= 1.0 - 1e-9
             if not ruled:
                 fills.append((a, b))
-        for edge in solid.Edges:
-            a, b = _rng(edge.BoundBox)
+        for edge in kernel.edges(solid):
+            a, b = _rng(kernel.bbox(edge))
             if b - a <= tol:
                 planes.append(0.5 * (a + b))
                 continue
-            curve = getattr(edge, "Curve", None)
-            if (getattr(curve, "TypeId", "") == "Part::GeomLine"
-                    and _dot(curve.Direction) >= 1.0 - 1e-9):
+            d = kernel.line_direction(edge)
+            if d is not None and _dot(d) >= 1.0 - 1e-9:
                 continue                    # a generator: nothing changes
             fills.append((a, b))
         # The body's own ends are planes whatever the faces say (a fill that
@@ -877,7 +857,7 @@ def _sources(label, shape, start, stop, feature):
     0.827 mm.
     """
     try:
-        solids = list(shape.Solids) if shape is not None else []
+        solids = list(kernel.solids(shape)) if shape is not None else []
     except Exception:                                        # noqa: BLE001
         solids = []
     if not solids:
@@ -911,9 +891,7 @@ def _emit(notes, level, text):
         notes.append(msg)
         return
     try:
-        import FreeCAD
-        (FreeCAD.Console.PrintWarning if level == "warning"
-         else FreeCAD.Console.PrintMessage)(msg + "\n")
+        console.say(msg + "\n", warning=(level == "warning"))
     except Exception:                                        # noqa: BLE001
         pass
 
@@ -973,21 +951,21 @@ def _fuse(members, tol):
     """
     solids = [m["solid"] for m in members]
     try:
-        fused = solids[0].multiFuse(solids[1:])
+        fused = kernel.fuse(solids[0], solids[1:])
         try:
             # Merges the coplanar faces the fuse leaves where parts met
             # face to face; cosmetic for openEMS, but it halves the facets
             # along such seams. Optional: a failure keeps the plain fuse.
-            fused = fused.removeSplitter()
+            fused = kernel.remove_splitter(fused)
         except Exception:                                    # noqa: BLE001
             pass
-        if not fused.isValid():
+        if not kernel.is_valid(fused):
             return None, "OpenCASCADE returned an invalid shape"
-        out = list(fused.Solids)
+        out = list(kernel.solids(fused))
         if not out:
             return None, "the fuse returned no solid"
-        vols = [float(s.Volume) for s in solids]
-        vol = sum(float(r.Volume) for r in out)
+        vols = [float(kernel.volume(s)) for s in solids]
+        vol = sum(float(kernel.volume(r)) for r in out)
         slack = 1e-6 * sum(vols) + 1e-9
         if vol > sum(vols) + slack or vol < max(vols) - slack:
             return None, ("the fused volume {0:.6g} mm^3 is outside the "
@@ -995,10 +973,10 @@ def _fuse(members, tol):
                               vol, max(vols), sum(vols)))
         owner = []
         for m in members:
-            pts = [v.Point for v in m["solid"].Vertexes[:1]] or [
-                m["solid"].BoundBox.Center]
+            pts = kernel.vertex_points(m["solid"])[:1] or [
+                kernel.bbox(m["solid"]).Center]
             hits = [k for k, r in enumerate(out)
-                    if r.isInside(pts[0], tol, True)]
+                    if kernel.is_inside(r, pts[0], tol, True)]
             if len(hits) != 1:
                 return None, ("part '{0}' could not be traced into the "
                               "fused solid".format(m["label"]))
@@ -1053,7 +1031,7 @@ def _mesh_prim(rec, path):
     so the grid the estimate prices is built from the same records.
     """
     mesh, label = rec["mesh"], rec["label"]
-    bb = mesh.BoundBox
+    bb = kernel.bbox(mesh)
     start = (bb.XMin, bb.YMin, bb.ZMin)
     stop = (bb.XMax, bb.YMax, bb.ZMax)
     feat = min_feature_mm(mesh=mesh, bbox=(start, stop))
@@ -1182,7 +1160,7 @@ def classify_shapes(material_obj, workdir, name_prefix, notes=None,
                 hint = ("The surface is not closed, and openEMS counts no "
                         "grid point as inside an open surface, so this body "
                         "is NOT in the model at all. Close its holes "
-                        "(FreeCAD Mesh: Analyze > Evaluate and repair) or "
+                        + _repair_words() + " or "
                         "export it from a solid; a flat sheet is modelled "
                         "natively only when it is axis-aligned.")
             _emit(notes, "warning", (
@@ -1231,9 +1209,9 @@ def classify_shapes(material_obj, workdir, name_prefix, notes=None,
         # 'EdgeN' pick was skipped here in silence, and a whole sketch was
         # tessellated into an STL with no facets at all.)
         try:
-            solids = list(shape.Solids)
-            in_solids = sum(len(s.Faces) for s in solids)
-            loose = in_solids < len(shape.Faces)
+            solids = list(kernel.solids(shape))
+            in_solids = sum(len(kernel.faces(s)) for s in solids)
+            loose = in_solids < len(kernel.faces(shape))
         except Exception:                                    # noqa: BLE001
             solids, loose = [], True
         if not solids or loose:
@@ -1351,7 +1329,7 @@ def classify_shapes(material_obj, workdir, name_prefix, notes=None,
             # verbatim — CSXCAD reads STL natively, no solid conversion needed.
             # (reference_leaves only hands over a mesh WITH facets.)
             path = _next_path()
-            item["mesh"].write(path)
+            kernel.write_stl(item["mesh"], path)
             prim = _mesh_prim(item, path)
             _warn_defects(path, [{"label": prim["label"],
                                   "start": prim["start"],

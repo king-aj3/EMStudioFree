@@ -122,7 +122,9 @@ them.
 ## 8. Third-party software
 
 EMStudio drives external solver programs (openEMS, NEC2, Elmer, AWS Palace,
-FastHenry, gmsh, and others) as separate, unmodified subprocesses. These are
+FastHenry, gmsh, and others) as separate subprocesses, unmodified — except
+FastHenry on Windows, which is built from its public source with a few small
+portability changes (its behaviour unchanged). These are
 independent projects under their own licenses and their own disclaimers; the
 EMStudio authors make **no warranty whatsoever** for their behavior, accuracy,
 or fitness, and are not responsible for defects in or damage caused by them.

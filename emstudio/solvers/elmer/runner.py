@@ -54,34 +54,14 @@ def find_elmergrid():
     run's folder (``cwd=workdir``), where a relative path is not found
     ("could not start elmbin/ElmerGrid", measured 2026-10-20 with
     ``EMSTUDIO_ELMER=elmbin/ElmerSolver``).
+
+    The lookup itself is ``setup.solvers.elmergrid_for`` (since 2026-11-11):
+    Solver Setup's Elmer row says its answer, so the row and this run read
+    ONE rule — beside ElmerSolver as found, else PATH — and cannot drift.
     """
-    info = solver_setup.find_backend("elmer")
-    if info.found:
-        # Same suffix rule as find_backend: a Windows sibling is ElmerGrid.exe,
-        # and the bare name misses it (caught live on the guided Windows
-        # install, 2026-08-04 — ElmerSolver detected, ElmerGrid "not found"
-        # while sitting in the same bin directory).
-        # The sibling is absolute because info.path is: find_backend makes
-        # every hit absolute, once, for every backend (setup/solvers.py
-        # _absolute) — not repeated here, so there is one rule to keep.
-        # It is looked for beside ElmerSolver AS FOUND, never beside a
-        # symlink's target: a folder of links (bin/ElmerSolver -> another
-        # install) keeps its ElmerGrid beside the link, and that is where
-        # this has always looked (solver_timeout 13g holds it to it).
-        suffixes = ("", ".exe") if os.name == "nt" else ("",)
-        for sfx in suffixes:
-            cand = os.path.join(os.path.dirname(info.path), "ElmerGrid" + sfx)
-            if os.path.isfile(cand) and os.access(cand, os.X_OK):
-                return cand
-    which = shutil.which("ElmerGrid")
-    if which:
-        # shutil.which answers relative to THIS process's folder for a
-        # relative PATH entry ("pathrel/ElmerGrid") or a bare name for an
-        # empty one, and checked the file there. Left relative it could not
-        # start from the run's folder. find_backend's own rule (a bare name
-        # included, which is why not gmsh_3d's "only with a folder part"),
-        # so an absolute answer stays exactly as PATH spelled it.
-        return solver_setup._absolute(which)
+    path, _how = solver_setup.elmergrid_for(solver_setup.find_backend("elmer"))
+    if path:
+        return path
     raise SolverError(
         "ElmerGrid not found (needed to convert gmsh meshes).\n"
         + solver_setup.install_hint(solver_setup.BACKENDS["elmer"]))
@@ -427,18 +407,20 @@ def run(analysis, solver, workdir=None, line_callback=None):
     Dispatches on ``AnalysisType``: the 3-D modes go through the WhitneyAV
     chain (``model3d``); everything else is the axisymmetric path.
     """
+    from emstudio.model import snapshot
+
+    # The deck is written from a copy taken now, never the live document.
+    analysis, solver = snapshot.take(analysis, solver)
     if "3-D" in str(getattr(solver, "AnalysisType", "") or ""):
         from .model3d import run3d
 
         return run3d(analysis, solver, workdir=workdir,
                      line_callback=line_callback)
 
-    from emstudio.objects.analysis import Analysis
-
     from .model import build_axi_model
 
     model = build_axi_model(analysis, solver)
-    f1, f2, npts = Analysis.freq_range_hz(analysis)
+    f1, f2, npts = snapshot.freq_range_hz(analysis)
     if npts <= 1 or f2 <= f1:
         freqs = [f1]
     else:

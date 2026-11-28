@@ -293,7 +293,12 @@ def build_dialog(geometry, d_cable, box_w, box_h, parent=None,
     red — a user with a helical coil on screen read "3 cables" as a solve of
     their document and had no way to know otherwise (AJ, 2026-08-17).
     """
-    from PySide import QtCore, QtWidgets
+    try:
+        from PySide import QtCore, QtWidgets
+    except ImportError:
+        # ``PySide`` is FreeCAD's own wrapper module; outside FreeCAD the same
+        # names come from PySide6. Inside FreeCAD the try always succeeds.
+        from PySide6 import QtCore, QtWidgets
 
     cables = as_cables(geometry, d_cable)
     # ⚠ GROUPS, not sizes. A bundle of ONE diameter whose cables carry
@@ -386,6 +391,20 @@ def build_dialog(geometry, d_cable, box_w, box_h, parent=None,
             # run can then never scribble on a later run's flags, by
             # construction rather than by invariant.
             self._run = None
+            # ⚠ Enter presses NO button here (found 11-20). This dialog has
+            # nothing to type in, so it opens with the focus on its first
+            # button — Solve convection… — which Qt also makes the default
+            # (the first auto-default push button, as the dialog is shown),
+            # and a bare Enter on opening started the CFD solve (minutes)
+            # behind the estimate box, at once where that box is muted
+            # (measured) — the reference trefoil's and the Cable Designer's
+            # own-bundle opening alike. A button holding the focus answers
+            # Space. EVERY button, Close too: the role would pass to the next
+            # auto-default one (Cancel solve, live during a solve) — and a
+            # push button made after this line must set this itself, or it
+            # takes the role.
+            for b in self.findChildren(QtWidgets.QPushButton):
+                b.setAutoDefault(False)
 
         def _solve(self):
             import threading
@@ -398,7 +417,14 @@ def build_dialog(geometry, d_cable, box_w, box_h, parent=None,
             # the same. See _trefoil_work.
             if not run_gui.confirm_solve_work(
                     self, "openfoam", _trefoil_work(cables, box_w, box_h),
-                    label="Convection on the reference trefoil (OpenFOAM)"):
+                    # Named for what is solved: until 2026-11-25 this said
+                    # "the reference trefoil" for the Cable Designer's own
+                    # bundle too.
+                    label=("Convection on the reference trefoil (OpenFOAM)"
+                           if reference else
+                           "Convection on this bundle, {0} cable{1} "
+                           "(OpenFOAM)".format(len(cables),
+                                               "" if len(cables) == 1 else "s"))):
                 return
 
             state = {"done": False, "result": None, "error": None,

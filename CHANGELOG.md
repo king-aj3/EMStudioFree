@@ -15,6 +15,1594 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 > next entry was written straight under the heading). It is the release safety
 > net; put it back rather than letting it go.
 
+## [1.16.0] — 2026-11-28
+
+> ⛳ Renamed from `[Unreleased]` on release.
+
+> **A release of fixes, most of them about what a keystroke or a click must
+> not do.** Enter typed in an input no longer starts a solve, a sweep or a
+> build, or throws away a live result, in any dialog; a Verify's reading goes
+> with the design it verified. A solved OpenFOAM field is now drawn at the
+> model's size — and under FreeCAD 0.21.2 it is drawn at all, where it never
+> was. The results dialog, the Area Coverage Map and the Multi-Station dialog
+> open with matplotlib 3.11. openEMS no longer reports a "gain" where the
+> efficiency cannot be measured. Solver Setup on Windows verifies the native
+> OpenFOAM installer's checksum before running it. In Pro: the Filter &
+> Diplexer Designer reads a diplexer at its operating bands, and a long list
+> of System Matching Designer corrections.
+
+### Fixed — FreeCAD 0.21.2 shows a solved OpenFOAM field at all
+
+* Under **FreeCAD 0.21.2**, *Show field* and *Show Convection Field in 3-D
+  View* drew **nothing**: FreeCAD 0.21.2 cannot display a field whose name
+  is shorter than three characters — it fails on the whole result object —
+  and OpenFOAM names its fields `T`, `U` and `p`. So on 0.21.2 a solved
+  convection field had never appeared. The copy FreeCAD loads now carries
+  names it can show (`T_temperature`, `U_velocity`, `p_pressure`); FreeCAD
+  1.1.x, which had no such fault, shows the same names. Seen in a real
+  FreeCAD 0.21.2 window on a real converted case. The `foam_vtk_export`
+  gate holds the names.
+
+### Fixed — a solved OpenFOAM field is drawn at the model's size
+
+* *Show field* (Solid Convection, Conjugate Heat Transfer) and *Show
+  Convection Field in 3-D View* drew the solved temperature field a
+  **thousand times too small**: OpenFOAM writes metres, and FreeCAD draws a
+  file's numbers as millimetres — a 40 mm part's field appeared 0.04 mm
+  wide beside it. The field is now loaded from a copy whose points are in
+  millimetres, so it sits on the part it was solved for; the solved case's
+  own files are not changed. Measured in FreeCAD 1.1.4 on a real converted
+  case: 0.1 x 0.1 x 0.01 before, 100 x 100 x 10 mm after. The
+  `foam_vtk_export` gate holds the copy to the file (points times 1000,
+  every other byte the same) and refuses any layout it does not know.
+
+### Changed — Solver Setup on Windows: the native OpenFOAM installer is checksum-verified
+
+* *Install native* downloads a ~200 MB installer and **runs** it — the one
+  guided install that executes what it fetches — and until now it only
+  *said* that the download was not verified. Its SHA-256 is now recorded,
+  and a download that does not match is deleted and refused before anything
+  runs. The publisher publishes no digest of its own, so the figure is the
+  file as downloaded on 2026-11-26 (206,030,706 bytes, twice, through two
+  mirrors, identical): it guards every later install against a changed or
+  corrupted download. The `openfoam_setup` gate holds that it stays recorded.
+
+### Fixed — Solver Setup comes back with its running build
+
+* **Close** only puts Solver Setup away, and a guided source build runs on
+  behind it. Opening Solver Setup again made a *new* dialog that knew nothing
+  of that build: no progress, no way to abort it, and **Build…** on the same
+  solver started a second build into the same folder. While a build is
+  running, Solver Setup now reopens the dialog that holds it — its log and
+  its Abort with it. With no build running a fresh dialog is made, as before.
+
+### Added — Filter & Diplexer Designer (Pro): the diplexer read at its operating bands
+
+* Two optional inputs on the Diplexer tab, **Low operating band** and **High
+  operating band** (0 = not read). With either given, the read-out adds what
+  the diplexer does *there* — the insertion loss through that band's arm,
+  the common-port VSWR and return loss, and the isolation to the other port
+  — from the engine's own 3-port solve, every port in R₀. The 144 / 439 MHz
+  pair on 200 / 320 MHz corners at n = 5 reads 0.112 dB / VSWR 1.38 / 34.8 dB
+  and 0.120 dB / 1.39 / 34.3 dB: the figures the documentation has quoted,
+  which the dialog could not show until now (it read the corners only).
+* The component schedule is a read-out now: its cells took typing, and a
+  typed value stood there until the next synthesis.
+* Enter typed in an input synthesises the tab on screen. It synthesised on
+  the Filter tab and did nothing on the Diplexer tab.
+
+### Changed — Element Designer: Length → f₀ keeps a typed length; a preset's note stays; K steps by 0.01
+
+* **Length → f₀** moved f0 to the frequency a typed length is the design
+  length for — and then replaced the typed length with the one synthesized
+  at the f0 box's four decimals: 10 m came back as 10.000029 m, 10 km as
+  10028.27 m, and Accept & Generate built that. The typed length now stays
+  (still marked *edited*); the next change of f0 by hand re-synthesizes as
+  ever. A length that was never typed is unchanged.
+* A **service preset**'s note (the service, its source and caveat, its
+  region) was replaced by the ranking at the next **Recommend family** —
+  which is the dialog's default button, so at every Enter. It now stays
+  above the ranking until the frequency, the band top, the polarization or
+  the pattern is changed.
+* The custom **K** box moves by 0.01 per arrow press; one press used to
+  throw it to an end of its 0.85–1.0 range.
+* gui_smoke 63 checks (62 before); 16 deliberate breaks of these changes
+  and of the Filter & Diplexer ones each fail their check.
+
+### Changed — Solver Setup on Windows: OpenFOAM's route box defaults to Cancel
+
+* The box that offers *Install native (recommended)* or *Install via WSL2*
+  had the native install as its default, so one stray Enter after
+  *Install…* started a ~200 MB download and an installer. **Cancel** is the
+  default now; "recommended" stays in the button's words.
+
+### Fixed — System Matching Designer (Pro): a failed Recommend's line goes with the next design; the L-match rationale with equal resistances; wording
+
+* A **Recommend** that failed (f0 outside the held sweep, no sweep held, …)
+  left its *Recommendation failed: …* line in the ranking pane through every
+  later design — a line about 500 MHz under a design at 300 MHz. Every new
+  design now clears it (f0, its unit, the topology, Z0, R + jX, **Design**);
+  what is wrong now is said by the design's own banner. A ranking that
+  succeeded stays, as before: it names its own Z and f0.
+* With **equal resistances** (an element whose R equals Z0) one L-match form
+  is a single series part and the other keeps two, but Recommend's rationale
+  said *two elements … Q is FIXED by the 1.0:1 ratio* for both. It now says
+  which form needs **one** series element, ranks that form first (so **Use
+  top** picks the one-part network), and says so for the other; matched
+  already, neither form claims any part.
+* **Verify** never ran a new sweep, though its tooltip, its tab, HELP, the
+  manual and the capability table said it "re-sweeps": it applies the
+  network to the sweep **Sweep & ingest** holds. The five texts now say that.
+* Two negative zeros no longer reach the schedule: the single stub's
+  *line to stub : -0.0000 lambda* at 1:1, and a series part of −0.0.
+* `system_matching` gate 93 checks (89 before); 8 deliberate breaks of the
+  engine changes each fail it, and gui_smoke's matching check fails on the
+  dialog before the fix.
+
+### Fixed — two convection texts named the wrong thing
+
+* The estimate box that asks before a bundle's convection solve was titled
+  *Convection on the reference trefoil (OpenFOAM)* when the Cable Designer
+  opened it for the designer's **own** bundle. It now reads *Convection on
+  this bundle, N cables (OpenFOAM)* there, and keeps the reference wording
+  for the built-in reference trefoil.
+* **Solid Convection**'s plan said *Laminar* whatever the power, although
+  above an estimated Rayleigh number of 1e8 the solve uses the kOmegaSST
+  turbulence model (its result has always said so when it did). The plan
+  now says so before the solve.
+
+### Fixed — the Pro install-and-activate dialog no longer freezes while it checks a licence, and asks before removing an activation
+
+* A Gumroad licence key is verified online, and an activation whose last
+  check is old is re-verified the same way; with no answer each waits up to
+  8 s. Both ran on FreeCAD's own thread, so on a computer that was offline
+  the dialog — and FreeCAD with it — froze for those seconds as the dialog
+  opened, and again after each button.
+* Now the licence is asked in the background. The usual answer is back within
+  milliseconds and shown at once, as before; a slow one shows *checking the
+  licence online…* in the status line and arrives when it comes. A key being
+  verified shows a progress box with *Cancel*; cancelling only stops the
+  waiting — the answer is still written in the dialog's log when it comes,
+  and a key that is accepted is saved all the same.
+* One request at a time: while the licence is being checked the dialog's
+  buttons do nothing but say so in the log (*press again when the status
+  line above has its answer*), so a slow answer can never be written over
+  what a button did in the meantime.
+* **Remove activation** asks first — *Remove the EMStudio Pro activation
+  from this computer?* — with **No** as the default. Until now one click, or
+  a stray Enter or Space on the focused button, removed it at once. With no
+  licence key on the computer (a trial is not an activation) it says so and
+  asks nothing.
+* gui_smoke has a new check (62 checks, 61 before) with the paid module
+  stood in for — no licence file and no network — and its answers held back
+  as an unanswered request holds them: opening, a key, an update install, a
+  cancelled key accepted and refused, buttons pressed meanwhile, a check
+  that fails, and the question. It passes under both FreeCADs and fails on
+  the dialog before the fix.
+
+### Fixed — Assistant settings (Pro): Fetch models and Test keep the keyboard focus
+
+* *Fetch models* and *Test* grey themselves while their request runs. Reached
+  with Tab and pressed with Space, each held the focus as it greyed, and the
+  focus — and with it the Enter key — passed to the next button and stayed
+  there: after *Fetch models* the next Enter started a *Test*; after *Test*
+  it saved and closed the dialog (measured under FreeCAD 0.21.2 and 1.1.4).
+  A mouse click was already kept out (2026-11-21).
+* Now the focus comes back to the button with the button — after an answer,
+  after a failure (once its error box is closed) and after Cancel — so Enter
+  there repeats that request and nothing else. A focus moved elsewhere while
+  the request ran is left where it was put.
+* gui_smoke has a new check (61 checks, 60 before): each button focused as
+  Tab does and pressed with Space, through an answered, a failed and a
+  cancelled request (stand-ins — no network), then Enter. It passes under
+  both FreeCADs and fails on the dialog before the fix; 7 deliberate breaks
+  of the fix each fail it.
+
+### Fixed — quitting FreeCAD stops a solver build left running behind a closed Solver Setup
+
+* Solver Setup's *Close* (and Esc) only put the dialog away, and a guided
+  source build (Linux, macOS) runs on behind it. When FreeCAD was then quit,
+  the build was left running — the running step's processes behind, the
+  later steps never run (measured with real quits):
+  - under FreeCAD 0.21.2 the hidden dialog asked *A build is still running —
+    abort it?*, and FreeCAD exits whatever is answered. Since that
+    question's default became **No** (so that a stray Enter never aborts a
+    build), Enter left the build running;
+  - under FreeCAD 1.1.4 the hidden dialog was not told of the quit at all:
+    nothing was asked and nothing stopped.
+* Now the build stops with FreeCAD, without a question: Solver Setup stops it
+  and waits until it has stopped (up to 7 seconds), as answering Yes always
+  did — when it is closed while put away, and in any case when the
+  application says it is about to quit (which also covers a Solver Setup
+  still on screen at the quit whose question was answered No). Closing the
+  dialog by hand while it is on screen still asks, default No. On Windows,
+  where the guided installs have no build step to stop, nothing is asked or
+  waited for.
+* gui_smoke has a new check (60 checks, 59 before) for both sides, each
+  dialog shown and put away as a user leaves it; it fails on the code before
+  this fix (both FreeCADs) and catches 9 of 10 targeted mutants; the tenth
+  takes away one of the two places the build is stopped from, which the
+  other covers.
+
+### Fixed — the Element Designer lets go of a Verify once the design has changed
+
+* After a *Verify*, changing the design left its results standing as if they
+  were the new design's: the **Verify** tab kept the old solve's read-out and
+  **Show pattern in 3-D view** stayed enabled and drew the old pattern
+  (measured: a Verify at 300 MHz, then f0 150 MHz — or another family — and
+  both were still there, on the wire, the Yagi and the patch alike).
+* Now a Verify belongs to the design it solved. Any real change lets go of it
+  at once — f0 or its unit, an input the family's design reads (every number
+  and choice on its page, the conductor Ø for a wire, a Yagi or an LPDA, the
+  band top for an LPDA), a typed Length or its *Reset*, another family, a
+  service preset that moves f0: the result goes, *Show pattern in 3-D view*
+  greys out and the Verify tab says why, until you Verify again.
+* What is not a change keeps it: Return or the keypad's Enter in an input
+  with its figure untouched (a spin box sends its value again then — the
+  cause of the fixes below), the Enter after an arrow step, the Requirements
+  inputs that only steer *Recommend family* or that the family on screen
+  does not read, and a patch substrate preset that fills in the εr and h
+  already there. A patch Verify can be minutes of openEMS; it is not thrown
+  away for nothing.
+* gui_smoke has a new check (59 checks, 58 before), "A held Verify goes with
+  its design": for each of the six families Verify can solve, every input
+  changed by the smallest step its box can show and put back (136 real
+  changes, each letting go of all of it at once), 86 Enters typed as keys in
+  every input shown (every one re-sending its value, none losing the Verify,
+  under FreeCAD 0.21.2 and 1.1.4), one Verify taken through the dialog's own
+  Verify button code with the solve stood in for, and one without a far
+  field. It catches each of 25 targeted mutants.
+
+### Fixed — Enter in an input no longer throws away a live Verify, a live manifold or the Top loading read-out
+
+* The same cause as the two fixes below: a spin box sends its value again when
+  Return or the keypad's Enter is pressed in it, even when nothing changed
+  (Qt 5 and Qt 6 alike, measured), and three more dialogs took each value sent
+  for an edit.
+  - **Array Designer** (Pro): Enter in any input dropped a live *Verify* — the
+    N+1 NEC-2 solves' result, the Drive table and the achieved curve — greyed
+    *Export pattern CSV…* and *Show in 3-D View*, and wrote "the array
+    changed" in the log.
+  - **RF Direction Finding** (Pro): Enter in the frequency box (on any page),
+    Elements N, Ring radius R or Bearing grid dropped a live NEC-2 manifold,
+    its curve and its log.
+  - **Small-Antenna Designer**: Enter in any input — which also presses
+    *Update* — replaced the Top loading read-out with "(inputs changed …)"
+    although nothing had.
+* Now each acts only when an input really changed, compared as its box shows
+  it (at the box's own decimals, so the hair an arrow step can leave is not an
+  edit — the next Enter re-reads the figure). Every real change still drops
+  the Verify or the manifold at once, and still marks the read-out stale —
+  in the Small-Antenna Designer now at once for the frequency unit and the
+  wire radius too (the read-out uses both; they used to mark it only at the
+  next *Update*).
+* gui_smoke has a new check (58 checks, 57 before), "Enter keeps a held
+  result": 33 Enters typed as keys in every input the three dialogs show,
+  every one re-sending its value (the cause, live, under FreeCAD 0.21.2 and
+  1.1.4) and none losing what was held, an Enter after an Up step included
+  (each step leaving a hair off its figure); nine real changes — the Up
+  steps, values set from code, the Small-Antenna Designer's wire radius
+  (before and after *Update*) and frequency unit — still drop it at once.
+  It fails on the code before this fix (36 problems, both FreeCADs) and
+  catches each of 14 targeted mutants.
+
+### Fixed — Co-site keeps an adopted NEC-2 per-pair matrix when Enter is pressed in Isolation
+
+* Return or the keypad's Enter in the Co-site Interference Calculator's
+  **Isolation** box, its figure untouched, threw away a per-pair isolation
+  matrix adopted with **From NEC2 matrix…**: the line under the box went back
+  to *scalar (all pairs)*, the NEC-2 model notes left the head of the Report
+  tab, and the **Analyze** that the same Enter presses — and every Analyze and
+  Optimize after it — used the single Isolation figure (30 dB as the dialog
+  opens) for every pair. The same after the box was emptied, or half-typed (a
+  lone decimal point), which Enter fills with the figure again and sends.
+  Measured under Qt 5.15.13 and 6.8.3 on a matrix the dialog's own button
+  solved for a two-whip document. The cause is the Element Designer's
+  (below): a spin box sends its value again on Enter, and the dialog took
+  each value it sent for a new figure. Enter in Junction IP3 or Max IMD order
+  kept the matrix.
+* Now the matrix goes only when the Isolation figure really changes — what the
+  box's tooltip has always said ("Editing this scalar clears an imported
+  matrix") — compared with the figure the box showed when the matrix was
+  adopted, never with the last value it sent, and at the box's own two
+  decimals: an arrow step adds the step in plain floating point (31.01 dB
+  stepped up is held as 32.010000000000005, measured on both Qt versions),
+  which an exact compare would have called a change at the next Enter. Every
+  real change still drops the matrix and its notes at once, a change you undo
+  included (Up, then Down), and retyping a figure key by key can be one: each
+  keystroke that leaves the box at a different valid number is a change (30
+  typed over 30 dB passes through 3 dB). Enter still presses **Analyze**,
+  which now runs on the matrix in use; *From NEC2 matrix…* re-runs and
+  re-adopts it as before.
+* gui_smoke has a new check (57 checks, 56 before), "Enter keeps Co-site's
+  adopted NEC-2 matrix": 27 Enters typed as keys, 23 of them in Isolation —
+  each of the 22 there that leave its value as it was re-sending it (the
+  cause, live, on Qt 5.15.13 and 6.8.3), and the one after an Up step
+  re-reading the stepped value as its figure, which the check counts apart
+  (that one changes the value, so Qt 6 sends it either way) — on a matrix the
+  dialog's own From NEC2 matrix… adopted from the real NEC-2 isolation solve
+  of a two-whip document (2 antennas, 3 model notes) — the figure untouched,
+  emptied or half-typed, around Optimize, after re-adoptions over other
+  figures, one of them reached by an Up step, and a direct adoption — each
+  ending the box's editing with its value as it was (after the Up step, at
+  its figure) and pressing Analyze once, and that Analyze runs on the matrix,
+  its notes still at the head of the Report tab. Enter in Junction IP3 and
+  Max IMD order are its controls; every real change still drops the matrix
+  at once — 45 typed over 30 (it sends 4 and 45), 30 retyped over 30 (3 and
+  30), a 0.01 dB edit, Up then Down, a figure set from code — and the next
+  Analyze runs on the scalar. It fails on the old code (17 problems, both Qt
+  versions) and catches each of 31 targeted mutants — 17 of the fix and 14 of
+  the check's own guards, six of them an Enter that no longer re-sends an
+  unchanged value (at all, or only in an emptied box; alone, or with a slip
+  in the check's own tally — of which Enters re-sent, or of which box it
+  watches), each caught on both Qt versions.
+
+### Fixed — the Element Designer keeps a typed Length when Enter is pressed in f0, Conductor Ø or K, after a step too
+
+* A spin box sends its value again when Enter is pressed in it, even when
+  nothing changed (Qt 5 and Qt 6 alike, measured). The Element Designer took
+  that for a new frequency, conductor or K: Return or the keypad's Enter in
+  **f0**, **Conductor Ø** or the custom **K** box, their values untouched,
+  threw a typed **Length** away — 0.5 m typed at the 300 MHz dipole went back
+  to the synthesized 0.474671 m, the badge back to *synthesized* — and
+  **Accept & Generate** then built 0.474671 m. f0 and Ø belong to every
+  family, so the same Enter on the Yagi, patch, LPDA, horn, IFA, PIFA or
+  small-antenna page dropped the Wire page's typed Length too (seen on going
+  back to Wire), while the Verify tab still described the 0.5 m antenna it
+  had solved.
+* And Enter in the **Length** box itself, untouched, turned the badge to
+  *edited*: the read-out, the PDF report ("user-edited") and the next
+  Verify's read-out ("[user-edited]") then called a synthesized length an
+  edit.
+* Now a typed Length goes only when f0, its unit, Ø, the wire type, the K mode
+  or K really changes — the dialog's rule all along ("any synthesis input
+  change re-synthesizes") — and an Enter in an untouched Length leaves it
+  *synthesized*. The dialog still recomputes on every Enter (the other
+  families read f0 and Ø too); every real change still re-synthesizes; Reset
+  and Length → f₀ are unchanged; every Enter still presses **Recommend
+  family**.
+* After a step too. A step in **f0** or **Conductor Ø** — the arrow keys,
+  Page Up/Down, the box's own arrow buttons or the mouse wheel — is added by
+  Qt in plain floating point, so one that crosses a power of two can leave
+  the value a hair off the figure the box shows (127.0003 MHz stepped up is
+  held as 128.00029999999998), and an Enter there re-reads the figure from
+  the text. Compared exactly, that looked like a new value: a 0.5 m Length
+  typed after the step went back to the synthesized 1.112508 m on Return in
+  f0 (every kind of step in f0 and Ø, measured on Qt 5.15.13 and 6.8.3;
+  found by the Co-site fix's check above). The inputs are now compared as
+  each box shows them, at its own decimals — never with a tolerance, so one
+  unit in a box's last decimal is still a change — while the design is
+  still made from the box's own value, so no number the dialog shows,
+  builds or verifies moves. The step itself is still a change. The custom K
+  box is compared the same way, although no step lands it off today (its
+  step of 1.0 on a 0.85–1.0 range clamps to an end). And a Length → f₀ that
+  comes back to the f0 figure already shown leaves a typed length an edit
+  after a step, as it already did without one.
+* gui_smoke has a new check (56 checks, 55 before), "Enter keeps a typed
+  Element Designer Length": 130 Enters typed as keys in f0, Ø, K and the
+  Length — on the opening design, after six real changes, after Reset and
+  Length → f₀, after a one-digit edit, on the Yagi page, and after 13 steps in
+  f0 and Ø (each kind of step, each one leaving the value a hair off its
+  figure, then an Enter in the other box and in the stepped one) — each of the
+  117 that leave the value as it was re-sending it (the cause, live, on Qt
+  5.15.13 and 6.8.3), and the first Enter after each step re-reading the
+  figure, which the check counts apart (that one changes the value, so Qt 6
+  sends it either way); Accept & Generate builds the typed length 16 times,
+  and Verify builds it once (read out "[user-edited]") and the untouched
+  length once (without it) — up to its solve, a stand-in there, so no NEC-2
+  run; every real change still re-synthesizes to the engine's own number, each
+  step, a one-digit edit of f0 and of Ø after a step, one of f0 at 145000 kHz
+  (7e-10 apart, which a relative tolerance would call no change), and f0's 300
+  retyped key by key over 300 included (it sends 3, 30 and 300), while 4 typed
+  over Ø's 4 mm keeps a typed length. It fails on the code before this fix
+  (146 problems, both Qt versions), and with only the step half of the fix
+  taken out it still fails with 39 (Return and the keypad's Enter in the
+  stepped box after each of the 13 steps, and each build); it catches each of
+  45 targeted mutants — 19 of the Enter fix, 2 of the retyping HELP describes,
+  11 of the step fix (three of them a tolerance in the compare) and 13 of the
+  check's own guards, six of them an Enter that no longer re-sends an
+  unchanged value (at all, or only in the Length box; alone, or with a slip
+  in the check's own tally of its Enters too — which of a step's two Enters
+  re-reads, or which ones re-sent), each caught on both Qt versions;
+  a 46th, the K box compared unrounded, cannot be caught while no step lands
+  K off.
+
+### Fixed — Enter typed in an input no longer edits, opens a box or a page, or starts a build — in the Cable, Co-site, Multi-station, Coverage, Element and results dialogs, Solver Setup and the Pro teaser
+
+* Enter, typed to finish a number or a choice, presses a dialog's **default**
+  button, and where a dialog set none Qt made the first auto-default push
+  button the default as it opened. In these dialogs that was an edit, a box
+  or a page:
+  - **Cable and Litz Designers** — *+ level*. On the Litz page, Enter from any
+    input added a cabling level and recomputed nothing: strand size 38 typed
+    as 40, then Enter, left the summary on the 100-strand design, and the next
+    Update built 400 strands. On the other construction pages *+ level* is
+    hidden, so Enter did nothing and the read-outs stayed stale.
+  - **Co-site** — *+ radio*: Enter added a radio row. **Multi-station** —
+    *+ station*: a station row, which then went into the next result.
+  - **Antenna results** — *Show in 3D View*: each Enter added another set of
+    overlays to the document (only the newest follows the frequency picker).
+    **Magnetics results** — *Show Fields in 3D*: Enter loaded the field into
+    the document. The **eigenmode** and **gap-sweep** results opened a save
+    box, **Coverage** a file box.
+  - The free workbench's **Pro teaser** opened with the focus on *See EMStudio
+    Pro*, so a stray Enter opened the store page in the browser.
+
+  And a click gives a push button the focus on Linux and Windows, where Qt
+  makes a focused auto-default button the default, so the next Enter pressed
+  a clicked button again: *+ level*, *− radio*, *Export → FreeCAD*, the Element
+  Designer's *Accept & Generate* (a second antenna in the document — 5 more
+  objects, a Yagi 10) and *Show pattern in 3-D view* (another balloon), and
+  the solves behind the estimate box: Co-site's *From NEC2 matrix…*, the Cable
+  Designer's *Current Sharing…* and Palace verify.
+* Now Enter presses **Update** in the Cable and Litz Designers (it recomputes,
+  on every construction page; on the Bundle page that also clears the
+  crosstalk estimate and its plot, as a click on Update always has —
+  *Estimate crosstalk* makes them again), **Analyze** in Co-site and
+  **Recommend family** in the Element Designer (as before); in Multi-station,
+  Coverage, the four results windows and Solver Setup it presses nothing
+  (Compute contours and Compute coverage can take a minute, with no Cancel, so
+  they stay a click); the Pro teaser's Enter presses **Close**. Co-site's
+  Analyze is the same as a click: it runs in the dialog with no Cancel — about
+  0.1 s at the defaults and a second or less at the default IMD order even
+  with 80 radios, but seconds with tens of radios at order 5–7 (1.7–4.3 s at
+  30 transmitters, order 7, measured) — and after the optimizer it replaces
+  the optimizer's note, which lists the TX frequencies it changed from.
+* The buttons that add or remove a row, a level or a member, build into the
+  document or start a solver run no longer answer Enter, even just clicked;
+  each still answers a click, and **Space** when it has the focus. In the
+  results windows, Coverage, Multi-station and Solver Setup no button answers
+  Enter at all. A button that only opens a box — the Cable Designer's *PDF
+  Report…* and *Save spec / BOM…*, the Element Designer's *PDF Report…* and
+  *Open Small-Antenna Designer…* — still answers Enter while it holds the
+  focus, so right after a click Enter opens its box again (Escape closes
+  it).
+* **Yes/no questions that start something default to No.** Solver Setup's
+  *Build…* and *Install…* questions (the source build, the guided Windows
+  install, the WSL install) and *A build is still running — abort it?* named
+  no default, and Qt then makes the first button of the box's order the
+  default — **Yes** on Windows and KDE — so a stray Enter started an install
+  or a build. Yes now takes a click. (On GNOME-like desktops No came first
+  already.) Not changed: Windows' OpenFOAM route box — a choice of route, not
+  a yes/no question — still names *Install native (recommended)* as its
+  default, so after a click (or Space) on OpenFOAM's *Install…*, Enter there
+  starts the native install.
+* **Assistant settings** (Pro): *Fetch models* and *Test* no longer take the
+  focus on a click. Each greys itself while its request runs, and the focus,
+  with Qt's default role, jumped on, so the next Enter pressed Test again or,
+  on the GNOME button order, Cancel — throwing away what was typed. Enter now
+  saves.
+* Not changed, by design or harmless: the Small-Antenna Designer (*Update*),
+  the Link budget (*Analyze*), the Filter & Diplexer Designer (*Synthesise
+  filter*), Pattern Frequencies (*Run Solver*), the licence dialog (*Install
+  and activate*), About, Legal and the first-run notice.
+* gui_smoke has a new check (55 checks, 54 before): each dialog shown
+  offscreen, Return and the keypad's Enter sent to the widget the focus opens
+  on, to every enabled widget a user can tab to that is not a push button or
+  a plot, and to the dialog itself, on every page a construction, a family or
+  a tab shows. 254 presses on the Cable Designer's five pages each click
+  Update, 32 in Co-site Analyze and 402 on the Element Designer's eight family
+  pages Recommend family; 46 in Multi-station, 60 in Coverage, 96 in the four
+  results windows (the antenna one with a Loads tab) and 34 in Solver Setup
+  (its 20 row buttons held too) click nothing; the Pro teaser's Enter clicks
+  Close. Each
+  changed button is clicked — its own action must happen — and then tabbed
+  to, and neither Enter presses it: the Element Designer's Accept & Generate
+  builds once (5 objects) and Enter presses Recommend family. Update's and
+  Recommend family's defaults hold through a focus round trip. A new smoke
+  check: every yes/no question names its default (dotted or bare calls), and
+  Solver Setup's build, install and abort ones are No (with negative
+  controls). No real question box is shown in gui_smoke — each is a stand-in
+  there. On the previous dialogs the new gui_smoke check fails in all twelve
+  parts (487 problems) and the smoke check lists the questions with no
+  default; a
+  mutant with the Element Designer's default set where its button is made
+  fails the round trip. Green in gui_smoke under FreeCAD 0.21.2 (its real
+  GUI, offscreen), and as the check alone under freecadcmd 0.21.2 and in
+  1.1.4's console.
+* ⚠ A Qt trap, found on the way and written into the code where it bites:
+  `setDefault(True)` on a button that is not yet inside the dialog, and joins
+  it inside another widget, registers nothing; it only sets the button's flag.
+  If that button is the first in the focus chain that can take the role, Qt's
+  own pick as the dialog is shown lands on it and registers nothing either,
+  and the first other auto-default button to take the focus keeps the role
+  for good (the Element Designer: *PDF Report…* kept it); otherwise the pick
+  goes to that first button (the Pro teaser: *See EMStudio Pro*, so Enter
+  still opened the store page). Both defaults are now set once their buttons
+  are in the dialog.
+* Files: `emstudio/ui/cable_dialog.py`, `cosite_dialog.py`,
+  `multistation_dialog.py`, `coverage_dialog.py`, `results_dialog.py`,
+  `magnetics_dialog.py`, `eigenmode_dialog.py`, `sweep_dialog.py`,
+  `element_dialog.py`, `pro_teaser.py` and `installer_dialog.py` (the free
+  workbench); `assistant_dock.py` (in the Pro zip).
+
+### Fixed — a clicked Sweep & ingest (System Matching Designer) or Verify (Element Designer) no longer runs again on the next Enter
+
+* A click gives a push button the keyboard focus on Linux and Windows, and
+  Qt makes the focused button a dialog's default while it holds it. So
+  right after **Sweep & ingest** was clicked, the next Enter — pressed for
+  anything else — pressed it again: the port EMStudio placed was re-placed
+  (a document edit), and the estimate box asked for a second live sweep,
+  which started at once where *Don't ask again* was ticked. The same after
+  tabbing to it. In the **Element Designer**, Enter with the focus on
+  **Verify** (*Verify with NEC2*, or *Verify with openEMS* for the patch,
+  IFA and PIFA) — tabbed to, or back on it after its run — built another
+  scratch model and asked for another solve the same way.
+* Now neither button is pressed by Enter. With the focus on Sweep & ingest,
+  Enter is still **Design** (the blue default frame stays on Design); in
+  the Element Designer it goes to the dialog's default — today Qt's own
+  pick, *Recommend family*, which only ranks. **Space** on the focused
+  button, or a click, still runs it. Every other button keeps answering
+  its own Enter.
+* gui_smoke's Enter check holds it (still 54 checks): each button is given
+  the focus as a click gives it and clicked — the click must reach the
+  estimate box — then sent Return and the keypad's Enter, then the same
+  after tabbing to it. In FreeCAD's GUI the Element Designer's Verify opens
+  a scratch document that takes the active window, so the check makes the
+  dialog active again first, as the estimate box does when it closes. In
+  the matching designer each of those 4 presses clicks Design and nothing
+  else (70 presses there now); in the Element Designer none presses
+  Verify; none reaches the solve stand-ins. On the previous dialogs it
+  fails in both parts, each naming the button Enter pressed again. Green
+  in gui_smoke under FreeCAD 0.21.2 (its real GUI, offscreen), and as the
+  check alone in 1.1.4's console.
+* Files: `emstudio/ui/matching_dialog.py` (in the Pro zip) and
+  `emstudio/ui/element_dialog.py` (the free workbench).
+* ⚠ Not changed — the same click-then-Enter repeat where turning
+  auto-default off would hand Enter to an edit-type default (*+ radio*,
+  *+ level*), so it goes with that open item: Co-site's *From NEC2
+  matrix…*, the Cable and Litz Designers' *Run full-wave verify
+  (Palace)…* and *Current Sharing…* (and *Estimate crosstalk* with its
+  FastHenry box ticked); and the edit buttons' own repeats — the Element
+  Designer's *Accept & Generate*, clicked and then Enter, builds a second
+  copy. Already behind a question: Solver Setup's *Build…* and
+  *Install…*. By design: Pattern Frequencies' *Run Solver*, the licence
+  dialog's *Install and activate*.
+
+### Fixed — Enter typed in an input no longer starts a sweep or a solve in seven dialogs: the matching designer's Enter is Design, and the Array, RF DF, CHT, Wind Loading and both Convection dialogs press nothing
+
+* Enter, typed to finish a number or a choice in a spin box, a combo box, a
+  check box or a read-only pane, is passed on to the dialog, which presses
+  its **default** button. None of these seven dialogs set one, so Qt made
+  the first auto-default push button the default as each opened, and that
+  was a solve button:
+  - **System Matching Designer** (Pro) — *Sweep & ingest*. With **Document
+    antenna** chosen, Enter from any input or pane — the source and antenna
+    lists, f0 and its unit, Z0, the topology and its own box (loaded Q, N or
+    the stub type), the E-series, the ranking, schedule and Verify panes,
+    the tab bar — re-placed the port EMStudio placed (a document edit, said
+    in the Report view) and asked to start a live NEC-2 sweep. With **Typed
+    R + jX** that button is greyed, and Enter did nothing at all.
+  - **Array Designer** (Pro) — *Verify (live NEC2)*: a scratch document and
+    N+1 NEC-2 solves, from any input.
+  - **RF Direction Finding** (Pro), correlative page — *Verify manifold*:
+    one NEC-2 solve per element.
+  - **Conjugate Heat Transfer**, **Wind Loading** and **Solid Convection** —
+    *Solve…*: an OpenFOAM run of minutes to hours, from any input. The
+    **Convection** dialog — the reference trefoil's, and the one the Cable
+    Designer's Bundle page opens for your own bundle — has no input at all,
+    so it opens with the focus on *Solve convection…*, and a bare Enter
+    started it.
+
+  Each stopped at the pre-solve estimate box — and went straight on where
+  *Don't ask again* had been ticked.
+* Now Enter typed in an input in the System Matching Designer presses
+  **Design**, which changes nothing outside the dialog, under either source
+  — and, as Design does, empties a Verify reading on screen (press Verify
+  again). A button that has the focus there — one you tabbed to, or just
+  clicked — still answers its own Enter (Recommend, Use top, Verify, PDF
+  Report… — not Sweep & ingest: see the entry above), and Design takes the
+  role back when the focus leaves it: click or tab into an input and Enter
+  is Design again.
+  The other six have **no** default: Enter presses nothing anywhere in them
+  (nothing in them waits for Enter: each value is read as it changes, or
+  when its button is pressed), and a button that has the focus there
+  answers **Space** — Enter no longer presses a focused button in those
+  six, the price of having no default. Escape still closes them.
+* gui_smoke has a new check (54 checks, 53 before): each dialog shown
+  offscreen with its solve button live, Return and the keypad's Enter sent
+  to the widget the focus opens on, to every enabled widget a user can tab
+  to that is not a push button or a plot, and to the dialog itself — in the
+  matching designer also to each topology's own box and to the Schedule and
+  Verify panes. In the matching designer 66 presses — under Typed and under
+  Document antenna, with a dipole in the document — each click Design and
+  nothing else, and Recommend with the focus clicks itself and hands the
+  role back; in the other six, 98 presses click nothing, the focused solve
+  button's own included. Space on each solve button still reaches the estimate box
+  (answered No by a stand-in — the proof the check can see a press). On
+  the previous dialogs it fails in all seven, each naming the button Enter
+  pressed and where from; four more mutants fail it, each in its own part:
+  no button auto-default in the matching designer (Recommend loses its own
+  Enter), only *Solve…* changed in CHT (*Cancel solve* takes the role,
+  greyed until a solve runs), only *Verify* changed in the Array Designer
+  (*Export pattern CSV…* takes it), and a *Solve…* wired to nothing. Green
+  under FreeCAD 0.21.2 and 1.1.4.
+* Files: `emstudio/ui/matching_dialog.py`, `array_dialog.py` and
+  `rfdf_dialog.py` (in the Pro zip); `cht_dialog.py`, `wind_dialog.py`,
+  `convection_dialog.py` and `solid_convection_dialog.py` (the free
+  workbench).
+* ⚠ Not changed: the dialogs whose Enter default is an edit rather than a
+  solve — the Cable and Litz Designers' *+ level*, Multi-station's
+  *+ station*, Co-site's *+ radio*, Coverage's *Browse…*, the Element
+  Designer's *Recommend family*, and two results dialogs whose default adds
+  to the document: the antenna results' *Show in 3D View* (*Export CSV…* on
+  a run with lumped loads) and the magnetics results' *Show Fields in 3D*.
+  Each needs its own choice of default; that is a separate open item. No
+  results dialog has a solve button.
+
+### Fixed — Pro System Matching Designer: a typed Verify's reading goes with the design it verified
+
+* With **Typed R + jX** chosen, Verify writes its analytic reading —
+  "Cascaded network presents VSWR 1.0350, return loss 35.3 dB at 300 MHz"
+  for the default 72 Ω element's L-match snapped to E24 — and nothing
+  rewrote it until the next Verify or a switch of source. It stayed beside
+  every later design: that E24 reading beside the Ideal L-match (banner
+  VSWR 1.000); "at 300 MHz" beside a design at 150 MHz, or at 300 kHz
+  after the unit changed; a pi E24's "VSWR 1.5480" beside the Ideal pi at
+  1.000; and beside "Cannot synthesize" with Verify greyed — whichever way
+  the design came: R, X, Z0, f0, its unit, the topology, loaded Q, N, the
+  stub, the E-series or Use top.
+* Now every typed design empties the Verify tab, and its placeholder shows,
+  as when the dialog opens and after a switch to Typed; press Verify again
+  for the design on screen (the analytic cascade: nothing is solved). It is
+  the rule the dialog already kept elsewhere — while a sweep is held each
+  design replaces a live Verify's reading with the ingest note, and with
+  Document antenna and no sweep held, with the note that nothing is
+  ingested: a read-out goes with the inputs it was made from. Use top on
+  the topology already chosen makes no new design, so the reading stays:
+  it is still that design's.
+* Nothing else moves: in a 3,000-step random walk through the dialog's
+  controls (1,603 steps typed, 412 with a sweep held), 2,401 steps are
+  identical in every field — the design to the bit (every key, line
+  sections included), the banner, schedule, ranking pane, R + jX boxes,
+  how many curves each plot holds, the tab shown and which buttons are
+  live — and the other 599 differ only in the Verify tab: 565 showed
+  another design's reading and are now empty, and 34 showed a reading
+  still right for the design on screen and are empty too — at 27 the very
+  design verified, to the bit (Design pressed again, for one), at 7 a
+  binomial with another N that reads the same at f0; press Verify again.
+  The PDF report does not carry the Verify tab.
+* gui_smoke's matching-designer check holds it (assertions in the existing
+  check — 53 before and after): Verify on the E24 L-match reads "VSWR
+  1.0350, return loss 35.3 dB"; E24 → Ideal empties the tab; Verify reads
+  the Ideal design; X 0 → −30 Ω empties it; Verify reads the 72 − j30 Ω
+  design; pi, refused for the reactive element, empties it. Each reading is
+  held present first, so an empty tab is the redesign's doing, and held to
+  the design on screen — its VSWR, and its return loss as that design's
+  banner prints it. Eight mutant dialogs fail it, each where its gap first
+  shows: at E24 → Ideal with no rule, with the rule only on a topology
+  change, and with it only on a refusal; at the pi refusal with it only on
+  a successful design, and only on an input edit; at the first Verify with
+  a Verify that writes nothing; at the second with one that re-shows its
+  first reading; at the third with one that re-reads only on a topology or
+  E-series change (none fails first at X 0 → −30 Ω) — under 0.21.2; under
+  1.1.4 the fix passes, and the previous dialog and both re-reading
+  mutants fail (`emstudio/ui/matching_dialog.py`, in the Pro zip).
+* ⚠ Left as it is: the placeholder that now shows more often under Typed
+  says "Verify re-sweeps a document antenna and plots the achieved match.",
+  the Verify button's tooltip reads "Re-sweep the element live (document
+  antenna) …", and HELP, the manual and CAPABILITIES say Verify re-sweeps
+  the element live through NEC2 — it evaluates the network against the
+  sweep Sweep & ingest took, and under Typed analytically; that wording is
+  a separate open item.
+
+### Fixed — Pro System Matching Designer: a binomial transformer at a 1:1 load is designed instead of "float division by zero", and both transformers say there is nothing to transform
+
+* With the element equal to Z0 — R = Z0 and X = 0 typed, or a held sweep
+  within 1 part in 10,000 of both, which is designed as Z0 — the binomial
+  transformer said "Cannot synthesize: float division by zero": its
+  bandwidth formula divides by A = 2^−(N+1) ln(ZL/Z0), which is 0 at 1:1.
+  The quarter-wave designed a λ/4 line of 50.00 Ω under *Predicted VSWR
+  1.000* with no word that it transforms nothing (its bandwidth function
+  already took ZL = Z0 as "no transformer needed"); the L-match says
+  "through (already matched)" there.
+* Now at 1:1 the binomial is designed — its ladder of Z0 lines, three
+  50.00 Ω sections at N = 3, VSWR 1.000 at every frequency — with an
+  unlimited bandwidth, as the quarter-wave's bandwidth already had at 1:1,
+  and both say so in the schedule and the PDF's notes: "! the load equals Z0
+  (50 ohm): nothing to transform, so no transformer is needed — each section
+  is a 50 ohm line, a matched delay line" (the quarter-wave: "the lambda/4
+  line is a 50 ohm line"). 1:1 means within 1 part in 10¹² — the
+  quarter-wave bandwidth's own test, now one test for both transformers'
+  bandwidths and warnings; just off it the bandwidth formula is already at
+  its ceiling, and nothing changes there.
+* Nothing else moves: of 42,000 engine designs (as below), the 100 that
+  changed are the exact 1:1 cases — 50 binomial designs that raised, and 50
+  quarter-wave designs that gain the warning; the other 41,900 are
+  bit-identical. The binomial's bandwidth figure is shown nowhere in the
+  dialog or the PDF.
+* The matching gate (`tests/validation/system_matching.py`) holds it — the
+  1:1 ladder and its unlimited bandwidth, both designs evaluated at 0.5, 1
+  and 1.7 f0, each warning word for word (Z0 as the box holds it: 123.45,
+  not 123.5), the one 1:1 test from both sides — and gui_smoke's
+  matching-designer check holds the dialog: typed 50 + j0 Ω with Binomial is
+  three 50 Ω sections with the warning, and the quarter-wave warns. Of 18
+  mutant engines, 17 fail the gate, each as a FAIL rather than a stop (one
+  raises a TypeError at 1:1); the 18th, which drops the test's absolute
+  floor below 1 Ω, is equivalent at the dialog's Z0 of 1–1000 Ω.
+  The new checks fail the previous engine, and so does the gui_smoke check,
+  under 0.21.2 and 1.1.4 (`emstudio/system/matching.py`, in the Pro zip).
+* ⚠ Left as it is: pi and T at 1:1 still design three parts — rightly, as
+  their chosen Q gives selectivity — and the single-stub tuner at 1:1 prints
+  its zero line length as "line to stub : -0.0000 lambda" (cosmetic). And at
+  the Z0 box's top, 1000 Ω, an R typed one micro-ohm from Z0 counts as equal
+  to it for the L-match (the 1-in-10⁹ rule of the R = Z0 entry below), so
+  one form is its single series part, at a cost of VSWR 1 + 10⁻⁹; at every
+  other Z0 the box holds, a micro-ohm takes the general solution.
+
+### Fixed — Pro System Matching Designer: a held sweep is designed from its own Z(f0), and R + jX take an electrically small antenna's milliohms
+
+* The design was always made from the **R + jX** boxes, which held two
+  decimals and R no lower than 0.1 Ω. Since Sweep & ingest's R + jX follows
+  f0, a held sweep only set those boxes — so an electrically small antenna
+  was designed for a rounded, floored copy of its impedance while the banner
+  said *Predicted VSWR 1.000*; only Verify, which reads the sweep itself,
+  showed the truth. Measured live (NEC-2) on the shipped 0.5 m dipole swept
+  1–30 MHz, with either L-match:
+
+  | f0 | the antenna's R | designed for | the network on the antenna |
+  |---|---|---|---|
+  | 1 MHz | 0.000695 Ω | 0.1 Ω | VSWR 143.9 |
+  | 5 MHz | 0.0174 Ω | 0.1 Ω | VSWR 5.754 |
+  | 10 MHz | 0.0695 Ω | 0.1 Ω | VSWR 1.438 |
+  | 15 MHz | 0.1565 Ω | 0.16 Ω | VSWR 1.023 |
+
+  At 5 MHz the shunt capacitor came out at 14.221 nF where the antenna needs
+  34.141 nF. On a normal antenna the rounding cost up to VSWR 1.0003 (the
+  dipole's own 200–400 MHz band).
+* Typed, an electrically small antenna could not be entered at all: R =
+  0.0174 Ω typed left R at its previous value without a word, while the X
+  typed beside it was taken — the design shown was for 72 − j23041 Ω — and
+  0.123456 Ω became 0.12.
+* Now, while a sweep is held, the design — and Recommend — read the sweep's
+  own Z(f0), the value Verify reads, so the banner and Verify agree at f0:
+  VSWR 1.0000 on that dipole at each of 11 frequencies from 1 to 30 MHz.
+  The boxes show it, to six significant figures (NEC-2 prints five), or to
+  six decimals where that is fewer — they hold a micro-ohm, so 0.00069514 Ω
+  shows as 0.000695. Typed, R and X are held to 0.000001 Ω, R down to
+  0.000001 Ω, and shown without trailing zeros ("72 ohm", "0.0174 ohm");
+  typing works with the locale's decimal separator. The Verify tab's
+  "Z(f0) = …" note gives six figures — it read "0.0" for R = 0.0174 Ω.
+* A held Z(f0) within 1 part in 10,000 of real (X against R), or of Z0 (R
+  against Z0), is designed as exactly that, and the schedule and the PDF's
+  notes say so, with the antenna's own Z and what it costs there: "the
+  antenna's Z(f0), 71.9148-0.00715583j ohm, is designed as 71.9148+0j ohm
+  (its X taken as 0, within 1 part in 10,000): on the antenna that costs
+  VSWR 1.00010 at f0". The boxes' old 0.01 Ω rounding had been that
+  tolerance, unstated, and the engine's own edges are exact — a load is
+  real only within 10⁻⁶ of its R, and R equals Z0 only within 10⁻⁹. Without
+  one, on the shipped dipole (200–400 MHz), pi, T, quarter-wave and
+  binomial designed at one 100 Hz step around its resonance (at 39 of 81
+  points within ±4 kHz before; 56 with the tolerance, at a worst VSWR of
+  1.000100 on the antenna), Recommend marked the quarter-wave "not
+  applicable" beside a design that built it, and where R(f0) crosses 50 Ω
+  the L lowpass listed a near-open "0.000 pF" shunt part in place of its
+  one-part form (one part at 178 of 401 points within ±20 kHz before and
+  with the tolerance, none without). Typed values are designed exactly as
+  typed.
+* A held R(f0) at or below zero — a passive antenna's never is, so it is the
+  model's numerical error — is refused in words, by the design and by
+  Recommend, instead of being clamped to 0.1 Ω and designed for: "the
+  antenna's R at f0 = …, as … swept it, is −0.4 ohm: not positive. A passive
+  antenna's R is, so this is the model's numerical error (check its
+  segmentation and wire radius), and no passive network can match it —
+  nothing is designed." (NEC-2 gave no such R on that dipole, down to
+  1 kHz.)
+* The refusal of a reactive load by pi, T, quarter-wave, binomial and
+  hairpin gives the load to six figures: one decimal read "the load
+  71.9-0.0j ohm is reactive" for a reactance it refused, and a typed X of
+  0.004 Ω reads "72+0.004j". Over 42,000 engine designs (every topology,
+  Ideal and E-series) nothing else moved — 23,500 of those refusals reword.
+* What moves on a normal antenna: its held designs are made from the
+  sweep's own figures rather than a 0.01 Ω copy. Over the shipped dipole's
+  200–400 MHz sweep in 10 kHz steps (20,001 frequencies), at Ideal the
+  network on the antenna is better at 19,873 of them (by at most 0.0003 in
+  VSWR) and never worse; a part moves by at most 0.52 % (L lowpass) and
+  0.016 % (L highpass), more only beside where R(f0) crosses Z0, where the
+  L lowpass's shunt part shrinks to a near-open capacitor whose value
+  follows R closely. At E24 a part lands on the other side of a preferred
+  value at 75 of the 20,001 (65 lowpass, 10 highpass), the network then
+  better at 40 and worse at 34, by at most 0.37 and 0.09 in VSWR. The boxes
+  read "72" rather than "72.00", and the note and the banner carry the
+  sweep's own figures ("74.944 + j9.5166", "74.94 + j9.517"). Typed designs
+  are bit-identical: 2,000 seeded typed two-decimal steps design the same
+  as before, boxes and parts.
+* ⚠ Left as it is: the boxes are a held sweep's display, so an R below
+  0.000001 Ω or a reactance beyond ±1 MΩ (that dipole below about 100 kHz)
+  shows clamped there, while the design and the banner use the true value;
+  a value typed below a box's minimum is refused, as Qt refuses one, and a
+  typed value of about 12 characters or more is wider than the box and
+  scrolls.
+* gui_smoke's matching-designer check now holds it — a held sweep's design
+  made from the sweep's own Z(f0) with the boxes showing it to six figures,
+  boxes set to something else moving neither the element, Verify nor
+  Recommend, the 1-in-10,000 tolerance on both edges of the check's own
+  sweep (inside it a quarter-wave designed as real and an L-match as at
+  R = Z0, each with the note, Recommend ranking the same Z; outside it the
+  exact read, the quarter-wave refused in six figures), an R at or below
+  zero refused by the design and by Recommend (exactly 0 of either sign
+  too), and R + jX typed to a micro-ohm and no lower, designed exactly as
+  typed; its check of the old 0.1 Ω floor's mismatch at 212.5625 MHz
+  (Verify 2.0 behind a banner of 1.000) became this one. Of 24 mutants (23
+  of the dialog, 1 of the engine's refusal), 23 fail it — the 24th is
+  equivalent — and each new step fails the previous code on its own, under
+  0.21.2 and 1.1.4 (`emstudio/ui/matching_dialog.py`,
+  `emstudio/system/matching.py`, in the Pro zip).
+
+### Fixed — Pro System Matching Designer: an L-match with the element's R equal to Z0 is one series part, and an E-series snap that fails no longer leaves the last design on screen
+
+* With the element's R equal to Z0 and a reactance X, the L-network has
+  nothing to transform (its Q, √(R_hi/R_lo − 1), is 0): one of its two forms
+  is a single series part that cancels X — a series capacitor for X > 0
+  (the highpass), a series inductor for X < 0 (the lowpass). The engine
+  reached that part through a square root whose rounding put the vanishing
+  shunt arm at an infinite value, at an absurd finite one, or past zero.
+  Measured at Z0 50 Ω, 300 MHz, over X = 0.01–100 Ω in 0.01 Ω steps:
+  * **L highpass** at X > 0 listed "shunt inductor inf H (+inf ohm)" beside
+    its series capacitor, in the schedule and the PDF report, for 76 % of X
+    (50 + j30 Ω: beside 17.684 pF), and an absurd finite shunt inductor for
+    the rest (181,000 H at X = 0.01 Ω);
+  * **L lowpass** at X < 0 came out for 76 % of X as a series inductor with
+    an infinite or huge shunt inductor, labelled "mixed", so the dialog said
+    "Cannot synthesize: no realizable lowpass L-match for (50+0j) ->
+    (50-30j)" — where one series inductor of 15.915 nH matches 50 − j30 Ω
+    exactly; for the rest it designed an absurd shunt capacitor
+    (1.6 × 10⁻²⁴ F at X = −0.01 Ω, "0.000 pF" in the schedule);
+  * with an **E-series** snap chosen, the infinite inductor stopped the snap
+    ("cannot convert float infinity to integer"), which ran outside the
+    dialog's error handling, so nothing on screen changed: picking L highpass
+    at 50 + j30 Ω with E24 kept the lowpass design (16 nH + 9.1 pF,
+    VSWR 1.036) with its banner, Verify and PDF Report… — the PDF printed
+    that lowpass — and choosing **Typed R + jX** back from Document antenna
+    with no sweep held kept the no-sweep banner telling you to choose Typed.
+    The error reached the console only.
+
+  It was reached with an R typed equal to Z0, or a held sweep whose R(f0)
+  rounded to Z0 in the two-decimal R box (since the entry above, a held
+  R(f0) within 1 part in 10,000 of Z0, designed as Z0 with a note).
+* Now the collapsed form is that one series part, and the schedule and the
+  PDF's notes say why: "! source and load resistances are equal (50 ohm):
+  the L-network has nothing to transform, so its shunt arm vanishes and one
+  series capacitor cancels the reactance". Each form is listed once.
+  50 + j30 Ω, L highpass: one series 17.684 pF (VSWR 1.000), 18 pF at E24
+  (VSWR 1.011). 50 − j30 Ω, L lowpass: one series 15.915 nH (VSWR 1.000),
+  16 nH at E24 (VSWR 1.003). Its Network Q in the PDF reads |X|/R (0.6
+  here), as the two-part form's does, and its note says that is the load's
+  |X|/R rather than a Q fixed by the resistance ratio, which would contradict
+  the warning above it. The two-part form at R = Z0 moves only
+  in its last digits (at most 3.7 × 10⁻⁷ relative), towards the closed form.
+  Resistances within 1 part in 10⁹ count as equal — the tolerance of the
+  already-matched rule, costing at most a VSWR of 1 + 10⁻⁹ — and an R 0.01 Ω
+  from Z0 takes the general solution, unchanged.
+* The E-series snap now runs inside the dialog's error handling, so a value
+  it cannot round gives the "Cannot synthesize" state like any other
+  failure, and an infinite or undefined value is refused in words ("an
+  infinite or undefined component value (inf) has no E-series preferred
+  value") instead of a bare overflow. Nothing the dialog can design fails to
+  snap now; this is so a future one cannot leave a stale design.
+* Outside R = Z0 nothing changes: of 42,000 designs (10 values of Z0 × 7 of
+  R × 15 of X × 5 frequencies from 0.1 mHz to 1 PHz × 8 topologies, Ideal
+  and E6/E12/E24/E96), the 1,020 that moved are all L-matches at R = Z0;
+  the other 40,980 are bit-identical.
+* The matching gate (`tests/validation/system_matching.py`) now holds the
+  R = Z0 case — each form once, the one-part form's closed-form value and
+  warning, the two-part form's shunt B = 2X/(R² + X²), Network Q, every
+  E-series snap finite, the tolerance from both sides, a complex source —
+  and the snap's refusal; 17 mutant engines each fail it. gui_smoke's
+  matching-designer check holds the dialog — the one-part design Ideal and
+  at E24, its PDF schedule row, Typed after the no-sweep refusal, the
+  lowpass at X < 0, and a snap that raises giving the Cannot-synthesize
+  state — under 0.21.2 and 1.1.4 (`emstudio/system/matching.py`,
+  `emstudio/ui/matching_dialog.py`, in the Pro zip).
+* ⚠ Not changed here, left for a change of its own: a binomial transformer
+  with the element's R equal to Z0 (X = 0) still says "Cannot synthesize:
+  float division by zero" — at 1:1 there is nothing to transform, and its
+  bandwidth formula divides by ln 1. (Fixed since: the binomial 1:1 entry
+  at the top of this section.)
+
+### Fixed — Pro System Matching Designer: with Document antenna chosen and no sweep held there is no design, instead of one for the greyed R + jX
+
+* With **Document antenna** chosen and no sweep held — before any **Sweep &
+  ingest**, after a first one is refused, cancelled or fails, or after
+  **Typed R + jX** and back, as choosing Typed drops the sweep — the dialog
+  designed for whatever the greyed R + jX boxes held, as if it were the
+  antenna's impedance. A dipole swept 200–400 MHz (74.94 + j9.52 Ω at
+  300 MHz, 42.81 − j121.58 Ω at 250 MHz), chosen before any ingest, was
+  designed as the boxes' 72 + j0 Ω "@ 300 MHz" — series 17.595 nH + shunt
+  4.888 pF, *Predicted VSWR 1.000* — where that network gives VSWR 1.145 on
+  the antenna; with f0 moved to 250 MHz it re-designed 72 + j0 Ω there,
+  6.928 on the antenna (the 300 MHz network gives 7.051 there). An R + jX
+  of 100 + j9.52 Ω typed before the switch was designed the same way
+  (VSWR 1.334 on the antenna; 6.628 at 250 MHz). After a good ingest, Typed
+  and back, f0 at 250 MHz designed the 300 MHz value last read,
+  74.94 + j9.52 Ω — VSWR 7.547, the very pairing the f0 fix below removed.
+  A first ingest refused at 500 MHz left 72 + j0 Ω designed there (13.95
+  on the dipole's 861.1 + j350.5 Ω, from a separate 100–600 MHz sweep), and
+  a whip whose Antenna from Selection sweep ends at 299.79 MHz, refused at
+  the dialog's default 300 MHz, kept 72 + j0 Ω designed there (1.562 on its
+  top sample's 60.86 + j27.58 Ω; 1.578 re-swept to 300.0 MHz). Verify said
+  "Typed element — analytic verification" under that source, Recommend
+  ranked the boxes, and the PDF report printed them as the design.
+* Now there is no design until a sweep is held, whichever way that state is
+  reached. The banner says "Cannot synthesize: no sweep of the antenna is
+  held — none has been ingested since this source was chosen — so its
+  Z(f0) is not known, and nothing is designed from the greyed R + jX" and
+  offers Sweep & ingest or **Typed R + jX**; Verify and PDF Report… are
+  greyed, the plots clear, the Verify tab says "Nothing ingested: no sweep
+  of the antenna is held, so Z(f0) is not known.", and Recommend declines in
+  the banner's words, with **Use top** greyed. An empty antenna list (no
+  analysis with a NEC2 solver when the designer opened) gets words of its
+  own, which offer only Typed R + jX. The greyed boxes keep their values;
+  nothing uses them under this source.
+* Switching the source, either way, now empties the **Verify** tab, as it
+  is when the dialog opens; under Document antenna the no-sweep note follows
+  at once. A live Verify's "Achieved VSWR at f0 = 1.000" stayed beside the
+  typed design after a switch to Typed, as did the note that f0 lay outside
+  the sweep, and a typed Verify's "Typed element" read-out stayed under
+  Document antenna.
+* A failed **Recommend**'s line ("Recommendation failed: …") is now cleared
+  when the source is switched, either way, and when Sweep & ingest keeps a
+  sweep — the state it explained has ended — and the ranking pane shows its
+  placeholder again; Use top stays greyed, as there is no ranking to apply.
+  Until now the line for an f0 outside the held sweep stayed after a switch
+  to Typed, naming the sweep Typed had just dropped, and after a good
+  re-ingest. A refused or cancelled ingest keeps no sweep, so the line
+  stays; a successful ranking is never cleared by either event — it names
+  its own Z and f0.
+* Choosing **Typed R + jX** still drops the held sweep, and its boxes start
+  from the R + jX last read from it. With no switch the typed source is
+  unchanged: a seeded walk of 8 × 1200 typed steps reads the same as
+  before, byte for byte.
+* gui_smoke's matching-designer check now holds the no-design state with no
+  sweep held — before any ingest, after Typed and back, after a refused and
+  a cancelled first ingest, and with an empty antenna list, each in its own
+  words — with Verify and PDF Report… greyed, both figures cleared and the
+  Verify tab's note, and Recommend, pressed after Typed and back and with
+  the empty list, declining in the banner's words with Use top greyed;
+  Recommend still ranking beside a refused typed design; the Verify tab
+  emptied by a switch to Typed (after a live Verify, with f0 outside the
+  dropped sweep, and from the no-sweep note); a failed Recommend's line
+  cleared by a switch to Typed (one failed at an f0 outside the held sweep,
+  one failed with no sweep held) and by a good ingest (after the no-sweep
+  line, and as a re-ingest after one failed at an f0 outside the held
+  sweep), kept through a refused and a cancelled ingest, and cleared ahead
+  of the redesign at a switch (the no-sweep note with it) and at a good
+  ingest alike, so a redesign that raises cannot keep it; and a successful
+  ranking kept through a switch either way and a good ingest — under 0.21.2
+  and 1.1.4 (`emstudio/ui/matching_dialog.py`, in the Pro zip).
+* ⚠ Not changed here, each left for a change of its own: under Typed, a
+  Verify's read-out stays beside later typed designs until the next Verify
+  or switch; and a failed Recommend's line stays through the other changes
+  — f0, its unit, the topology, Z0, Design and Use top. (An L highpass
+  snapped to an E-series with R equal to Z0, which could stop on "cannot
+  convert float infinity to integer" and leave the no-sweep banner beside
+  Typed, and the design made from the R + jX boxes' 0.01 Ω copy with R no
+  lower than 0.1 Ω, are fixed by the entries above.)
+
+### Fixed — Pro System Matching Designer: after Sweep & ingest, R + jX follows the design frequency, and Verify reads "at f0" at f0
+
+* **Sweep & ingest** read the antenna's impedance once, at the design
+  frequency f0 of the ingest, and kept it: every later change of f0, or of
+  its unit, re-designed for that impedance at the new frequency. A dipole
+  swept 200–400 MHz and ingested at 300 MHz (74.94 + j9.52 Ω), with f0 then
+  moved to 250 MHz, was designed as series 23.02 nH + shunt 7.108 pF
+  "@ 250 MHz", *Predicted VSWR 1.000* — where the antenna is
+  42.81 − j121.58 Ω and that network gives VSWR 7.547; the right network
+  there is a different arrangement, shunt 5.218 pF then series 88.57 nH. At
+  500 MHz, at 150 MHz, or at 300 GHz after a MHz → GHz change, it designed
+  for the 300 MHz value where nothing was swept. Recommend ranked the same
+  stale pairing, the PDF report printed it as the design, and the Verify tab
+  kept the ingest's "Z(f0)" note, or the last Verify's result, beside it.
+* Now, while a sweep is held, every design reads R + jX from it at the
+  current f0, with the ingest's own interpolation — at the ingest's own f0
+  nothing changes. With f0 outside the swept band (the ingest's own rule,
+  its allowance for NEC-2's five-figure frequency printout included) there
+  is no design: the banner names f0, the analysis and its band, Verify and
+  PDF Report… are greyed, the plots clear, and Recommend declines in the same
+  words, until f0 is back inside or you Sweep & ingest an analysis that
+  covers it. The Sweep & ingest button's tooltip now says that R + jX
+  follows f0.
+* **Verify's "Achieved VSWR at f0"** was the nearest swept sample's. Outside
+  the band a band-edge value passed for f0's (8.458 "at 500 MHz" was the
+  400 MHz sample's); between samples it was the neighbour's (1.017 at
+  300.5 MHz on a 1 MHz-step sweep, where the network is at 1.000; 1.207 at
+  295 MHz on a 10 MHz-step sweep, where NEC-2's own value there gives
+  1.0015). It is now evaluated at f0 itself against the sweep's unrounded
+  Z(f0) — at every swept frequency the same number as before, to the bit —
+  and the line names the analysis whose sweep it read: inside FreeCAD the
+  antenna list may show another one by then, as it is only the next
+  ingest's target. A live Verify's read-out is now cleared by any later
+  re-design while a sweep is held, as its plotted curve already was.
+* A failed **Recommend** now forgets the ranking before it and greys **Use
+  top**, which until then applied the last ranking — made for another f0 or
+  element, its text no longer in the pane.
+* The typed source is unchanged — its Recommend cannot fail, and a seeded
+  walk of 4 × 1200 steps through every input read the same as before — and
+  choosing Typed after an ingest starts from the R + jX last read from the
+  sweep.
+* gui_smoke's matching-designer check now holds R + jX following f0 and its
+  unit, the band and its edges for the design and for Recommend, the
+  no-design state and the analysis it names, Use top, and Verify's at-f0
+  read and the analysis it names, under 0.21.2 and 1.1.4
+  (`emstudio/ui/matching_dialog.py`, in the Pro zip).
+* ⚠ Not changed here, left for a change of its own (fixed since, by the
+  first entry in this list): the design was still made from the R + jX
+  boxes, which kept R + jX to 0.01 Ω and R no lower than 0.1 Ω — on an
+  electrically small antenna (R = 0.017 Ω at 5 MHz on a short dipole) the
+  banner said 1.000 where the network gave about VSWR 5.75. Verify showed
+  the real figure.
+
+### Fixed — Pro Filter & Diplexer Designer: an even-order Chebyshev's finite-Q loss is now priced on the load it is designed for
+
+* An even-order Chebyshev ladder works into R0·g(n+1) (series-first) or
+  R0/g(n+1) (shunt-first) — 99.2 Ω or 25.2 Ω at 0.5 dB ripple, as the dialog's
+  own warning says — but the **FINITE-Q PREDICTION** asked the engine for R0
+  at both ends. The termination mismatch was counted as insertion loss, and
+  because the standing wave moves the currents, the "of which burnt" figure
+  moved too: n = 4, 0.5 dB, low-pass, inductor Q 100 / capacitor Q 1000 read
+  2.079 dB, of which 0.445 dB burnt, for a design that loses 0.817 dB, of
+  which 0.357 dB burnt. At 0.5 dB ripple (n = 2–12) low-pass and high-pass
+  read 0.8–1.4 dB high, band-pass 0.1–0.5 dB low, and a band-stop notch
+  2.4–2.9 dB shallow; the error grows with the ripple — under 0.3 dB on a
+  low-pass at the dialog's default 0.1 dB, up to about 5 dB at 3 dB. The
+  block now evaluates the ladder on its design termination — the engine has
+  asked for it since 2026-07-26, and its gate pins it — and names it
+  ("terminated as designed: 50 Ω source, 99.2 Ω load") whenever it is not
+  R0. Butterworth and odd orders terminate in R0 and read exactly as before:
+  over 962 presses, the 194 even-order finite-Q ones moved, each to the
+  engine's design-load figures, and the other 768 are byte-identical. No 50/50
+  figure is shown beside it: for the same ladder left between two 50 Ω ports
+  the error changes sign across the band (+1.26 dB at a low-pass band edge,
+  −0.5 dB near DC, better than the design at a band-pass centre), so one
+  number there would mislead. gui_smoke's filter-designer check now holds it,
+  under 0.21.2 and 1.1.4 (`emstudio/ui/filter_dialog.py`, in the Pro zip).
+
+### Fixed — Pro Filter & Diplexer Designer: a non-contiguous diplexer reports its match at each arm's corner, not at the crossover field it does not use
+
+* A non-contiguous (UVSJ) diplexer has no crossover, but its read-out took the
+  composite input impedance at the **Crossover** field, which only the
+  contiguous type uses: corners 144/439 MHz, n = 5, read 46.72, 6608.39 or
+  54.335 Ω "(target 50 Ω)" as that field was set to 100, 251.43 or 439 MHz.
+  The magnitude also hid the reactance — the "54.3 Ω" is 29.5 − j45.6 Ω,
+  VSWR 3.40. The read-out now gives the common-port match at each arm's
+  corner — complex Zc, return loss and VSWR — and the Crossover field is
+  greyed out for a non-contiguous design. The corners are each passband's
+  edge, where the match is worst: the two are complex conjugates, and over
+  175 designs the mismatch rose steadily toward each corner, never once the
+  other way. The contiguous read-out is byte-identical. gui_smoke's
+  filter-designer check now holds it, under 0.21.2 and 1.1.4
+  (`emstudio/ui/filter_dialog.py`, in the Pro zip).
+* The docs that quote the design's assembled figures — 0.112 dB insertion
+  loss, VSWR 1.38 and 34.8 dB isolation (README, `docs/PRO.md`,
+  `docs/CAPABILITIES.md`, `docs/TUTORIALS.md`, the free build's Pro teaser and
+  the listing's repo copy) — now name the design they belong to: arm corners
+  at 200 and 320 MHz, n = 5, read at 144 MHz. Its corners read VSWR 2.57 in
+  the dialog, the passband edges, so an unnamed 1.38 beside them would look
+  like a contradiction.
+
+### Fixed — Pro System Matching Designer: Sweep & ingest refuses a design frequency outside the swept band instead of using the band-edge value
+
+* **Sweep & ingest** sweeps the analysis's own band and then reads R + jX at
+  the design frequency f0 by interpolation — which, outside the sweep,
+  repeats the end sample. f0 = 500 MHz on a 200–400 MHz analysis set R + jX
+  to 237.69 + j275.12 Ω, the 400 MHz sample, and the dialog said "Z(f0) =
+  237.7+275.1j" and "@ 500 MHz" with no warning: a network designed for an
+  impedance the antenna does not have at f0. The same happened below the
+  band, on a one-point sweep, and — wrongly even inside the band — on a sweep
+  run downward (300 MHz read 24.70 − j280.04 Ω where the sample is
+  74.25 + j8.60 Ω). The ingest now refuses all of these in a box that names
+  f0, the swept band and what to do, and a refused ingest changes nothing in
+  the dialog. The only slack at the band's ends is NEC-2's five-figure
+  frequency printout, so an f0 equal to the analysis's own FrequencyStart or
+  FrequencyStop still reads. ⚠ An f0 even just past the band is refused: a
+  whip whose Antenna from Selection sweep ends at 299.79 MHz, ingested at the
+  dialog's default 300 MHz, now asks for f0 inside the sweep (the band-edge
+  value it used to take there was about 0.9 Ω off). The
+  ingest button's tooltip, which promised "a band around f0", now says the
+  analysis's own band. Measured live with NEC-2 inside FreeCAD 0.21.2 and
+  1.1.4; gui_smoke's matching-designer check now drives the real ingest
+  against a fixed sweep and holds it (`emstudio/ui/matching_dialog.py`, in
+  the Pro zip).
+
+### Fixed — Pro Array Designer: every edit after a Verify clears it, and the drive table and Verify log go with it
+
+* The design frequency, its unit, the element half-length and the wire radius
+  did not clear a Verify, although the NEC-2 model is built from all four.
+  After a Verify, changing the half-length from 0.2389 λ to 0.30 λ left the
+  old solve armed: **Export pattern CSV** saved the old array's far field (up
+  to 9.1 dB off the design on screen), and **Show pattern in 3-D view** drew
+  599.6 mm wires around the balloon of the 477.5 mm array that was solved;
+  switching MHz to GHz left a "300 GHz" design with the 300 MHz solve still
+  live. All four now clear a Verify exactly as N and the spacing do. **Show**
+  also greys out whenever the result is cleared — it stayed enabled after
+  every edit and did nothing when pressed, which the manual says it never
+  does. And the **Drive table** and **Verify log**, which kept the last
+  solve's numbers after any edit (64.2 V and 59.8 − j23.5 Ω active where the
+  design on screen needs 267 V and 127.6 + j234.6 Ω), now clear with it: the
+  table back to empty, the log to a note saying why. gui_smoke's
+  array-designer check now edits every input the dialog holds — the list is
+  taken from the dialog, so an input added later cannot go unchecked — after
+  a Verify, under 0.21.2 and 1.1.4 (`emstudio/ui/array_dialog.py`, in the
+  Pro zip).
+
+### Fixed — Pro RF Direction Finding: a Verify's NEC-2 curve is no longer drawn for a ring it was not solved for
+
+* After a correlative **Verify manifold (live NEC2)**, changing N, R, the
+  bearing grid, the frequency or its unit kept the solved ring's dashed NEC-2
+  curve on the plot, unmarked, beside the new ring's analytic ridge, and the
+  Verify log kept the old figures: Verify the 5-element ring, then set N = 7,
+  and the log still said "worst bearing error 1.667°" where the 7-element
+  ring's own Verify gives 0.299°. The frequency box serves all four pages, so
+  a frequency typed on another page did the same; the old curve even survived
+  a Verify that then refused the new ring. Any change to an input the NEC-2
+  runs are built from now drops the stored result, and the log says why;
+  switching pages, or the other pages' own inputs, keeps it, and every
+  successful Verify reads exactly as before. Going back to the solved values
+  needs a fresh Verify (0.3 s at the defaults, about 2 s at the dialog's
+  maximum). gui_smoke's RF Direction Finding check now holds it, under 0.21.2
+  and 1.1.4 (`emstudio/ui/rfdf_dialog.py`, in the Pro zip).
+
+### Fixed — Pro assistant: a backend check cancelled on a slow server no longer sends it a key saved afterwards for another provider
+
+* The assistant panel's backend check (run when the panel opens, on
+  **Re-check backend**, and after **Settings…** Save) read the saved endpoint
+  and then the saved key again for each of its three requests — and Cancel
+  cannot stop a request already under way, while Save writes the endpoint, the
+  model and the key one after another. A check cancelled while a slow server
+  was still answering, followed by another provider's endpoint and key being
+  saved, could send that provider's key to the slow server (or the slow
+  server's key to the new one) when the slow answer arrived within a few
+  milliseconds of the Save; whenever it arrived after the Save, the cancelled
+  check's remaining requests went to the newly saved server instead. The check
+  now takes the endpoint, the model and the key once, as it starts, which is
+  exactly what a check that is not cancelled sent before (the `EMSTUDIO_LLM_*`
+  environment variables, else the saved values, else the defaults; no key
+  configured still sends no `Authorization` header). An endpoint configured
+  as just `/` — refused, as before — is no longer read again while the check
+  runs, and the same now holds for Settings… **Test** and **Fetch models**.
+  Measured with two local test servers inside FreeCAD 0.21.2, with the whole
+  workbench and beside the released 1.15.0 free core; gui_smoke's
+  assistant-dock check and the assistant gate now hold it, under 0.21.2 and
+  1.1.4 — the gate is 180 checks, and the free build's Pro teaser quotes the
+  new count (`emstudio/ui/assistant_dock.py` and `emstudio/assistant/llm.py`,
+  in the Pro zip).
+
+### Fixed — Pro assistant: a Test or Fetch models cancelled on a slow server no longer sends it a key saved afterwards for another provider
+
+* With the API key field empty, the assistant Settings dialog's **Test** and
+  **Fetch models** fixed the endpoint when pressed but read the saved key again
+  for each request they sent — and Cancel cannot stop a request already under
+  way. A Test cancelled while a slow server was still answering, followed by
+  another provider's endpoint and key being entered and saved, sent that
+  provider's key to the slow server with its next request. Both buttons now
+  take the key as it stands when pressed (the `EMSTUDIO_LLM_API_KEY`
+  environment variable's, else the saved one, else none), which is exactly
+  what a Test or Fetch that is not cancelled sent before. Measured with two
+  local test servers under FreeCAD 0.21.2 and 1.1.4 and beside the released
+  1.15.0 free core; gui_smoke's assistant-settings check now holds it
+  (`emstudio/ui/assistant_dock.py`, in the Pro zip).
+
+### Changed — internal (Pro): the AI assistant can take its model, words, documentation and saved settings from a program that shows it without FreeCAD
+
+* The assistant's dock (`emstudio/ui/assistant_dock.py`), its tools, its
+  retrieval and its model client (all in the Pro zip) gain module hooks — the
+  dock's `document_summary` and `words`, the tools' `withheld`,
+  `document_source` and `words`, retrieval's `corpus_root` and `corpus_files`
+  (read at each call) — and read the saved endpoint, model and key through
+  `solvers.params()` where FreeCAD is absent. Inside FreeCAD nothing sets
+  them and the assistant is unchanged: a scripted session's every request,
+  tool result, box and answer is identical before and after under FreeCAD
+  0.21.2 and 1.1.4, and beside the released 1.15.0 free core.
+
+### Changed — internal: the settings file used where FreeCAD is absent is private to its owner and safe to read while it is saved
+
+* `emstudio/setup/solvers.py`'s JSON settings store — which only a program
+  without FreeCAD uses; inside FreeCAD its own preferences are used, as
+  before — now writes its file readable by its owner only (it can hold an
+  API key), and its reads and saves take turns, so a worker reading a
+  setting while the settings are saved can neither see a half-written file
+  nor, on Windows, make the save fail.
+* `run_gui.forget_result(analysis)` drops a remembered result; nothing in the
+  workbench calls it.
+
+### Changed — internal: smoke holds the assistant's hooks; the assistant gate checks every hook both ways
+
+* The smoke check that holds the Pro dialogs to loading without FreeCAD now
+  holds the assistant's dock too, and the hooks of the dock, its tools and its
+  retrieval at their defaults.
+* The assistant gate checks each hook both where FreeCAD is absent (the hook
+  acts) and inside FreeCAD (it changes nothing), and no longer leaves a
+  temporary folder behind: 179 checks, and the free build's teaser quotes the
+  new count.
+
+### Changed — internal (Pro): the Array Designer's dialog imports Qt through the fallback
+
+* `emstudio/ui/array_dialog.py` (in the Pro zip) imports Qt through the same
+  fallback the results dialogs use (FreeCAD's own `PySide` first), so a
+  program that shows the dialog without FreeCAD can load it; inside FreeCAD
+  the same module is bound and nothing changes. Every read-out, plot, engine
+  call, Verify deck and nec2c output, exported CSV and 3-D balloon file was
+  measured equal before and after under FreeCAD 0.21.2 and 1.1.4, and beside
+  the released 1.15.0 free core.
+* The smoke check that holds the Pro dialogs to loading without FreeCAD now
+  holds this one too.
+
+### Changed — internal (Pro): the RF Direction Finding dialog imports Qt through the fallback
+
+* `emstudio/ui/rfdf_dialog.py` (in the Pro zip) imports Qt through the same
+  fallback the results dialogs use (FreeCAD's own `PySide` first), so a
+  program that shows the dialog without FreeCAD can load it; inside FreeCAD
+  the same module is bound and nothing changes. The dialog was driven step by
+  step through the workbench's own command — every page, the edge cases and
+  seven Verify runs — before and after, under FreeCAD 0.21.2 and 1.1.4 and
+  beside the released 1.15.0 free core, with identical results.
+* The smoke check that holds the Pro dialogs to loading without FreeCAD now
+  holds this one too.
+
+### Changed — internal (Pro): the System Matching Designer can take its live NEC-2 element from a program that shows it without FreeCAD
+
+* `emstudio/ui/matching_dialog.py` (in the Pro zip) imports Qt through the same
+  fallback the results dialogs use, and gains two module hooks,
+  `analysis_source` and `analysis_words`, which are None inside FreeCAD, where
+  nothing sets them: there the antenna list and Sweep & ingest read FreeCAD's
+  active document exactly as before. The workbench's own command was played
+  through 166 steps — every topology, loaded Q, section count, stub, E-series
+  snap and unit, Recommend, typed Verify, PDF Report…, and the live NEC-2
+  sweep (Cancel, Run, Verify, an out-of-band f0, NEC-2 not found, a whip whose
+  feed follows its ground plane) — before and after the change, under FreeCAD
+  0.21.2 and 1.1.4 and beside the released 1.15.0 free core: identical.
+* The smoke check that holds the Pro dialogs to loading without FreeCAD now
+  holds this one too, with its two hooks at their defaults.
+
+### Changed — internal (Pro): the Filter & Diplexer Designer imports no FreeCAD at load
+
+* `emstudio/ui/filter_dialog.py` (in the Pro zip) no longer imports FreeCAD
+  when it is loaded, and imports `QtWidgets` through the same fallback the
+  results dialogs use (FreeCAD's own `PySide` first). Inside FreeCAD the line
+  each synthesis prints to the Report view is the same
+  `FreeCAD.Console.PrintMessage` call with the same text; only where FreeCAD
+  cannot be imported does it go through the solver console, to a program that
+  shows this dialog without FreeCAD. The designer was driven through 543
+  presses on both pages under FreeCAD 0.21.2 and 1.1.4, before and after the
+  change: every read-out, schedule cell, engine call and Report line is
+  identical — and identical again under 0.21.2 through the Pro zip beside the
+  released 1.15.0 free core, which has no solver console.
+
+### Changed — internal: the Pro GUI checks fail on a broken import; smoke holds the Pro dialogs, and what they import, to loading without FreeCAD
+
+* gui_smoke's six Pro checks (the Array, Filter & Diplexer and System
+  Matching designers, RF Direction Finding, the Assistant dock and its
+  Settings) stand down only in the free build, where the Pro module's file is
+  absent, in the same words as before. Where the file is there, an import that
+  fails now fails the check instead of reading as "skipped" — measured: all six
+  reported the free build's skip with their engines blocked — and a Pro tree
+  missing one of the modules fails too.
+* A new smoke check holds the Pro dialogs it lists (so far the Filter &
+  Diplexer Designer) and every module they import at load to importing with no
+  FreeCAD module and naming FreeCAD's Qt wrapper nowhere unguarded, and holds
+  their module-level hooks to the defaults they declare. In the free build,
+  which ships none of them, it stands down and says so; which build it is
+  running in is read from a file only the Pro tree has, never from the dialogs
+  themselves.
+* The import-time scan behind it, and behind the tool and run dialogs' checks,
+  now follows `from emstudio.X import y` into the module `y` as well as the
+  package `X` — the form the designers import their engines in. Before, a
+  FreeCAD import planted in an engine reached that way passed the scan. Every
+  dialog the three checks hold still passes.
+
+### Changed — internal: the WPT gap-sweep plot imports Qt through the fallback
+
+* `emstudio/ui/sweep_dialog.py` — the k(gap) and M(gap) plot WPT: Sweep Coil
+  Gap shows — imports `QtWidgets` through the same fallback the results
+  dialogs use (FreeCAD's own `PySide` first), so inside FreeCAD the same module
+  is bound and nothing changes: the command's boxes, every run folder, the plot
+  and its CSV were compared before and after under FreeCAD 0.21.2 and are
+  identical.
+* The smoke check that holds the tool dialogs to importing with no FreeCAD
+  module, and to naming FreeCAD's Qt wrapper nowhere unguarded, now covers this
+  plot too; its comment and description say so.
+
+### Fixed — the Cable Designer's Current Sharing… shows its result
+
+* Current Sharing… on the Cable Designer's litz page ran FastHenry and then
+  showed nothing: since v0.5.0 the result box read a key the analysis never
+  returns (`normalized`; it returns `currents_norm`), so the box failed once
+  the run had finished. Once the run finishes it now shows the imbalance (the
+  largest member current over the smallest; 1.000 = every bundle carries its
+  share), the relative spread, and one value and bar per bundle of the final
+  cabling level.
+* The user manual, HELP, README and the button's tooltip describe it as it
+  is: one FastHenry run at the Operating context's f max, per BUNDLE of the
+  final cabling level (not per strand), on the construction as of the last
+  successful Update. Its run time grows steeply with the number of members in
+  the final operation: seconds for 4-6, about nine minutes for 20 (Type 1 as
+  seeded) on a fast desktop, and a 40-member level (Types 7 and 8 as seeded)
+  does not finish — FastHenry is stopped at its one-hour limit. The model
+  places every outer member on one ring at equal angles, so an exact solve
+  gives 1.000 for every bundle whatever the lay: the number does not grade
+  the twist (the tooltip and HELP no longer say "twist quality"; the
+  per-strand `analyze_paths` API is the one that does), and small departures
+  from 1.000 are FastHenry's numerical error, which grows at very short lays
+  and high frequencies — the manual no longer says a large imbalance calls
+  for more transposition levels.
+* A smoke check holds every key the box reads to the keys every result the
+  analysis returns is sure to carry, read from the source so CI runs it; it
+  fails on anything it cannot follow. gui_smoke presses the button with a real
+  FastHenry run, answering the estimate box, compares the box's text with the
+  analysis's own result, and removes the run's folder however the press ends.
+
+### Changed — internal: the Cable Designer imports its Qt names once, at the top
+
+* `emstudio/ui/cable_dialog.py` imports `QtWidgets` through the same
+  fallback the results dialogs use — FreeCAD's own `PySide` first — so inside
+  FreeCAD nothing changes; a second import inside the bundle-convection
+  button, which bound the same module, is gone. The tool-dialog smoke checks
+  now cover the Cable Designer and its old module name, `litz_dialog`.
+
+### Changed — internal: the antenna isolation matrix asks the geometry module and the run's copy; the co-site calculator can take its analysis from the program
+
+* The antenna isolation matrix (System ▸ Antenna Isolation Matrix, and the
+  co-site calculator's From NEC2 matrix…) now reads its wires' end points
+  through the geometry kernel and its sweep through the run's copy of the
+  analysis, and says its run notes through the solver console — the same
+  calls inside FreeCAD. Every line of the gates that drive it (isolation,
+  lumped load, connection check, wire junction, array, system arrays and
+  Antenna from Selection) is unchanged, and smoke's seam checks now hold the
+  module to importing no FreeCAD code.
+* The co-site calculator imports Qt through the same fallback the results
+  dialogs use (FreeCAD's own `PySide` first). Its From NEC2 matrix… can take
+  its analysis, and the words of its two-port refusal, from a program that
+  shows it without FreeCAD (`cosite_dialog.analysis_source` /
+  `analysis_words`); inside FreeCAD it takes the active document's first EM
+  Analysis, as before.
+* The pre-solve estimate box offers "Don't ask again" only where the choice
+  can be kept — FreeCAD's preferences. Inside FreeCAD nothing changes;
+  gui_smoke now checks the box still offers it there.
+
+### Fixed — the Area Coverage Map and the Multi-Station Service / Interference open with matplotlib 3.11
+
+* Both dialogs asked matplotlib for their colour maps with `cm.get_cmap`,
+  which matplotlib 3.11 removed. With 3.11 the Area Coverage Map could not
+  open at all — it draws its first map while it opens — and the Multi-Station
+  dialog's D/U ratio, field-strength and best-server views each left a blank
+  map under the previous read-out, with Export KML… still enabled and the
+  error only on the console. FreeCAD's own matplotlib (3.6.3 in 0.21.2, 3.10.8
+  in 1.1.x) still has the old call, so no FreeCAD measured here hit it; one on
+  a newer system matplotlib would have. Both now ask `matplotlib.colormaps`,
+  as the results dialog does — the same maps, the same colours — and take
+  their Qt names through the same fallback (FreeCAD's own `PySide` first). On
+  FreeCAD 0.21.2 and 1.1.4 everything the two dialogs show and write is
+  unchanged: every read-out, input, map grid, figure, KML and PNG file over 65
+  scripted steps, compared before and after.
+* smoke holds every dialog in `emstudio/ui` to that: none may call `get_cmap`
+  except as the fallback for a matplotlib older than 3.5, behind a `try` that
+  imports `colormaps`. Both dialogs join the tool dialogs that must import
+  with no FreeCAD module.
+* gui_smoke's coverage and multi-station checks now say when they skipped the
+  P.368-10 ground wave on a FreeCAD without scipy, instead of listing it among
+  what passed.
+
+### Changed — internal: the ITU-R maps' "not installed" text can come from the program; the link budget imports Qt through the fallback
+
+* `emstudio/coverage/itu_maps.py` has a new `install_how` attribute: a program
+  with no Python console may hand it a callable that returns its own "maps not
+  installed" text for a model. Nothing inside FreeCAD sets it, so the
+  workbench's text — run `install_p452_maps()` / `install_p2001_maps()` in the
+  Python console — is exactly as before. A smoke check pins both halves.
+* The Point-to-Point Link Budget's Qt import goes through the same fallback
+  the results dialogs use (FreeCAD's own `PySide` first, so nothing changes in
+  FreeCAD), and the dialog joins those smoke holds to importing — and being
+  built — with no FreeCAD module.
+
+### Changed — internal: the Small-Antenna Designer imports its Qt names once, at the top
+
+* `emstudio/ui/small_antenna_dialog.py` imported `QtGui` twice inside its own
+  methods while the dialog was being built. It now imports `QtGui` with
+  `QtWidgets` once, at the top of the module, through the same fallback the
+  results dialogs use — FreeCAD's own `PySide` first — so inside FreeCAD the
+  same modules are bound and nothing changes.
+* A new smoke check holds the tool dialogs to that: importing one needs no
+  FreeCAD module, and no line in it, at any depth (a method run only when the
+  dialog is built included), imports FreeCAD's Qt wrapper `PySide` or PySide2
+  without a guard. The import-time scan alone had passed this dialog.
+
+### Fixed — version checks no longer leave Open MPI's files in the temp folder
+
+* An ElmerSolver built with MPI answers `ElmerSolver --version` — the check
+  behind Solver Setup's detection, every Browse… pick and each Elmer run
+  (twice) — by starting Open MPI, which left two `pmix-gds-shmem.*` files and
+  an `ompi.<host>.<uid>/jf.*` folder in the temp folder every time: one box's
+  `/tmp` held 2,482 such files and 1,231 folders in a morning. On Linux and
+  macOS each version check now gives the program a temp folder of its own
+  (`TMPDIR`), removed as soon as the check returns — whether the program
+  answered, could not start or timed out. If that folder cannot be made the
+  check runs as before, and a failed removal never changes the answer. Windows
+  is unchanged.
+* One narrow case remains: a check of an Open MPI 4.x ElmerSolver that times
+  out while Open MPI is still starting can leave its folder behind, empty.
+* The validation battery (`tests/validation/run_battery.py`) runs each gate
+  with a `TMPDIR` of its own — `/tmp/emstudio_gate_*` on Linux and macOS, the
+  temp folder on Windows: removed when the gate passes, kept, and named under
+  its FAIL line, when it does not. A FAST run used to leave 15 folders in
+  `/tmp`, and a full `--all` 160 (11 GB). `lpda_nec2` and `yagi_nec2` now hand
+  nec2c bare file names, as every other nec2c run does, so a long temp folder
+  cannot trip nec2c's 75-character limit. smoke no longer leaves its own
+  folders behind, and checks both rules.
+
+### Changed — Solver Setup's Elmer row says where ElmerGrid comes from
+
+* Every Elmer run starts **ElmerGrid** (Elmer's mesh converter) before
+  ElmerSolver. ElmerGrid has no row of its own: a run takes the one beside the
+  ElmerSolver in use, else the first on `PATH`. The Elmer row said nothing about
+  it, so an ElmerSolver saved with Browse… from a folder without ElmerGrid read
+  "found via your saved path" while every run quietly used the `PATH`'s
+  ElmerGrid, which may belong to another Elmer install (measured 2026-11-11).
+* The row now says it, using the run's own lookup, so the row and the run
+  cannot disagree:
+  * "… · ElmerGrid beside it" for a normal install;
+  * "ElmerGrid is not beside this ElmerSolver: runs use …/ElmerGrid (on PATH)."
+    naming the one the runs use;
+  * "⚠ No ElmerGrid beside this ElmerSolver or on PATH — Elmer runs stop at the
+    mesh", ending with what to do: for a saved ElmerSolver, Clear it or Browse…
+    to one with ElmerGrid beside it; otherwise reinstall Elmer.
+* A warning comes first, ahead of a gone saved path's note, because the cell
+  hides the middle of long text. It is worked out in the detection sweep, off
+  the window's thread (a `PATH` search can stall on an unreachable network
+  folder).
+* Nothing changes in which programs a run uses: one function now holds the
+  lookup, and `find_elmergrid` asks it. smoke checks the row's words against
+  the run's choice on stand-in installs; gui_smoke checks the real dialog.
+
+### Fixed — no openEMS "gain" where the efficiency cannot be measured
+
+* At a frequency where the port accepts almost none of the incident power — a
+  badly matched band edge — an openEMS run cannot measure the radiation
+  efficiency: the accepted power is the small difference of two near-equal
+  numbers. The deck used it anyway, so the "gain" there was noise. On the
+  shipped 2.4 GHz patch's lowest frequency (0.1 % accepted) the efficiency came
+  out 0.24, 0.39, 0.48 or negative from run to run, and the pattern 13.7 dB
+  apart, labelled gain whenever the ratio happened to land under 1.05. Such a
+  pattern is now reported as **directivity** (an upper bound on gain): the
+  port must accept at least 20 % of the incident power at the default
+  `EndCriteriaDB` −40 dB (2 % at −60 dB, 0.2 % at −80 dB). The floor is
+  measured on four shipped models; with it the worst efficiency error left was
+  0.14 dB. Inside any usable band (VSWR below ~18) nothing changes.
+* The results dialog's Pattern tabs and the PDF report now say **Directivity**,
+  not Gain, over such a pattern — over an openEMS pattern whose power budget did
+  not close, which until now was directivity under a "Gain" title, and over every
+  Palace pattern (Palace reports directivity; it was titled Gain). A line under
+  the results summary lists those frequencies and why: a note for too little
+  accepted power, an amber warning for a budget that did not close, and an amber
+  warning where the radiated power came out not positive (no valid pattern at
+  all — usually where the excitation pulse has almost no energy). Before, this
+  reached only the Report view. The 3-D view's balloon still names its colour
+  scale Gain_dBi.
+* The openEMS far-field summary (`farfield_meta_<n>.csv`) gains a sixth column,
+  `accepted_frac`. A run folder an older deck wrote still loads.
+* Every openEMS deck with a far field changes by exactly these lines (12 of the
+  14 shipped openEMS cases, identically on FreeCAD 0.21.2 and 1.1.4); NEC-2,
+  Elmer, Palace and the openEMS decks without a far field write byte for byte
+  the same decks.
+
+### Changed — an openEMS deck lists each grid plane once
+
+* The openEMS writer lists the planes the mesh must keep exactly (every part's and
+  port's faces). Two planes a few units in the last digit apart — a CAD file's
+  rounding — printed as the same number and were listed twice. Now each is listed
+  once. Only the IFA-design template's deck text changes (it listed 30.0895742
+  twice); its grid and results do not, because the deck only asks whether a line
+  lies within 1e-6 mm of a listed plane. Every other shipped example and template
+  writes byte for byte the same decks, on FreeCAD 0.21.2 and 1.1.4.
+* The release check `artefact_versions` sets aside per-OS program archives in `dist/`
+  (`<name>-<linux|windows|macos>-<arch>.zip`, as Build_Scripts' `build_all.py` names
+  them) when it looks for THE Pro zip. Any other extra zip — a stale second Pro zip,
+  a stray one — still fails it, and the gate proves its own selection on fixed names
+  every run.
+
+### Fixed — the results dialog opens with matplotlib 3.11; a GUI check follows NEC-2 onto its copy of the analysis
+
+* The results dialog's Pattern 3D tab asked matplotlib for its colour map
+  with `cm.get_cmap`, which matplotlib 3.11 removed: with 3.11 the WHOLE
+  results dialog failed to open after a solve. FreeCAD's own matplotlib
+  (3.6.3 in 0.21.2, 3.10.8 in 1.1.x) still has it, so no FreeCAD measured
+  here hit it; one on a newer system matplotlib would have. It now asks
+  `matplotlib.colormaps` — the same map, the same colours.
+* `gui_smoke`'s designer-Cancel check failed once NEC-2 wrote from a copy of
+  the analysis: its probe looked for a DOCUMENT on what the worker is handed,
+  found the copy (which has none) and called it a closed document. The
+  product was right — that pass now reads no document at all. The probe
+  reads a copy as "no document", and now also requires the second run's own
+  pattern deck to read its open document, so a probe that saw only copies
+  cannot pass. Proven: the original bug (the document closed the moment
+  Cancel is pressed) still fails the check.
+
+### Fixed — Palace no longer leaves a BREP file in the system temp folder after every curved-solid run
+
+* A cylindrical cavity, a circular waveguide or any other non-box solid is
+  exported to a BREP for gmsh. That file was written to the system temp
+  folder and never deleted — one per run, kept for good (Windows never
+  cleans its temp folder by itself). Run Solver now deletes it when the run
+  ends, whether it succeeded or failed. Nothing reads it after meshing, and
+  the decks are unchanged.
+* `gui_smoke`'s Solver Setup check failed under FreeCAD's AppImage: it
+  picked the python inside the AppImage's mount, which the path field
+  rightly refuses. It now picks one the field accepts, and when FreeCAD's
+  own python is in the mount it checks that the field REFUSES it — deciding
+  "in the mount" by itself, so a broken product rule cannot hide.
+
+### Changed — internal: every solver backend asks one geometry module its shape questions
+
+* `emstudio/geometry/kernel.py` is now the one place solver code asks a shape
+  question — 41 of them: bounding box, solids, faces, edges, volume, area,
+  length, centre of mass, normals, surface and curve types, point-inside,
+  distances, edge sampling, vectors, booleans, sections, rotations,
+  tessellation to STL, write a BREP. Moved behind it: `solvers/palace/model.py`,
+  `solvers/elmer/model.py` and `model3d.py`, `geometry/wire_extract.py`,
+  `solvers/nec2/writer.py`, `solvers/openems/geometry.py` and `writer.py`,
+  and `geometry/measure.py` (the smallest-feature size the openEMS grid check
+  and the Elmer 3-D mesh default both use).
+  **No behaviour change:** every deck the shipped examples and templates
+  write is byte-identical before and after (42 cases, 183 files, on FreeCAD
+  0.21.2 and 1.1.4), the 11 Elmer gates print every number exactly as
+  before, 19 NEC-2 / wire / open-coil gates print every number exactly as
+  the previous commit does, and the openEMS gates write byte-identical decks
+  and STLs before and after (openEMS's own results vary run to run, so its
+  printed digits cannot prove this — its decks do). The seven openEMS and
+  Elmer gates that reach the smallest-feature size print every line exactly
+  as the previous commit does. The full validation battery on the finished
+  move: 125 of 125 gates ok, 0 failed, 0 skipped (5,116 checks, 2026-11-01).
+* A small `emstudio/solvers/console.py` carries the solvers' one remaining
+  FreeCAD use that is not geometry: a note in the Report view.
+* The smoke test checks every kernel answer against the `Part` call it stands
+  for, on real shapes and with exact equality, and fails if a module moved
+  behind the kernel imports FreeCAD directly again.
+* The kernel keeps ONE backend per process: a private `kernel._use` names it
+  once and refuses a second, since shapes from two kernels can never meet.
+  The smoke test holds any backend beside FreeCAD's to the same closed
+  question list, and to importing no FreeCAD at all.
+* Palace now writes its deck from a copy of the analysis taken when the run
+  starts (`emstudio/model/snapshot.py`), never from the live document: an
+  edit made while a run is being prepared cannot reach its deck. The copy
+  keeps every property under its own name and every quantity as FreeCAD read
+  it, so every Palace deck the shipped examples and templates write is byte
+  for byte the same, on FreeCAD 0.21.2 and 1.1.4. The smoke test fails if
+  anything a run on the copy imports — at any depth — reaches FreeCAD.
+  Elmer (axisymmetric and 3-D) does the same since; a coil's start and end
+  faces are read through the same copy, and a face that does not resolve is
+  reported exactly as before. A FreeCAD-free smoke check holds the copy to
+  answering as the document does. NEC-2 does the same; its writer no longer
+  imports the document-object modules at all. openEMS too — every solver now
+  writes from the copy; the parts a reference reaches (groups, links, parts
+  picked through a group, imported meshes) are resolved once, from the
+  document, when the copy is taken.
+* The geometry kernel can store a shape as binary BREP — every number the
+  double it is, where the text format keeps 15 digits — read it back, and
+  read an STL back into a mesh.
+
+### Fixed — the release checks accept a site zip another product's release rebuilt
+
+* The site is shared by every AJJ³ product. CentralBrain's v0.16 release
+  (2026-10-27) rebuilt its one deploy zip as
+  `AJJ3-Site-v1.15.0-gates107-CentralBrain-v0.16.0.zip`, and two checks
+  refused it by name although every claim inside it was right:
+  `artefact_versions` (Pro-repo only; red in the FAST battery) and
+  `tools/release.py --check`, which `smoke.py` runs, so every smoke run on
+  the release box was red too.
+* Both now read the name through one parser, `tools/site_sample.py`
+  (`parse_site_zip_name`, `find_site_zip`): `AJJ3-Site-v<V>-gates<N>` first,
+  then any number of whole `-<Product>-v<X.Y.Z>` suffixes. EMStudio's version
+  and gate count are read from the front and checked as before; the gate
+  prints a note naming the other product. Still refused: two zips, a suffix
+  of any other shape (`-final`, `.zip.part`), and a zip for another version
+  or gate count. A rebuild by `release.py` still writes the plain name.
+* `artefact_versions` 24 → 42 checks on the release box: 16 controls on fixed
+  names and on a scratch folder run on every machine, CI included, and the
+  two filename checks that the refused name had skipped. Eight mutations of
+  the parser, the finder and `release.py`'s lookup are each caught (the last
+  by `release.py --check`, so by smoke, on a box holding a suffixed zip). Not
+  covered: the line that makes a rebuild take the plain name, which would
+  write into the real site to test.
+
 ## [1.15.0] — 2026-10-26
 
 > **Lumped loads, and what each one carries.** A loading coil, a trap, a

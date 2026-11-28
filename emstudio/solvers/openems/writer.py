@@ -18,8 +18,10 @@ from __future__ import annotations
 import math
 import os
 
+from emstudio.geometry import kernel
 from emstudio.objects import query
-from emstudio.objects.analysis import Analysis
+from emstudio.model import snapshot
+from emstudio.solvers import console
 
 from . import geometry, lumped, preflight
 
@@ -509,6 +511,36 @@ class OpenEMSModelError(ValueError):
 #: every existing reference (and the generated-deck format strings below)
 #: stays put.
 from emstudio.post.sparams import FLAT_S11_SPAN_DB  # noqa: E402
+
+#: The share of the incident power a port must ACCEPT before a run can measure
+#: the radiation efficiency there, per unit of the signal amplitude its end
+#: criterion leaves untruncated (10^(EndCriteriaDB/20)): 20 % at the default
+#: -40 dB, 2 % at -60 dB, 0.2 % at -80 dB. Below it the deck reports
+#: DIRECTIVITY (accepted_floor, the far-field block of write_deck).
+#: ⚠ WHY: the efficiency is P_rad / P_acc, and P_acc = P_inc (1 - |S11|^2) is
+#: the difference of two near-equal numbers wherever the port is badly
+#: matched. Measured 2026-11-08 (build-logs/openems-gain-floor-2026-11-08,
+#: openems-repeatability-2026-11-08: four shipped models, each run as written
+#: and to 3x its length): the accepted share moved by up to ~2x that residual
+#: amplitude between two stops of one deck (PIFA 0.0067 at a -50 dB stop; the
+#: patch 0.017 at a -40 dB one), so at a share of 0.1 % (the patch's 1.44 GHz
+#: band edge) the efficiency came out 0.24, 0.39, 0.48 or NEGATIVE run to run,
+#: and the "gain" with it — 13.7 dB apart, silently, whenever the ratio
+#: happened to land under 1.05. With this floor the worst efficiency error
+#: left was 0.14 dB on those runs (~0.4 dB at a stop right on the criterion).
+#: Directivity is the honest fallback the budget check below already uses: a
+#: real quantity, steady to 0.5 dB there, and an upper bound on gain.
+_ACCEPTED_PER_RESIDUAL = 20.0
+
+
+def accepted_floor(solver):
+    """The accepted share of the incident power (0..1) below which this
+    solver's run reports directivity, not gain (:data:`_ACCEPTED_PER_RESIDUAL`).
+    The runner calls it too, to say WHY a pattern is directivity.
+    ⚠ At EndCriteriaDB -26 dB or looser it is 100 %: such a run stops too early
+    to measure an efficiency anywhere, so every pattern is directivity."""
+    db = float(getattr(solver, "EndCriteriaDB", -40.0))
+    return min(1.0, _ACCEPTED_PER_RESIDUAL * 10.0 ** (db / 20.0))
 
 
 def _pattern_indices(solver, f1_hz, f2_hz, npts):
@@ -1124,7 +1156,8 @@ def _overlap_notes(mats):
                           and pb.get("shape") is not None):
                         exact_left -= 1
                         try:
-                            exact = float(pa["shape"].common(pb["shape"]).Volume)
+                            exact = float(kernel.volume(
+                                kernel.common(pa["shape"], pb["shape"])))
                         except Exception:                      # noqa: BLE001
                             exact = None
                     if exact is not None:
@@ -1178,7 +1211,7 @@ def _overlap_parts(m):
 
 def _prim_volume(p):
     try:
-        return float(p["shape"].Volume) if p.get("shape") is not None else None
+        return float(kernel.volume(p["shape"])) if p.get("shape") is not None else None
     except Exception:                                        # noqa: BLE001
         return None
 
@@ -1240,14 +1273,11 @@ def _say(notes):
     """
     if not notes:
         return
-    try:
-        import FreeCAD
-    except Exception:                                        # noqa: BLE001
-        return
     for msg in notes:
         try:
-            (FreeCAD.Console.PrintWarning if "WARNING" in msg[:20]
-             else FreeCAD.Console.PrintMessage)(msg + "\n")
+            # Nothing at all without FreeCAD, as before (console.say).
+            if not console.say(msg + "\n", warning="WARNING" in msg[:20]):
+                return
         except Exception:                                    # noqa: BLE001
             pass
 
@@ -1273,7 +1303,7 @@ def _collect_materials(analysis, workdir, notes=None, export=True):
     # branch's finer dielectric cell needs the materials read first; that
     # branch is boards of boxes, and a part's own feature/2 cap is the one
     # that binds on anything thin anyway.
-    f1, f2, _n = Analysis.freq_range_hz(analysis)
+    f1, f2, _n = snapshot.freq_range_hz(analysis)
     tess_res = C0 / f2 / 1e-3 / max(6, int(analysis.MeshResolution))
     for i, mat in enumerate(query.get_materials(analysis)):
         prims = geometry.classify_shapes(mat, workdir, "mat{0}".format(i + 1),
@@ -1338,7 +1368,7 @@ def _port_span(port):
     for _, shape, _sub in query.resolved_references(port, subobjects=True):
         if shape is None:
             continue
-        bb = shape.BoundBox
+        bb = kernel.bbox(shape)
         return (bb.XMin, bb.YMin, bb.ZMin), (bb.XMax, bb.YMax, bb.ZMax)
     raise OpenEMSModelError(
         "port '{0}' has no usable geometry reference (needs an edge/face spanning "
@@ -1713,9 +1743,6 @@ def _port_contact_warnings(ports, mats, mesh_res_mm, kept=()):
     call that throws) counts as touching wherever its box does: a missed
     warning, never a false one.
     """
-    import FreeCAD
-    import Part
-
     lumped = [p for p in ports if p["type"] not in ("MSL", "RectWaveguide")]
     if not lumped:
         return []
@@ -1750,13 +1777,13 @@ def _port_contact_warnings(ports, mats, mesh_res_mm, kept=()):
             tol = max(_PORT_CONTACT_FRACTION * local, 1e-6)
             # The end as OCC geometry: a point, a segment or a rectangle,
             # by how many of its two other axes have extent.
-            V = FreeCAD.Vector
+            V = kernel.vector
             span = [i for i in range(3) if i != ai and e_hi[i] - e_lo[i] > 0]
             try:
                 if not span:
-                    end = Part.Vertex(V(*e_lo))
+                    end = kernel.vertex(V(*e_lo))
                 elif len(span) == 1:
-                    end = Part.makeLine(V(*e_lo), V(*e_hi))
+                    end = kernel.line_edge(V(*e_lo), V(*e_hi))
                 else:
                     j, k = span
                     c = []
@@ -1765,7 +1792,7 @@ def _port_contact_warnings(ports, mats, mesh_res_mm, kept=()):
                         q[j] = (e_lo[j], e_hi[j])[a]
                         q[k] = (e_lo[k], e_hi[k])[b]
                         c.append(V(*q))
-                    end = Part.Face(Part.makePolygon(c))
+                    end = kernel.polygon_face(c)
             except Exception:                              # noqa: BLE001
                 continue                     # cannot build it: no claim
             best = None                      # (distance, label)
@@ -1778,7 +1805,7 @@ def _port_contact_warnings(ports, mats, mesh_res_mm, kept=()):
                 d = gap
                 if shape is not None:
                     try:
-                        d = float(end.distToShape(shape)[0])
+                        d = float(kernel.distance(end, shape)[0])
                     except Exception:                      # noqa: BLE001
                         d = gap              # unmeasurable: its box decides
                 if best is None or d < best[0]:
@@ -1864,7 +1891,7 @@ def _tl_refusal(analysis):
 def _load_values(load, f1, f2):
     """(LoadType, R, L, C, written form) of one load, validated for openEMS;
     an OpenEMSModelError that says which value is wrong and how to fix it."""
-    from emstudio.objects import load as load_mod
+    from emstudio.objects import load_circuit as load_mod
 
     lt, r, l, c, x = load_mod.load_values(load)
     lab = load.Label
@@ -1946,8 +1973,8 @@ def _load_reference(analysis, load):
             .format(lab, edge_txt))
     held = _material_holding(analysis, link)
     if held is not None:
-        if not list(getattr(shape, "Faces", []) or []) and not list(
-                getattr(getattr(link, "Shape", None), "Faces", []) or []):
+        if not list(kernel.faces(shape)) and not list(
+                kernel.faces(getattr(link, "Shape", None))):
             raise OpenEMSModelError(
                 "load '{0}' is on {1}, a WIRE of material '{2}' — a NEC-2 "
                 "load. openEMS has no bare-wire metal, so there is no wire "
@@ -1972,16 +1999,20 @@ def _load_reference(analysis, load):
             "pick a straight LINE drawn across the gap from one conductor to "
             "the other (or a box), not a point.".format(lab, edge_txt))
     axis_prop = str(getattr(load, "Axis", "Auto") or "Auto")
-    edges = list(getattr(shape, "Edges", []) or [])
-    faces = list(getattr(shape, "Faces", []) or [])
+    edges = list(kernel.edges(shape))
+    faces = list(kernel.faces(shape))
     if sub.startswith("Edge") or (not sub and not faces and len(edges) == 1):
         edge = shape if sub.startswith("Edge") else edges[0]
-        if type(edge.Curve).__name__ not in ("Line", "LineSegment"):
+        # (This allowed a "LineSegment" curve too; FreeCAD answers a straight
+        # edge's Curve as Line, never LineSegment — measured 2026-11-01 on
+        # 0.21.2 and 1.1.4 — so kernel.is_line is the same test.)
+        if not kernel.is_line(edge):
             raise OpenEMSModelError(
                 "load '{0}' is on {1}, which is CURVED. An openEMS load is a "
                 "straight line across a gap, along X, Y or Z.".format(
                     lab, edge_txt))
-        p0, p1 = edge.Vertexes[0].Point, edge.Vertexes[-1].Point
+        ends = kernel.vertex_points(edge)
+        p0, p1 = ends[0], ends[-1]
         d = [p1.x - p0.x, p1.y - p0.y, p1.z - p0.z]
         length = math.sqrt(sum(v * v for v in d))
         ax = max(range(3), key=lambda i: abs(d[i]))
@@ -2011,8 +2042,8 @@ def _load_reference(analysis, load):
         # picked (review, 2026-10-21: it used to say just "<Label>").
         return {"kind": "line", "axis": ax, "lo": lo, "hi": hi, "link": link,
                 "sub": sub, "edge": edge_txt if sub else name + ":Edge1"}
-    if sub.startswith("Face") and list(getattr(
-            getattr(link, "Shape", None), "Solids", None) or []):
+    if sub.startswith("Face") and list(kernel.solids(
+            getattr(link, "Shape", None))):
         # ⚠ A click on a load BOX in the 3-D view selects one of its FACES,
         # and a face is a flat load of its own: MEASURED (review,
         # 2026-10-21), the side face of a box over an uncut strip put the
@@ -2113,7 +2144,7 @@ def loads_preflight(analysis):
         why = _tl_refusal(analysis)
         if why:
             return why
-        f1, f2, _n = Analysis.freq_range_hz(analysis)
+        f1, f2, _n = snapshot.freq_range_hz(analysis)
         for ld in query.get_loads(analysis):
             _load_values(ld, f1, f2)
             _load_reference(analysis, ld)
@@ -2201,15 +2232,12 @@ def _metal_candidates(mats):
 def _occ_box(lo, hi):
     """A point, segment, rectangle or box as OCC geometry, by how many axes
     have extent — the end face of a load, its interior, its mid-plane."""
-    import FreeCAD
-    import Part
-
-    V = FreeCAD.Vector
+    V = kernel.vector
     span = [i for i in range(3) if hi[i] - lo[i] > 0]
     if not span:
-        return Part.Vertex(V(*lo))
+        return kernel.vertex(V(*lo))
     if len(span) == 1:
-        return Part.makeLine(V(*lo), V(*hi))
+        return kernel.line_edge(V(*lo), V(*hi))
     if len(span) == 2:
         j, k = span
         pts = []
@@ -2218,14 +2246,14 @@ def _occ_box(lo, hi):
             q[j] = (lo[j], hi[j])[a]
             q[k] = (lo[k], hi[k])[b]
             pts.append(V(*q))
-        return Part.Face(Part.makePolygon(pts))
-    return Part.makeBox(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], V(*lo))
+        return kernel.polygon_face(pts)
+    return kernel.box(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], V(*lo))
 
 
 def _dist(shape_a, shape_b):
     """OCC distance, or None when OCC cannot measure it."""
     try:
-        return float(shape_a.distToShape(shape_b)[0])
+        return float(kernel.distance(shape_a, shape_b)[0])
     except Exception:                                          # noqa: BLE001
         return None
 
@@ -2276,7 +2304,7 @@ def _edge_groups(edges, tol=1e-6):
     pts = []
     for e in edges:
         try:
-            pts.append([v.Point for v in e.Vertexes])
+            pts.append(kernel.vertex_points(e))
         except Exception:                                      # noqa: BLE001
             pts.append([])
     for i in range(n):
@@ -2296,13 +2324,13 @@ def _plane_pieces(shape, ax, pos):
     big_lo, big_hi = [-1e6] * 3, [1e6] * 3
     big_lo[ax] = big_hi[ax] = pos
     try:
-        sec = shape.section(_occ_box(big_lo, big_hi))
-        edges = [] if sec.isNull() else list(getattr(sec, "Edges", None) or [])
+        sec = kernel.section(shape, _occ_box(big_lo, big_hi))
+        edges = [] if kernel.is_null(sec) else list(kernel.edges(sec))
     except Exception:                                          # noqa: BLE001
         return None
     out = []
     for grp in _edge_groups(edges):
-        bbs = [e.BoundBox for e in grp]
+        bbs = [kernel.bbox(e) for e in grp]
         out.append(([min(b.XMin for b in bbs), min(b.YMin for b in bbs),
                      min(b.ZMin for b in bbs)],
                     [max(b.XMax for b in bbs), max(b.YMax for b in bbs),
@@ -2583,9 +2611,9 @@ def _load_geometry(specs, mats, mesh_res_mm, kept=(), ports=(), fmax_hz=None):
                             sp["label"], label))
                     continue
                 try:
-                    sec = shape.section(plane)
-                    pieces = ([] if sec.isNull() else
-                              list(getattr(sec, "Edges", None) or []))
+                    sec = kernel.section(shape, plane)
+                    pieces = ([] if kernel.is_null(sec) else
+                              list(kernel.edges(sec)))
                 except Exception:                              # noqa: BLE001
                     pieces = []
                 # Piece by piece (each edge of the cut): a piece that does
@@ -2597,7 +2625,7 @@ def _load_geometry(specs, mats, mesh_res_mm, kept=(), ports=(), fmax_hz=None):
                 # box" and would refuse every box load on a twin line.)
                 s_lo = s_hi = None
                 for e in pieces:
-                    bb = e.BoundBox
+                    bb = kernel.bbox(e)
                     p_lo = (bb.XMin, bb.YMin, bb.ZMin)
                     p_hi = (bb.XMax, bb.YMax, bb.ZMax)
                     if any(i != ax and (
@@ -2858,7 +2886,7 @@ def grid_estimate(analysis, solver=None):
     same model always gets the same key); the bounding-box floor it replaces
     was 13 x 13 x 25 — 700 times low.
     """
-    f1, f2, _n = Analysis.freq_range_hz(analysis)
+    f1, f2, _n = snapshot.freq_range_hz(analysis)
     f0 = 0.5 * (f1 + f2)
     fc = 0.5 * (f2 - f1)
     if fc <= 0:
@@ -2882,7 +2910,7 @@ def grid_estimate(analysis, solver=None):
     geo_lo, geo_hi, dom_lo, dom_hi, _pad = _domain(
         analysis, mats, lam_c_mm,
         mesh_res_mm=None if msl_mesh else mesh_res_mm,
-        boundaries=None if msl_mesh else Analysis.boundary_list(analysis))
+        boundaries=None if msl_mesh else snapshot.boundary_list(analysis))
     if msl_mesh:
         sub_th = geo_hi[2] - geo_lo[2]
         dom_lo = list(geo_lo)
@@ -2910,6 +2938,24 @@ def grid_estimate(analysis, solver=None):
 
 
 # --------------------------------------------------------------------------- writer
+def _plane_list(vals):
+    """A critical-plane list as the deck prints it: sorted, each value to 9
+    significant digits, and a value that PRINTS the same as one already
+    written left out.
+
+    Two planes a few ulp apart — a CAD file's last-digit noise (a text BREP
+    keeps 15 digits) — parse back to ONE number in the deck, so listing both
+    changed nothing but the deck's text: a patch read from BREP printed
+    -31.7675066 twice (2026-11-08). Every use of these lists only asks
+    whether a grid line is within 1e-6 mm of one of them."""
+    out = []
+    for v in sorted(vals):
+        t = "{0:.9g}".format(v)
+        if t not in out:
+            out.append(t)
+    return "[" + ", ".join(out) + "]"
+
+
 def write_deck(analysis, solver, workdir, excite_port=None):
     """Write case_openems.py + geometry files. Returns (deck_path, z0)."""
     # A TransmissionLine object has no openEMS meaning (it is NEC-2's TL
@@ -2918,7 +2964,7 @@ def write_deck(analysis, solver, workdir, excite_port=None):
     _why = _tl_refusal(analysis)
     if _why:
         raise OpenEMSModelError(_why)
-    f1, f2, npts = Analysis.freq_range_hz(analysis)
+    f1, f2, npts = snapshot.freq_range_hz(analysis)
     f0 = 0.5 * (f1 + f2)
     fc = 0.5 * (f2 - f1)
     if fc <= 0:
@@ -3099,7 +3145,7 @@ def write_deck(analysis, solver, workdir, excite_port=None):
         "ports": [("port {0}".format(p["nr"]), p["start"], p["stop"])
                   for p in ports],
     }
-    boundaries = Analysis.boundary_list(analysis)
+    boundaries = snapshot.boundary_list(analysis)
     # ⚠ The absorber guard is skipped on the microstrip path DELIBERATELY: that
     # branch below throws the padded box away and hugs the geometry so the line
     # runs INTO the PML, which is what makes the termination matched. Giving it
@@ -3512,8 +3558,7 @@ def write_deck(analysis, solver, workdir, excite_port=None):
         w("")
         for p in lumped_p:
             ai = AXES.index(p["axis"])
-            fixed = "[" + ", ".join("{0:.9g}".format(v)
-                                    for v in sorted(criticals[ai])) + "]"
+            fixed = _plane_list(criticals[ai])
             for v in sorted({p["start"][ai], p["stop"][ai]}):
                 w("_port_end('{0}', {1:.9g}, {2}, mesh_res)  # port {3}".format(
                     p["axis"], v, fixed, p["nr"]))
@@ -3523,8 +3568,7 @@ def write_deck(analysis, solver, workdir, excite_port=None):
         # ends on one line (then openEMS skips it).
         for sp in load_specs:
             ai = sp["axis"]
-            fixed = "[" + ", ".join("{0:.9g}".format(v)
-                                    for v in sorted(criticals[ai])) + "]"
+            fixed = _plane_list(criticals[ai])
             for v in sorted({sp["start"][ai], sp["stop"][ai]}):
                 w("_port_end('{0}', {1:.9g}, {2}, mesh_res)  # load '{3}'"
                   .format(AXES[ai], v, fixed, _ascii(sp["label"])))
@@ -3702,9 +3746,8 @@ def write_deck(analysis, solver, workdir, excite_port=None):
     w("    return sorted(set(vals))")
     w("")
     for i, ax in enumerate(AXES):
-        vals = sorted(criticals[i])
         w("mesh.SetLines('{0}', _snap(mesh.GetLines('{0}'), {1}))".format(
-            ax, "[" + ", ".join("{0:.9g}".format(v) for v in vals) + "]"))
+            ax, _plane_list(criticals[i])))
     w("")
     # THE GRID IS FINAL HERE — smoothed and snapped — so this is the first
     # point at which its exact size is known, and the last before openEMS is
@@ -3996,6 +4039,10 @@ def write_deck(analysis, solver, workdir, excite_port=None):
         w(" p_acc = float(np.real(np.ravel(port.P_acc)[_i]))")
         w(" p_rad = float(np.real(np.ravel(ff.Prad)[_k]))")
         w(" eta = (p_rad / p_acc) if p_acc > 0 else float('nan')")
+        # The share of the incident power the port accepts, written beside the
+        # pattern so the runner can say why a pattern is directivity.
+        w(" p_inc = float(np.real(np.ravel(port.P_inc)[_i]))")
+        w(" acc = (p_acc / p_inc) if p_inc > 0 else float('nan')")
         # ⚠⚠ AN EFFICIENCY ABOVE 1 IS NOT A NUMBER, IT IS A FAILED POWER
         # BUDGET. A passive antenna cannot radiate more than it accepts, so
         # eta > 1 means p_acc is not the accepted power at this port — measured
@@ -4008,7 +4055,27 @@ def write_deck(analysis, solver, workdir, excite_port=None):
         # well-defined quantity, it is what the code reported before v1.4.0,
         # and it is an UPPER BOUND on gain — erring toward the conservative
         # reading rather than the flattering one. The deck says so out loud.
-        w(" if not (eta == eta) or not (0.0 < eta <= 1.05):")
+        # ⚠⚠ TOO LITTLE ACCEPTED POWER IS NO EFFICIENCY EITHER (accepted_floor):
+        # at a badly matched band edge P_acc is the difference of two
+        # near-equal numbers, and the efficiency from it is noise — measured
+        # 0.24 to NEGATIVE run to run at one frequency. Checked FIRST: there the
+        # budget check below would sometimes pass and sometimes not, which is
+        # exactly the flip this replaces. ``not (acc >= floor)`` also catches
+        # NaN.
+        # ⚠ ONLY with a real radiated power and directivity. A non-positive or
+        # NaN P_rad (nf2ff at a frequency the pulse barely excites) is no
+        # directivity either: that stays the budget WARNING below, never a
+        # benign note (review, 2026-11-08).
+        floor = accepted_floor(solver)
+        w(" if not (acc >= {0!r}) and p_rad > 0 and Dmax_dbi == Dmax_dbi:".format(floor))
+        w("     print('EMStudio: NOTE - at %.4g Hz the port accepts only %.3g %% of "
+          "the incident power, below the {0:.3g} %% this run measures radiation "
+          "efficiency from (EndCriteriaDB {1:g} dB). Reporting DIRECTIVITY, not "
+          "gain; the true gain is at or below this.' % (f_ff, 100.0*acc))".format(
+              100.0 * floor, float(solver.EndCriteriaDB)))
+        w("     eta_db = 0.0")
+        w("     eta = float('nan')")
+        w(" elif not (eta == eta) or not (0.0 < eta <= 1.05):")
         w("     print('EMStudio: WARNING - power budget did not close "
           "(P_rad/P_acc = %r). Reporting DIRECTIVITY, not gain; the true gain "
           "is at or below this.' % (eta,))")
@@ -4028,7 +4095,7 @@ def write_deck(analysis, solver, workdir, excite_port=None):
         w(" _stem = 'farfield_port_{0}' + ('_%d' % _k if len(ff_idx) > 1 else '')".format(excited["nr"]))
         w(" np.savetxt(os.path.join(sim_path, _stem + '.csv'), np.asarray(ff_rows),")
         w("            delimiter=',', header='freq_hz,theta_deg,phi_deg,gain_dbi', comments='')")
-        w(" _meta_rows.append((f_ff, Dmax_dbi, eta, p_acc, p_rad))")
+        w(" _meta_rows.append((f_ff, Dmax_dbi, eta, p_acc, p_rad, acc))")
         w(" print('EMStudio: far field at %.4g Hz, D = %.2f dBi, eta_rad = %.1f %%, "
           "G = %.2f dBi' % (f_ff, Dmax_dbi, 100.0*eta, Dmax_dbi + eta_db))")
         # A sidecar, not a 5th column: post.farfield.load_csv unpacks exactly
@@ -4036,9 +4103,12 @@ def write_deck(analysis, solver, workdir, excite_port=None):
         # pattern CSV would break both for a scalar that belongs beside it.
         # ⛳ ONE ROW PER FREQUENCY, in the same order as the CSVs, so the runner
         # can pair them without re-deriving anything.
+        # The 6th column (accepted_frac, 2026-11-08) is read only when present,
+        # so a run folder an older deck wrote still loads.
         w("np.savetxt(os.path.join(sim_path, 'farfield_meta_{0}.csv'),".format(excited["nr"]))
         w("           np.asarray(_meta_rows), delimiter=',',")
-        w("           header='freq_hz,directivity_dbi,eta_rad,p_acc_w,p_rad_w', comments='')")
+        w("           header='freq_hz,directivity_dbi,eta_rad,p_acc_w,p_rad_w,"
+          "accepted_frac', comments='')")
         # The single-frequency name is kept as THE pattern for every existing
         # caller (the PDF report, the 3-D balloon, horn_openems). With several,
         # the DEFAULT one is written under both names: the picker reads the

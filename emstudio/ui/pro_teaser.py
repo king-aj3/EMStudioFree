@@ -69,7 +69,8 @@ FEATURES = {
             "The contiguous constant-R diplexer holds its composite input "
             "impedance to under 1e-6 ohm at every order n = 1 to 7.",
             "The non-contiguous design assembles to 0.112 dB insertion loss, "
-            "VSWR 1.38 and 34.8 dB of port isolation.",
+            "VSWR 1.38 and 34.8 dB of port isolation at 144 MHz, on a "
+            "144/439 MHz split whose arm corners are 200 and 320 MHz (n = 5).",
         ],
     },
     "array": {
@@ -124,7 +125,7 @@ FEATURES = {
             # never reads the numbers. Derive it the way doc_counts does:
             #   capability_counts._check_sites('tests/validation/assistant.py')
             "Answers are checked against the model before you see them: the "
-            "plausibility gate is 164 checks, 16 of them proven by mutation.",
+            "plausibility gate is 180 checks, 16 of them proven by mutation.",
             "It reports measured quantities from YOUR run — front-to-back, "
             "HPBW, bandwidth — rather than generating prose about antennas.",
         ],
@@ -175,7 +176,7 @@ class ProTeaserDialog(QtWidgets.QDialog):
         see = btns.addButton("See EMStudio Pro", QtWidgets.QDialogButtonBox.ActionRole)
         trial = btns.addButton("Try free for 14 days…", QtWidgets.QDialogButtonBox.ActionRole)
         have = btns.addButton("I already bought it…", QtWidgets.QDialogButtonBox.ActionRole)
-        btns.addButton(QtWidgets.QDialogButtonBox.Close)
+        close = btns.addButton(QtWidgets.QDialogButtonBox.Close)
         see.clicked.connect(self._open_store)
         # Both routes end at the licence dialog — it installs the zip and knows
         # whether to start a trial or take a key. One flow, no duplicate logic.
@@ -183,6 +184,15 @@ class ProTeaserDialog(QtWidgets.QDialog):
         have.clicked.connect(self._open_licence)
         btns.rejected.connect(self.reject)
         lay.addWidget(btns)
+        # Close is the DEFAULT (found 11-21): the teaser has nothing to type
+        # in, so it opened with the focus — and, as Qt's own pick, the
+        # default — on "See EMStudio Pro", and a stray Enter opened the store
+        # page in the browser. Enter now dismisses it; a button the user
+        # clicks or tabs to still answers its own Enter, as About's do.
+        # ⚠ After addWidget: setDefault makes a button the dialog's main
+        # default only once it sits under the dialog — called while the box
+        # was not yet in it, it registered nothing (measured 11-21).
+        close.setDefault(True)
 
     def _open_store(self):
         QtGui.QDesktopServices.openUrl(QtCore.QUrl(legal.PRO_URL))

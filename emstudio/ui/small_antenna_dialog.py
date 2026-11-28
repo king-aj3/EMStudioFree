@@ -20,7 +20,13 @@ from __future__ import annotations
 
 import math
 
-from PySide import QtWidgets
+try:
+    from PySide import QtGui, QtWidgets
+except ImportError:
+    # ``PySide`` is FreeCAD's own wrapper module; outside FreeCAD the same
+    # names come from PySide6. Inside FreeCAD the try always succeeds (0.21's
+    # wrapper over PySide2, 1.x's over PySide6), so nothing there changes.
+    from PySide6 import QtGui, QtWidgets
 
 import matplotlib
 
@@ -59,6 +65,9 @@ class SmallAntennaDialog(QtWidgets.QDialog):
         super().__init__(parent)
         self.setWindowTitle("EMStudio — Small-Antenna Designer (VLF / LF / MF)")
         self.resize(1040, 680)
+        #: The main inputs the Top loading read-out was last computed from
+        #: (_main_inputs; set by _recalc_topload). None until the first.
+        self._tl_inputs = None
 
         root = QtWidgets.QHBoxLayout(self)
 
@@ -164,8 +173,6 @@ class SmallAntennaDialog(QtWidgets.QDialog):
         self.tabs = QtWidgets.QTabWidget()
         self.perf_view = QtWidgets.QPlainTextEdit()
         self.perf_view.setReadOnly(True)
-        from PySide import QtGui
-
         self.perf_view.setFont(QtGui.QFont("Monospace"))
         self.tabs.addTab(self.perf_view, "Predicted Performance")
         self.fig_sketch = Figure(figsize=(5, 5), tight_layout=True)
@@ -186,6 +193,11 @@ class SmallAntennaDialog(QtWidgets.QDialog):
         self.preset_combo.currentIndexChanged.connect(self._topload_stale)
         self.freq.valueChanged.connect(self._topload_stale)
         self.size_spin.valueChanged.connect(self._topload_stale)
+        # the unit and the wire radius are that read-out's inputs too (the
+        # radius sets the mast's static capacitance): unwired until
+        # 2026-11-25, they marked it stale only at the next Update
+        self.freq_unit.currentIndexChanged.connect(self._topload_stale)
+        self.radius_spin.valueChanged.connect(self._topload_stale)
         self._type_changed()
         self._recalc()
 
@@ -301,8 +313,6 @@ class SmallAntennaDialog(QtWidgets.QDialog):
 
         self.tl_view = QtWidgets.QPlainTextEdit()
         self.tl_view.setReadOnly(True)
-        from PySide import QtGui
-
         self.tl_view.setFont(QtGui.QFont("Monospace"))
         self.tl_view.setPlaceholderText(
             "Top-loading capacitance, effective height, ground-system "
@@ -321,8 +331,25 @@ class SmallAntennaDialog(QtWidgets.QDialog):
         self.tl_area.setEnabled(hat == "plate")
         self.tl_perim.setEnabled(hat == "plate")
 
-    def _topload_stale(self):
-        """The main inputs changed — mark the tab's read-out stale."""
+    def _main_inputs(self):
+        """The main inputs the Top loading read-out is computed from (the
+        type, the frequency and its unit, the size, the wire radius — the
+        mast's static capacitance), as their boxes show them."""
+        return (self._kind(), round(self.freq.value(), self.freq.decimals()),
+                self.freq_unit.currentIndex(),
+                round(self.size_spin.value(), self.size_spin.decimals()),
+                round(self.radius_spin.value(), self.radius_spin.decimals()))
+
+    def _topload_stale(self, *_a):
+        """The main inputs changed — mark the tab's read-out stale.
+
+        ⚠ Only when they DIFFER from the ones it was computed from
+        (_recalc_topload records them): a spin box sends its value again on
+        Enter with nothing changed, and Update — which Enter presses — is
+        wired here too, so until 2026-11-24 Enter in any input wiped a
+        read-out that was still right."""
+        if self._main_inputs() == self._tl_inputs:
+            return
         if self.tl_view.toPlainText():
             self.tl_view.setPlainText(
                 "(inputs changed — hit 'Update top loading' to refresh)")
@@ -333,6 +360,8 @@ class SmallAntennaDialog(QtWidgets.QDialog):
         from emstudio.antenna import small_antenna as sa
         from emstudio.antenna import topload as tp
 
+        # what this read-out is computed from (_topload_stale compares)
+        self._tl_inputs = self._main_inputs()
         if self._kind() != "monopole":
             self.tl_view.setPlainText(
                 "Top loading & ground applies to the MONOPOLE type — "

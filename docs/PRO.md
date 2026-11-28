@@ -37,7 +37,8 @@ Live-verified end to end: the shipped 71.9 Ω dipole matched to **VSWR 1.010**.
 transforms, and both diplexer families. The contiguous constant-R diplexer holds
 its composite input impedance to **under 1e-6 Ω at every order n = 1…7**; the
 non-contiguous design assembles to **0.112 dB insertion loss, VSWR 1.38 and
-34.8 dB port isolation**. Since v1.10.0 the designer prices the **build**, not
+34.8 dB port isolation** (at 144 MHz, on a 144/439 MHz split whose arm corners
+are 200 and 320 MHz, n = 5). Since v1.10.0 the designer prices the **build**, not
 just the ideal: give it a component Q and it rebuilds the ladder from real
 parts carrying series `R = |X|/Q_u`, reporting the loss **burnt in the
 components** apart from the loss merely **reflected** — within **0.7 %** of the

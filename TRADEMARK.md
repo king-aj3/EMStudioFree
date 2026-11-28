@@ -80,8 +80,10 @@ product pages — should use the **AJJ³ brand**:
 *Ansys* and *HFSS* are the names and/or marks of their respective owners, used
 here only nominatively to identify those projects and products. EMStudio is
 **not** affiliated with, endorsed by, or sponsored by any of them. The solvers
-EMStudio drives are separate, unmodified programs under their own licences —
-see [DISCLAIMER](DISCLAIMER.md) §8.
+EMStudio drives are separate programs under their own licences, unmodified —
+except FastHenry on Windows, which is built from its public source with a few
+small portability changes (its behaviour unchanged) — see
+[DISCLAIMER](DISCLAIMER.md) §8.
 
 ## 7. Questions and permission
 

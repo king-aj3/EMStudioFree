@@ -15,7 +15,13 @@ specific sites are referenced.
 
 from __future__ import annotations
 
-from PySide import QtGui, QtWidgets
+try:
+    from PySide import QtGui, QtWidgets
+except ImportError:
+    # ``PySide`` is FreeCAD's own wrapper module; outside FreeCAD the same
+    # names come from PySide6. Inside FreeCAD the try always succeeds (0.21's
+    # wrapper over PySide2, 1.x's over PySide6), so nothing there changes.
+    from PySide6 import QtGui, QtWidgets
 
 import matplotlib
 
@@ -196,6 +202,16 @@ class CoverageDialog(QtWidgets.QDialog):
         root.addLayout(right, 1)
 
         self._compute()
+        # ⚠ Enter presses NO button here (found 11-21). With no default set,
+        # Qt made the first auto-default push button the default as the
+        # dialog was shown — the DEM's Browse… — so Enter, typed to finish a
+        # number, opened a file box. Compute coverage would be the natural
+        # default, but with a DEM or a large grid it takes seconds to about a
+        # minute on the GUI thread (measured), with no Cancel: it stays a
+        # deliberate click (or Space). Every push button; one made after
+        # this line must set this itself.
+        for b in self.findChildren(QtWidgets.QPushButton):
+            b.setAutoDefault(False)
 
     # ---------------- helpers ----------------
     def _spin(self, form, label, value, suffix, lo, hi, decimals=3):
@@ -309,7 +325,17 @@ class CoverageDialog(QtWidgets.QDialog):
         ax = self.fig.add_subplot(111)
         extent = [float(res.lons.min()), float(res.lons.max()),
                   float(res.lats.min()), float(res.lats.max())]
-        cmap = matplotlib.cm.get_cmap("jet").copy()
+        # ⚠ matplotlib 3.11 REMOVED cm.get_cmap: this runs while the dialog is
+        # built (__init__ -> _compute -> _draw), so with 3.11 the whole dialog
+        # failed to open (measured 2026-11-13: 3.11.2 raises AttributeError).
+        # FreeCAD's 3.6.3 and 3.10.8 still have it. colormaps[] (>= 3.5) is the
+        # same registered map — the same colours — on every version
+        # (results_dialog's shim, for the same reason).
+        try:
+            from matplotlib import colormaps
+            cmap = colormaps["jet"].copy()
+        except ImportError:                    # matplotlib < 3.5
+            cmap = matplotlib.cm.get_cmap("jet").copy()
         cmap.set_bad(alpha=0.0)
         im = ax.imshow(g, origin="lower", extent=extent, cmap=cmap,
                        aspect="auto", interpolation="bilinear")

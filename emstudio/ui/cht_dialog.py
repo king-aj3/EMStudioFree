@@ -169,7 +169,12 @@ def regime_note(case, ra=None):
 def build_dialog(doc=None, parent=None):  # pragma: no cover
     """The Qt dialog. Same worker + polling-timer + real-Cancel idiom as the
     solid-convection dialog — proven there the hard way (2026-08-17)."""
-    from PySide import QtCore, QtWidgets
+    try:
+        from PySide import QtCore, QtWidgets
+    except ImportError:
+        # ``PySide`` is FreeCAD's own wrapper module; outside FreeCAD the same
+        # names come from PySide6. Inside FreeCAD the try always succeeds.
+        from PySide6 import QtCore, QtWidgets
 
     from emstudio.solvers.openfoam import runner
 
@@ -256,6 +261,20 @@ def build_dialog(doc=None, parent=None):  # pragma: no cover
             self._timer.timeout.connect(self._poll)
             self._run = None
             self._replan()
+            # ⚠ Enter presses NO button here (found 11-20). With no default
+            # set, Qt makes the first auto-default push button the default
+            # when the dialog is shown — Solve… — and Enter typed in a spin
+            # box or the buoyancy box, which pass it on to the dialog,
+            # pressed it: the estimate box, then a CFD solve of minutes to
+            # over an hour, at once where that box is muted. The plan
+            # re-derives on each edit it depends on (Iterations only feeds
+            # the solve), so Enter has nothing to do; a button holding the
+            # focus answers Space. EVERY button, Close too: the role would
+            # pass to the next auto-default one (Cancel solve, live during a
+            # solve) — and a push button made after this line must set this
+            # itself, or it takes the role.
+            for b in self.findChildren(QtWidgets.QPushButton):
+                b.setAutoDefault(False)
 
         def _case(self):
             return make_case(

@@ -16,13 +16,55 @@ poll), and it reaches every process below the solver, not one.
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
 
-import FreeCAD
-from PySide import QtCore, QtWidgets
+try:
+    from FreeCAD import Console
+except ImportError:
+    Console = None                  # no FreeCAD in this process: see below
+try:
+    from PySide import QtCore, QtWidgets
+except ImportError:
+    # ``PySide`` is FreeCAD's own wrapper module; outside FreeCAD the same
+    # names come from PySide6. Inside FreeCAD the try always succeeds (0.21's
+    # wrapper over PySide2, 1.x's over PySide6), so nothing there changes.
+    from PySide6 import QtCore, QtWidgets
 
 from emstudio.solvers.base import CancelScope, cancel_scope
+
+
+class _LineConsole(object):
+    """``FreeCAD.Console``'s three calls, for a process with no FreeCAD.
+
+    Each message goes to ``sink(kind, text)`` — ``kind`` is "message",
+    "warning" or "error" — or to stdout while no sink is set.
+    ⚠ The solver's own lines arrive on the WORKER thread (``_Reporter``), so
+    a sink must be safe to call from any thread: queue the text, never touch
+    a widget from it.
+    """
+
+    sink = None
+
+    def _put(self, kind, text):
+        if self.sink is not None:
+            self.sink(kind, text)
+        else:
+            sys.stdout.write(text)
+
+    def PrintMessage(self, text):                              # noqa: N802
+        self._put("message", text)
+
+    def PrintWarning(self, text):                              # noqa: N802
+        self._put("warning", text)
+
+    def PrintError(self, text):                                # noqa: N802
+        self._put("error", text)
+
+
+if Console is None:
+    Console = _LineConsole()
 
 
 #: Last successful result per analysis Name. A solve is expensive and the
@@ -44,6 +86,19 @@ def remember_result(analysis, result):
 def last_result(analysis):
     """The last result for this analysis in THIS session, or None."""
     return _LAST_RESULTS.get(getattr(analysis, "Name", None))
+
+
+def forget_result(analysis):
+    """Drop the result remembered for this analysis, if any.
+
+    For a program that REPLACES its analysis with another (a project opened,
+    an antenna rebuilt): the store is keyed by Name alone, and a new analysis
+    usually has the old one's name, so without this the old model's numbers
+    would be read back as the new model's — by Show Results, and by the
+    assistant's interpret_results. Nothing in the workbench calls it: a
+    FreeCAD document keeps its analysis objects, and a restart clears the
+    store."""
+    _LAST_RESULTS.pop(getattr(analysis, "Name", None), None)
 
 
 class _JobState:
@@ -78,7 +133,7 @@ class _Reporter:
         self._prefix = prefix
 
     def __call__(self, line):
-        FreeCAD.Console.PrintMessage("[{0}] {1}\n".format(self._prefix, line))
+        Console.PrintMessage("[{0}] {1}\n".format(self._prefix, line))
 
     def progress(self, done, total, note=""):
         """Report progress. ``total`` <= 0 means 'still unknown'."""
@@ -198,13 +253,17 @@ def confirm_solve_work(parent, backend, work, label="", extra=""):
         run_btn = box.addButton("Run solver", QtWidgets.QMessageBox.AcceptRole)
         box.addButton(QtWidgets.QMessageBox.Cancel)
         mute = QtWidgets.QCheckBox("Don't ask again")
-        box.setCheckBox(mute)
+        # Offered only where it is KEPT: FreeCAD's preferences (``params``).
+        # With no FreeCAD there is nowhere to keep it, and a tick would save
+        # nothing — the next solve would ask again regardless.
+        if params is not None:
+            box.setCheckBox(mute)
         box.exec_()
         if params is not None and mute.isChecked():
             params.SetBool(MUTE_PREF, True)
         return box.clickedButton() is run_btn
     except Exception as exc:                               # noqa: BLE001
-        FreeCAD.Console.PrintWarning(
+        Console.PrintWarning(
             "EMStudio: pre-solve estimate unavailable ({0}); running anyway.\n"
             .format(exc))
         return True
@@ -247,7 +306,7 @@ def confirm_solve(parent, backend, analysis, solver_obj=None, label=""):
                                   extra=_load_guard_caveat(analysis,
                                                            solver_obj))
     except Exception as exc:                               # noqa: BLE001
-        FreeCAD.Console.PrintWarning(
+        Console.PrintWarning(
             "EMStudio: pre-solve estimate unavailable ({0}); running anyway.\n"
             .format(exc))
         return True
@@ -319,7 +378,7 @@ def run_solver_gui(analysis, solver_obj, run_fn, parent=None):
                   getattr(solver_obj, "Label", "solver"))
     if not confirm_solve(parent, backend, analysis, solver_obj,
                          label=getattr(solver_obj, "Label", backend)):
-        FreeCAD.Console.PrintMessage("EMStudio: solve cancelled before it "
+        Console.PrintMessage("EMStudio: solve cancelled before it "
                                      "started.\n")
         return _JobState()
 
@@ -367,7 +426,7 @@ def run_solver_gui(analysis, solver_obj, run_fn, parent=None):
             timer.stop()
             state.abort_cb()
             dlg.close()
-            FreeCAD.Console.PrintWarning("EMStudio: solver run canceled by user.\n")
+            Console.PrintWarning("EMStudio: solver run canceled by user.\n")
             return
         if state.done:
             timer.stop()
@@ -456,7 +515,7 @@ def run_generic_gui(label, run_fn, on_success, parent=None,
                     on_cancel_done()
                 except Exception as exc:                   # noqa: BLE001
                     # A cleanup failure is said, never swallowed silently.
-                    FreeCAD.Console.PrintWarning(
+                    Console.PrintWarning(
                         "EMStudio: cleanup after a cancelled run failed: "
                         "{0}\n".format(exc))
             return
@@ -478,7 +537,7 @@ def run_generic_gui(label, run_fn, on_success, parent=None,
                 timer.setParent(QtWidgets.QApplication.instance())
             state.abort_cb()
             dlg.close()
-            FreeCAD.Console.PrintWarning("EMStudio: canceled by user.\n")
+            Console.PrintWarning("EMStudio: canceled by user.\n")
             if on_cancel is not None:
                 on_cancel()
             return
@@ -509,7 +568,7 @@ def _finish(state, parent):
         return
     result = state.result
     f_min, s11_min = result.min_s11()
-    FreeCAD.Console.PrintMessage(
+    Console.PrintMessage(
         "EMStudio: solve finished in {0:.2f}s — best match {1:.2f} dB at {2:.3f} MHz "
         "(results in {3})\n".format(
             result.meta.get("duration_s", -1.0),

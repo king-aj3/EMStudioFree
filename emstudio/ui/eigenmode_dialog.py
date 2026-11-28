@@ -5,7 +5,12 @@ from __future__ import annotations
 
 import os
 
-from PySide import QtGui, QtWidgets
+try:
+    from PySide import QtCore, QtGui, QtWidgets
+except ImportError:
+    # ``PySide`` is FreeCAD's own wrapper module; outside FreeCAD the same
+    # names come from PySide6. Inside FreeCAD the try always succeeds.
+    from PySide6 import QtCore, QtGui, QtWidgets
 
 
 class EigenModeResultsDialog(QtWidgets.QDialog):
@@ -46,6 +51,13 @@ class EigenModeResultsDialog(QtWidgets.QDialog):
         close_btn.clicked.connect(self.accept)
         buttons.addWidget(close_btn)
         layout.addLayout(buttons)
+        # ⚠ Enter presses NO button here (found 11-21): Qt's own pick, with no
+        # default set, was Export CSV…, so a stray Enter opened a save box.
+        # A results box has nothing to type that Enter could finish; a button
+        # holding the focus answers Space. Every push button, as the antenna
+        # results; one made after this line must set this itself.
+        for b in self.findChildren(QtWidgets.QPushButton):
+            b.setAutoDefault(False)
 
     def _export_csv(self):
         path, _ = QtWidgets.QFileDialog.getSaveFileName(
@@ -56,8 +68,6 @@ class EigenModeResultsDialog(QtWidgets.QDialog):
             QtWidgets.QMessageBox.information(self, "EMStudio", "Saved " + path)
 
     def _open_workdir(self):
-        from PySide import QtCore
-
         workdir = self.result.meta.get("workdir", "")
         if workdir:
             QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(workdir))

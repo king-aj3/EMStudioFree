@@ -45,6 +45,7 @@ import re
 import shutil
 import subprocess
 
+from emstudio import legal as _legal
 from emstudio import procutil
 import sys
 from dataclasses import dataclass, field
@@ -151,21 +152,30 @@ WSL_ROOTFS_URL = ("https://cloud-images.ubuntu.com/wsl/releases/24.04/"
 #: SHA256 of ESI's native Windows installer, verified before it is EXECUTED.
 #:
 #: ⚠ **Empty means UNPINNED, and the code says so to the user.** Every other
-#: guided install in EMStudio verifies its download before using it; this one
-#: did not, and it is the only one that runs an ARBITRARY EXECUTABLE (a ~200 MB
-#: NSIS installer) rather than unpacking an archive — so it is the single place
-#: where a compromised or corrupted download does the most damage.
+#: guided install in EMStudio verifies its download before using it, and this
+#: is the only one that runs an ARBITRARY EXECUTABLE (a ~200 MB NSIS
+#: installer) rather than unpacking an archive — so it is the single place
+#: where a compromised or corrupted download does the most damage. It was
+#: left empty from 2026-08-08 until 2026-11-26 rather than filled with a
+#: guess: a WRONG pin would refuse every legitimate install.
 #:
-#: It is left empty rather than filled with a guess: a WRONG pin would refuse
-#: every legitimate install, and inventing one is exactly the fabrication this
-#: project refuses elsewhere. To arm it, download the asset and record the
-#: digest, then paste it here:
+#: RECORDED 2026-11-26 from the live asset: 206,030,706 bytes, the server's
+#: Last-Modified 2026-02-25 16:08:42 GMT (after the build stamp above),
+#: downloaded twice through two different mirrors of the publisher's
+#: download host, the two copies identical byte for byte. ⚠ The publisher
+#: publishes NO digest beside the file (.sha256 / .md5 are 404), so this pin
+#: is "the file as it was on that day", not "the publisher's own figure":
+#: it protects every later install against a changed or corrupted download,
+#: not against a file that was already wrong then.
 #:
 #:     curl -L -o of.exe "<WIN_NATIVE_URL>" && sha256sum of.exe
 #:
 #: ⚠ ESI re-cuts installers under the same URL, so re-check on every version
-#: bump — a stale pin is a broken install, not a safe one.
-WIN_NATIVE_SHA256 = ""
+#: bump — a stale pin is a broken install, not a safe one. If the install
+#: reports a checksum failure and the file is the publisher's own re-cut,
+#: record the new digest here.
+WIN_NATIVE_SHA256 = ("5fd48b65b77efffa3a773b9cba4160e0a9edabc592ead83264252126"
+                     "f88751eb")
 
 WSL_ROOTFS_SHA256 = ("8251e27ffff381a4af5f41dcb94d867de3e0d9774a9241908ab3"
                      "4555d99315ea")
@@ -1037,7 +1047,8 @@ def windows_guidance(detail=""):
         lines += [
             "One-time setup (Administrator + one reboot):",
             "  1. In an elevated PowerShell:  wsl --install --no-distribution",
-            "  2. Reboot, reopen FreeCAD, and press Install again.",
+            "  2. Reboot, reopen {0}, and press Install again.".format(
+                _legal.host()),
             "EMStudio never elevates itself; after this step the install is "
             "per-user with no admin.",
         ]

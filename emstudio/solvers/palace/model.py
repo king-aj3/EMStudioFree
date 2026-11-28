@@ -11,10 +11,13 @@ The box's bounding box gives the cavity dimensions. Box faces are flat, so
 (unlike curved surfaces — see the magnetics coil-ring lesson), so a
 rectangular cavity is bbox-safe.
 
-FreeCAD imports stay inside functions — the rest of the backend is
-importable without FreeCAD (plain-python validation gates).
+Every shape question goes through ``emstudio.geometry.kernel``; this module
+imports no FreeCAD at all, so it loads in plain-python validation gates
+(``tests/smoke.py`` fails if it ever imports FreeCAD or Part again).
 """
 from __future__ import annotations
+
+from emstudio.geometry import kernel
 
 
 class CavityModelError(ValueError):
@@ -27,20 +30,20 @@ class CoaxModelError(ValueError):
 
 def _box_dims_mm(shape, label):
     """(dx, dy, dz) in mm of an axis-aligned box solid."""
-    if not getattr(shape, "Solids", None):
+    if not kernel.solids(shape):
         raise CavityModelError("'{0}' has no solid to mesh".format(label))
-    bb = shape.BoundBox
+    bb = kernel.bbox(shape)
     dx, dy, dz = bb.XLength, bb.YLength, bb.ZLength
     if min(dx, dy, dz) <= 1e-6:
         raise CavityModelError("'{0}' is degenerate (a zero-thickness box?)".format(label))
     # a rectangular cavity: the solid must fill its bounding box (flat faces)
     vol_bb = dx * dy * dz
-    if abs(shape.Volume - vol_bb) > 1e-2 * vol_bb:
+    if abs(kernel.volume(shape) - vol_bb) > 1e-2 * vol_bb:
         raise CavityModelError(
             "'{0}' is not an axis-aligned rectangular box — the Palace cavity "
             "slice supports rectangular cavities (a Part Box); its volume "
             "({1:.4g}) does not fill its bounding box ({2:.4g})".format(
-                label, shape.Volume, vol_bb))
+                label, kernel.volume(shape), vol_bb))
     return dx, dy, dz
 
 
@@ -96,7 +99,7 @@ def _brep_cavity_model(shape, label, eps_r, mu_r, loss, elem_mm):
     import os
     import tempfile
 
-    bb = shape.BoundBox
+    bb = kernel.bbox(shape)
     dims = (bb.XLength, bb.YLength, bb.ZLength)
     if min(dims) <= 1e-6:
         raise CavityModelError("'{0}' is degenerate (a zero-thickness solid?)".format(label))
@@ -108,7 +111,7 @@ def _brep_cavity_model(shape, label, eps_r, mu_r, loss, elem_mm):
         elem_mm = min(dims) / 6.0
     fd, brep_path = tempfile.mkstemp(suffix=".brep", prefix="emstudio_cav_")
     os.close(fd)
-    shape.exportBrep(brep_path)
+    kernel.export_brep(shape, brep_path)
     return {
         "kind": "brep",
         "brep_path": brep_path,
@@ -137,7 +140,7 @@ def _single_box(analysis):
     solids = []
     for mat in query.get_materials(analysis):
         for link_obj, shape, sub in query.resolved_references(mat):
-            if sub in ("", None) and shape is not None and getattr(shape, "Solids", None):
+            if sub in ("", None) and shape is not None and kernel.solids(shape):
                 solids.append((mat, link_obj, shape))
     if not solids:
         raise CavityModelError(
@@ -191,7 +194,7 @@ def declared_port_boxes(analysis, shape):
     if len(ports) < 2:
         return None
 
-    bb = getattr(shape, "BoundBox", None)
+    bb = kernel.bbox(shape)
     if bb is None:
         return None
     slab = max(1e-6, min(bb.XLength, bb.YLength, bb.ZLength) * _PORT_SLAB_FRAC)
@@ -205,7 +208,7 @@ def declared_port_boxes(analysis, shape):
             # mesh a line as a surface and fail somewhere far from the cause.
             if sub_shape is None or not str(sub_name).startswith("Face"):
                 continue
-            face_bb = getattr(sub_shape, "BoundBox", None)
+            face_bb = kernel.bbox(sub_shape)
             if face_bb is not None:
                 break
         if face_bb is None:
@@ -274,7 +277,7 @@ def _brep_waveguide_model(shape, label, eps_r, mu_r, loss, elem_mm, ports=None):
     import os
     import tempfile
 
-    bb = shape.BoundBox
+    bb = kernel.bbox(shape)
     ext = (bb.XLength, bb.YLength, bb.ZLength)
     if min(ext) <= 1e-6:
         raise CavityModelError("'{0}' is degenerate (a zero-thickness solid?)".format(label))
@@ -284,7 +287,7 @@ def _brep_waveguide_model(shape, label, eps_r, mu_r, loss, elem_mm, ports=None):
         elem_mm = min(ext) / 5.0
     fd, brep_path = tempfile.mkstemp(suffix=".brep", prefix="emstudio_wg_")
     os.close(fd)
-    shape.exportBrep(brep_path)
+    kernel.export_brep(shape, brep_path)
     return {
         "kind": "brep",
         "brep_path": brep_path,
@@ -303,7 +306,7 @@ def _brep_waveguide_model(shape, label, eps_r, mu_r, loss, elem_mm, ports=None):
 def _coax_dims_mm(shape, label):
     """(a_mm inner radius, b_mm outer radius, length_mm) of a coaxial annulus along Z.
 
-    The radii come from the CYLINDRICAL FACE radii (``surf.Radius``), NOT from
+    The radii come from the CYLINDRICAL FACE radii (``kernel.cylinder``), NOT from
     ``Shape.BoundBox`` — a coax is curved, so under the real GUI the bbox is
     tessellation-shrunk ~0.1 mm inside the true radius (the coil-ring lesson).
     The length is the axial (Z) extent, which IS bbox-safe because the annular
@@ -311,29 +314,27 @@ def _coax_dims_mm(shape, label):
     """
     import math
 
-    import Part
-
     radii = set()
-    for face in shape.Faces:
-        surf = face.Surface
-        if isinstance(surf, Part.Cylinder):
-            if abs(abs(surf.Axis.z) - 1.0) > 1e-6:
+    for face in kernel.faces(shape):
+        cyl = kernel.cylinder(face)
+        if cyl is not None:
+            if abs(abs(cyl.axis.z) - 1.0) > 1e-6:
                 raise CoaxModelError(
                     "'{0}': the coax slice needs a line coaxial with the global "
                     "Z axis — a cylindrical face is not aligned with Z".format(label))
-            center = surf.Center
+            center = cyl.center
             if math.hypot(center.x, center.y) > 1e-4:
                 raise CoaxModelError(
                     "'{0}': coax not centered on the Z axis (offset {1:.3g} mm)".format(
                         label, math.hypot(center.x, center.y)))
-            radii.add(round(surf.Radius, 9))
+            radii.add(round(cyl.radius, 9))
     if len(radii) < 2:
         raise CoaxModelError(
             "'{0}' is not a coaxial annulus — it needs an inner AND an outer "
             "cylindrical conductor wall (draw a tube: cut an inner cylinder from "
             "an outer one). Found {1} distinct cylindrical radius/radii.".format(
                 label, len(radii)))
-    bb = shape.BoundBox
+    bb = kernel.bbox(shape)
     if bb.ZLength <= 1e-6:
         raise CoaxModelError("'{0}' has no length along Z".format(label))
     return min(radii), max(radii), bb.ZLength

@@ -158,6 +158,7 @@ def _elmer_env_fortran_compiler():
     exactly why it needs a check, or it would rot unnoticed until the first
     user function fails for a reason nobody would connect to a compiler path.
     """
+    import shutil
     import tempfile
 
     from emstudio.solvers.elmer import runner
@@ -166,34 +167,39 @@ def _elmer_env_fortran_compiler():
         return "skipped off Windows (elmer_env returns None by design)"
 
     root = tempfile.mkdtemp()
-    os.makedirs(os.path.join(root, "share", "elmersolver", "lib"))
-    os.makedirs(os.path.join(root, "bin"))
-    exe = os.path.join(root, "bin", "ElmerSolver.exe")
-    open(exe, "w").close()
-
-    # no shipped compiler -> the variable must NOT be invented
-    env = runner.elmer_env(exe)
-    assert env and env.get("ELMER_HOME") == root, "elmer_env broke"
-    assert "ELMER_Fortran_COMPILER" not in env, \
-        "pointed at a compiler that is not there"
-
-    # shipped compiler present -> wired up
-    gf = os.path.join(root, "stripped_gfortran", "bin",
-                      "x86_64-w64-mingw32-gfortran.exe")
-    os.makedirs(os.path.dirname(gf))
-    open(gf, "w").close()
-    env = runner.elmer_env(exe)
-    assert env.get("ELMER_Fortran_COMPILER") == gf, \
-        "shipped gfortran not wired: {0}".format(env.get("ELMER_Fortran_COMPILER"))
-
-    # a user's own choice always wins
-    os.environ["ELMER_Fortran_COMPILER"] = "C:/mine/gfortran.exe"
+    # Removed on the way out, pass or fail: it used to stay in the temp
+    # folder after every Windows run (2026-11-13).
     try:
+        os.makedirs(os.path.join(root, "share", "elmersolver", "lib"))
+        os.makedirs(os.path.join(root, "bin"))
+        exe = os.path.join(root, "bin", "ElmerSolver.exe")
+        open(exe, "w").close()
+
+        # no shipped compiler -> the variable must NOT be invented
         env = runner.elmer_env(exe)
+        assert env and env.get("ELMER_HOME") == root, "elmer_env broke"
         assert "ELMER_Fortran_COMPILER" not in env, \
-            "overrode the user's own ELMER_Fortran_COMPILER"
+            "pointed at a compiler that is not there"
+
+        # shipped compiler present -> wired up
+        gf = os.path.join(root, "stripped_gfortran", "bin",
+                          "x86_64-w64-mingw32-gfortran.exe")
+        os.makedirs(os.path.dirname(gf))
+        open(gf, "w").close()
+        env = runner.elmer_env(exe)
+        assert env.get("ELMER_Fortran_COMPILER") == gf, \
+            "shipped gfortran not wired: {0}".format(env.get("ELMER_Fortran_COMPILER"))
+
+        # a user's own choice always wins
+        os.environ["ELMER_Fortran_COMPILER"] = "C:/mine/gfortran.exe"
+        try:
+            env = runner.elmer_env(exe)
+            assert "ELMER_Fortran_COMPILER" not in env, \
+                "overrode the user's own ELMER_Fortran_COMPILER"
+        finally:
+            os.environ.pop("ELMER_Fortran_COMPILER", None)
     finally:
-        os.environ.pop("ELMER_Fortran_COMPILER", None)
+        shutil.rmtree(root, ignore_errors=True)
     return "wired to the shipped stripped_gfortran"
 
 
@@ -845,6 +851,182 @@ def _battery_forces_utf8():
     assert 'encoding="utf-8"' in src,         "run_battery does not decode gate output as UTF-8"
 
 
+def _battery_gives_each_gate_its_own_tmpdir():
+    """The battery runs each gate with a TMPDIR of its own: removed when the
+    gate PASSES, kept — and named under its FAIL line — when it does not.
+
+    WHY (2026-11-13): gates make files through tempfile and most never remove
+    them — one FAST run left 15 folders in /tmp, one ``--all`` 160 (11 GB)
+    and Open MPI's runtime files beside them. Pinned:
+
+    1. the rule, with a stand-in for the gate run: a pass's folder is gone, a
+       failure's and a timeout's are kept with what the gate wrote, every
+       gate is handed a NEW, empty folder, and with no folder to be had the
+       gate runs as before (no TMPDIR handed on);
+    2. on Linux and macOS the folder stays inside ``GATE_TMPDIR_MAX_CHARS`` —
+       what nec2c's 75-character file names leave a gate that hands it
+       absolute names, as lpda_nec2 and yagi_nec2 did until 2026-11-13 —
+       even when this process's temp folder is longer than macOS's;
+    3. under plain python, real children: a gate started by ``_run_gate``
+       writes its tempfile INTO the folder it is handed, and with none into
+       this process's TMPDIR, as before (a record kit calls it so); and
+       ``main()`` on a two-gate plan of stand-ins removes the passing gate's
+       folder and keeps the failing one's, named inside the FAIL block that
+       battery_proof's report copies.
+    """
+    import contextlib
+    import io
+    import re
+    import shutil as _shutil
+    import tempfile as _tempfile
+
+    sys.path.insert(0, os.path.join(_ROOT, "tests", "validation"))
+    try:
+        import run_battery as _rb
+    finally:
+        sys.path.pop(0)
+
+    own = os.path.realpath(_tempfile.mkdtemp(prefix="emstudio_batterycheck_"))
+    saved = {n: getattr(_rb, n) for n in (
+        "GATE_TMP_PARENT", "FAST", "SOLVER", "_HERE", "_tier_audit")}
+    saved_tempdir = _tempfile.tempdir
+    saved_env = os.environ.get("TMPDIR")
+    made = []           # folders made OUTSIDE own, removed at the end
+    try:
+        # --- 1. the rule -----------------------------------------------------
+        handed = []
+
+        def standin(code):
+            def run(name, timeout_s, tmpdir=None):
+                handed.append(tmpdir)
+                if tmpdir is not None:
+                    assert os.path.isdir(tmpdir) and not os.listdir(tmpdir), \
+                        "gate %s was not handed a new, empty folder: %r" % (
+                            name, tmpdir)
+                    with open(os.path.join(tmpdir, "left_by_" + name), "w") as fh:
+                        fh.write("evidence")
+                return code, 0.1, "stand-in"
+            return run
+
+        _rb.GATE_TMP_PARENT = own
+        _rc, _dt, _out, kept = _rb._run_gate_in_own_tmp(
+            "passes", 1.0, run=standin(0))
+        assert handed[-1] and kept is None and not os.path.exists(handed[-1]), \
+            "a PASSING gate's folder was not removed: %r" % handed[-1]
+        for name, code in (("fails", 1), ("times_out", -1)):
+            _rc, _dt, _out, kept = _rb._run_gate_in_own_tmp(
+                name, 1.0, run=standin(code))
+            assert kept == handed[-1] and os.path.isfile(
+                os.path.join(kept, "left_by_" + name)), (
+                "a gate that did not pass (rc=%d) lost its folder or what it "
+                "wrote: %r" % (code, kept))
+        assert len(set(handed)) == len(handed), \
+            "two gates shared a folder: %r" % handed
+        assert all(os.path.dirname(h) == own for h in handed), \
+            "a gate's folder was not made where GATE_TMP_PARENT says: %r" % handed
+        _rb.GATE_TMP_PARENT = os.path.join(own, "missing")
+        _tempfile.tempdir = os.path.join(own, "missing")
+        try:
+            _rc, _dt, _out, kept = _rb._run_gate_in_own_tmp(
+                "no_folder", 1.0, run=standin(1))
+        finally:
+            _tempfile.tempdir = saved_tempdir
+        assert handed[-1] is None and kept is None, (
+            "with no folder to be had the gate did not run as before: "
+            "handed %r" % handed[-1])
+
+        # --- 2. nec2c's budget, with a temp folder longer than macOS's -------
+        _rb.GATE_TMP_PARENT = saved["GATE_TMP_PARENT"]
+        if os.name != "nt":
+            long_tmp = os.path.join(own, "x" * 40)
+            os.makedirs(long_tmp)
+            _tempfile.tempdir = long_tmp
+            try:
+                d = _rb._gate_tmpdir()
+            finally:
+                _tempfile.tempdir = saved_tempdir
+            if d:
+                made.append(d)
+            assert d and len(d) <= _rb.GATE_TMPDIR_MAX_CHARS, (
+                "a gate's TMPDIR %r is %d characters: a gate handing nec2c "
+                "absolute names under it would pass nec2c's 75"
+                % (d, len(d or "")))
+
+        # --- 3. real children (plain python: under FreeCAD, sys.executable
+        # is FreeCAD itself, which the battery never runs as) -------------
+        if "FreeCAD" in sys.modules or not os.path.basename(
+                sys.executable).lower().startswith("python"):
+            _log("       (under FreeCAD: the battery's real-child legs run "
+                 "under python3 smoke)")
+            return
+        gates = os.path.join(own, "gates")
+        os.makedirs(gates)
+        for name, code in (("standin_pass", 0), ("standin_fail", 1)):
+            with open(os.path.join(gates, name + ".py"), "w") as fh:
+                fh.write("import os, sys, tempfile\n"
+                         "fd, p = tempfile.mkstemp(prefix=%r)\n"
+                         "os.close(fd)\n"
+                         "print('  ok    wrote ' + p)\n"
+                         "sys.exit(%d)\n" % (name + "_", code))
+        _rb._HERE = gates
+        x = _tempfile.mkdtemp(prefix="handed_", dir=own)
+        rc, _dt, out = _rb._run_gate("standin_pass", 60.0, tmpdir=x)
+        assert rc == 0 and [n[:13] for n in os.listdir(x)] == ["standin_pass_"], (
+            "a gate handed a folder did not write its tempfile there: %r %r"
+            % (out, os.listdir(x)))
+        y = _tempfile.mkdtemp(prefix="inherited_", dir=own)
+        os.environ["TMPDIR"] = y
+        try:
+            rc, _dt, out = _rb._run_gate("standin_pass", 60.0)
+        finally:
+            if saved_env is None:
+                os.environ.pop("TMPDIR", None)
+            else:
+                os.environ["TMPDIR"] = saved_env
+        assert rc == 0 and [n[:13] for n in os.listdir(y)] == ["standin_pass_"], (
+            "a gate handed NO folder did not use this process's TMPDIR as "
+            "before: %r %r" % (out, os.listdir(y)))
+
+        _rb.FAST = {"standin_pass": None, "standin_fail": None}
+        _rb.SOLVER = []
+        _rb._tier_audit = lambda: None
+        mainp = os.path.join(own, "main")       # step 1's kept folders are in own
+        os.makedirs(mainp)
+        _rb.GATE_TMP_PARENT = mainp
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = _rb.main([])
+        text = buf.getvalue()
+        # battery_proof's own pattern for a FAIL line and the block under it
+        blocks = [m.group(0) for m in re.finditer(
+            r"^  FAIL\s.*(?:\n        \|.*)*", text, re.M)]
+        named = re.findall(r"^        \| temp folder kept: (.+)$", text, re.M)
+        assert code == 1 and len(blocks) == 1 and "standin_fail" in blocks[0] \
+            and len(named) == 1 and named[0] in blocks[0], (
+                "main() did not name the failing gate's folder inside its "
+                "FAIL block:\n" + text)
+        kept = named[0]
+        assert os.path.isdir(kept) and [n[:13] for n in os.listdir(kept)] \
+            == ["standin_fail_"], (
+                "the failing gate's folder does not hold what it wrote: %r"
+                % (os.listdir(kept) if os.path.isdir(kept) else kept))
+        left = sorted(os.listdir(mainp))
+        assert left == [os.path.basename(kept)] and \
+            os.path.dirname(kept) == mainp, (
+                "main() left %r — the passing gate's folder must be gone" % left)
+    finally:
+        for n, v in saved.items():
+            setattr(_rb, n, v)
+        _tempfile.tempdir = saved_tempdir
+        if saved_env is None:
+            os.environ.pop("TMPDIR", None)
+        else:
+            os.environ["TMPDIR"] = saved_env
+        _shutil.rmtree(own, ignore_errors=True)
+        for d in made:
+            _shutil.rmtree(d, ignore_errors=True)
+
+
 def _openems_python_resolver():
     """openEMS's interpreter is found on BOTH venv layouts, and asks no FreeCAD.
 
@@ -891,14 +1073,41 @@ def _openems_python_resolver():
     # os.access(.., X_OK), which a bare empty file fails on POSIX. An earlier
     # draft tolerated a None result instead, and that branch was unfalsifiable
     # — deleting the Windows layout still passed. Assert the exact path.
+    # The tree is removed on the way out, pass or fail: it used to stay in
+    # the temp folder after every smoke run (2026-11-13).
+    import shutil
     root = tempfile.mkdtemp()
-    for parts in (("venv", "bin", "python"), ("venv", "Scripts", "python.exe")):
-        tree = os.path.join(root, parts[1])
-        exe = os.path.join(tree, "bin", "openEMS")
-        os.makedirs(os.path.dirname(exe), exist_ok=True)
+    try:
+        for parts in (("venv", "bin", "python"), ("venv", "Scripts", "python.exe")):
+            tree = os.path.join(root, parts[1])
+            exe = os.path.join(tree, "bin", "openEMS")
+            os.makedirs(os.path.dirname(exe), exist_ok=True)
+            open(exe, "w").close()
+            os.chmod(exe, 0o755)
+            cand = os.path.join(tree, *parts)
+            os.makedirs(os.path.dirname(cand), exist_ok=True)
+            open(cand, "w").close()
+            os.environ["EMSTUDIO_OPENEMS"] = exe
+            try:
+                got = solvers.find_openems_python()
+            finally:
+                os.environ.pop("EMSTUDIO_OPENEMS", None)
+            assert got == cand, \
+                "venv layout {0} not resolved: got {1}".format("/".join(parts), got)
+
+        # (2b) the FLAT Windows layout — exe at <root>/openEMS.exe with the venv
+        # BESIDE it (what the zip install and the managed dir produce). W1 of
+        # docs/OPENEMS_WINDOWS_PLAN.md: before 2026-08-23 the resolver assumed a
+        # bin/ level and probed one directory too high, so this venv was invisible
+        # — and this check could not catch it, because both synthetic trees above
+        # include bin/. Deleting the exe-dir probe turns this red (mutation-proved
+        # at commit time).
+        flat = os.path.join(root, "flat")
+        exe = os.path.join(flat, "openEMS")
+        os.makedirs(flat, exist_ok=True)
         open(exe, "w").close()
         os.chmod(exe, 0o755)
-        cand = os.path.join(tree, *parts)
+        cand = os.path.join(flat, "venv", "Scripts", "python.exe")
         os.makedirs(os.path.dirname(cand), exist_ok=True)
         open(cand, "w").close()
         os.environ["EMSTUDIO_OPENEMS"] = exe
@@ -907,30 +1116,9 @@ def _openems_python_resolver():
         finally:
             os.environ.pop("EMSTUDIO_OPENEMS", None)
         assert got == cand, \
-            "venv layout {0} not resolved: got {1}".format("/".join(parts), got)
-
-    # (2b) the FLAT Windows layout — exe at <root>/openEMS.exe with the venv
-    # BESIDE it (what the zip install and the managed dir produce). W1 of
-    # docs/OPENEMS_WINDOWS_PLAN.md: before 2026-08-23 the resolver assumed a
-    # bin/ level and probed one directory too high, so this venv was invisible
-    # — and this check could not catch it, because both synthetic trees above
-    # include bin/. Deleting the exe-dir probe turns this red (mutation-proved
-    # at commit time).
-    flat = os.path.join(root, "flat")
-    exe = os.path.join(flat, "openEMS")
-    os.makedirs(flat, exist_ok=True)
-    open(exe, "w").close()
-    os.chmod(exe, 0o755)
-    cand = os.path.join(flat, "venv", "Scripts", "python.exe")
-    os.makedirs(os.path.dirname(cand), exist_ok=True)
-    open(cand, "w").close()
-    os.environ["EMSTUDIO_OPENEMS"] = exe
-    try:
-        got = solvers.find_openems_python()
+            "FLAT layout venv beside the exe not resolved: got {0}".format(got)
     finally:
-        os.environ.pop("EMSTUDIO_OPENEMS", None)
-    assert got == cand, \
-        "FLAT layout venv beside the exe not resolved: got {0}".format(got)
+        shutil.rmtree(root, ignore_errors=True)
 
     # the env override always wins and needs no install tree at all
     with tempfile.NamedTemporaryFile(suffix=".exe", delete=False) as fh:
@@ -1964,7 +2152,10 @@ def _battery_proof_contract():
          and isinstance(n.args[1], _ast.Constant) else None)
         for n in _ast.walk(launch)
         if isinstance(n, _ast.Call) and getattr(n.func, "id", "") == "open"
-        and n.args and _ast.unparse(n.args[0]) == "log")
+        # (the first argument by its NAME node, not ``ast.unparse``: that
+        # is Python 3.9, and FreeCAD 0.21 on Windows and macOS runs 3.8)
+        and n.args and isinstance(n.args[0], _ast.Name)
+        and n.args[0].id == "log")
     if not log_opens or log_opens[0][1] != "x":
         bad.append("launch() first opens the log with %r, not 'x'"
                    % (log_opens[0][1] if log_opens else None))
@@ -2149,6 +2340,343 @@ def _version_probe_rejects_help_text():
                 pass
 
 
+def _version_probe_has_its_own_tmpdir():
+    """A version probe's program gets a TMPDIR of its OWN, gone when the probe
+    returns — on Linux and macOS. On Windows the probe is left as it was.
+
+    WHY (2026-11-13): an ElmerSolver built with MPI answers ``--version`` by
+    starting Open MPI, which leaves two ``pmix-gds-shmem.*`` files and an
+    ``ompi.*/jf.*`` job folder in TMPDIR on EVERY probe — /tmp on the
+    reference box held 2,482 of those files and 1,231 job folders one
+    morning. Pinned with a stand-in ElmerSolver that leaves such files in
+    whatever TMPDIR it is given and prints where that was, with this
+    process's temp folder pointed at a folder of the check's own:
+
+    * each probe's TMPDIR is a NEW folder inside this process's temp folder,
+      and nothing is left — after Detect's probe and after Browse…'s
+      (``check_path``) — while this process's own TMPDIR is untouched AT THE
+      MOMENT THE PROGRAM STARTS (a recorder stands in for the module's
+      ``subprocess``): a probe that set it for the whole process, even only
+      until it returned, would hand it to every program any other thread
+      starts meanwhile — and then delete it under them (review, 2026-11-13);
+    * probes that FAIL leave nothing either: a program that cannot be
+      started (its interpreter line names nothing) and one that writes and
+      then does not answer in time — each refused by Browse…, blank to
+      Detect;
+    * the version still comes back, and the pick is still accepted, when the
+      folder cannot be REMOVED (the stand-in leaves a folder that cannot be
+      emptied; not as root, which removes it anyway — said so when it runs);
+    * a temp folder that cannot be USED runs the probe as before: the
+      program inherits this process's TMPDIR, and writes there;
+    * on Windows the probe is left as it was: no environment is handed on,
+      the program inherits this process's TMPDIR, and nothing is left.
+    """
+    import shutil as _shutil
+    import stat as _stat
+    import subprocess as _subprocess
+    import tempfile as _tempfile
+
+    from emstudio.setup import solvers
+
+    calls = []      # (this process's TMPDIR, the child's), at call time
+
+    class _Recorder(object):
+        """``solvers.subprocess`` for this check: notes the two TMPDIRs as
+        the program STARTS, then runs it for real. Everything else (e.g.
+        ``TimeoutExpired``, which the Browse… check catches) is the module's
+        own."""
+
+        def __getattr__(self, name):
+            return getattr(_subprocess, name)
+
+        def run(self, *args, **kwargs):
+            env = kwargs.get("env")
+            calls.append((os.environ.get("TMPDIR"),
+                          None if env is None else env.get("TMPDIR")))
+            return _subprocess.run(*args, **kwargs)
+
+    nt = os.name == "nt"
+    banner = "ELMER SOLVER (v 26.2) STARTED AT: 2026/11/13 05:21:22"
+    own = os.path.realpath(_tempfile.mkdtemp(prefix="emstudio_probecheck_"))
+    progs = os.path.realpath(_tempfile.mkdtemp(prefix="emstudio_probeprogs_"))
+    prog = os.path.join(progs, "ElmerSolver" + (".cmd" if nt else ""))
+    lock = os.path.join(progs, "lock")      # present = leave a locked folder
+    if nt:
+        with open(prog, "w", newline="") as fh:
+            fh.write("@echo {0}\r\n@echo TMPDIR=%TMPDIR%\r\n".format(banner))
+    else:
+        with open(prog, "w") as fh:
+            fh.write(
+                "#!/bin/sh\n"
+                "echo '{0}'\n"
+                "echo \"TMPDIR=$TMPDIR\"\n"
+                "[ -n \"$TMPDIR\" ] || exit 0\n"
+                # what Open MPI leaves behind, by the same names
+                "mkdir -p \"$TMPDIR/ompi.standin.1000/jf.0\"\n"
+                ": > \"$TMPDIR/pmix-gds-shmem.standin\"\n"
+                "if [ -e '{1}' ]; then\n"
+                "  mkdir \"$TMPDIR/locked\" && : > \"$TMPDIR/locked/f\" && "
+                "chmod 500 \"$TMPDIR/locked\"\n"
+                "fi\n".format(banner, lock))
+        os.chmod(prog, os.stat(prog).st_mode | _stat.S_IEXEC)
+
+    def tmpdir_of(result):
+        lines = (result.stdout or "").splitlines()
+        assert lines and lines[0] == banner, \
+            "the probe's answer changed: %r" % (result.stdout,)
+        for line in lines:
+            if line.startswith("TMPDIR="):
+                return line[len("TMPDIR="):].strip()
+        raise AssertionError("the stand-in printed no TMPDIR: %r"
+                             % (result.stdout,))
+
+    def unlock_and_remove(top):
+        # chmod first: rmtree cannot empty a folder the stand-in locked
+        for dirpath, dirnames, _files in os.walk(top):
+            for d in dirnames:
+                try:
+                    os.chmod(os.path.join(dirpath, d), 0o700)
+                except OSError:
+                    pass
+        _shutil.rmtree(top, ignore_errors=True)
+
+    saved_env = os.environ.get("TMPDIR")
+    saved_tempdir = _tempfile.tempdir
+    saved_sub = solvers.subprocess
+    saved_timeout = solvers.VERSION_PROBE_TIMEOUT_S
+    os.environ["TMPDIR"] = own
+    _tempfile.tempdir = own
+    try:
+        solvers.subprocess = _Recorder()
+
+        def handed_own_folder(what):
+            # this process's TMPDIR as the program started, and the child's
+            here, child = calls[-1] if calls else (None, None)
+            assert here == own and child and child != own, (
+                "%s: this process's TMPDIR was %r as the program started "
+                "(must stay %r) and the program's %r (must be a folder of "
+                "its own)" % (what, here, own, child))
+            return child
+
+        if nt:
+            t = tmpdir_of(solvers._run_version_probe(prog, ()))
+            assert t == own and calls[-1] == (own, None), (
+                "on Windows the probe must hand on nothing, but its program "
+                "saw TMPDIR=%r (recorded %r)" % (t, calls[-1:]))
+            assert not os.listdir(own), \
+                "on Windows the probe made %r" % os.listdir(own)
+            assert solvers._probe_version(prog, ()) == banner, \
+                "Detect's version changed"
+            c = solvers.check_path("elmer", prog)
+            assert c.ok, "a correct pick was refused: " + c.reason
+            _log("       (Windows: the probe hands on no environment, as "
+                 "before)")
+            return
+
+        seen = []
+        for _ in range(2):
+            t = tmpdir_of(solvers._run_version_probe(prog, ()))
+            seen.append(t)
+            assert (os.path.basename(t).startswith("emstudio_probe_")
+                    and os.path.realpath(os.path.dirname(t)) == own), (
+                "the probe's program was not given a folder of its own in "
+                "this process's temp folder: TMPDIR=%r" % t)
+            assert not os.listdir(own), \
+                "the probe left %r behind" % os.listdir(own)
+            assert handed_own_folder("a probe") == t
+            assert os.environ.get("TMPDIR") == own, \
+                "the probe changed this process's own TMPDIR"
+        assert seen[0] != seen[1], "two probes shared a folder: %r" % seen[0]
+        got = solvers._probe_version(prog, ())
+        handed_own_folder("Detect's probe")
+        assert got == banner, "Detect's version changed: %r" % got
+        c = solvers.check_path("elmer", prog)
+        handed_own_folder("Browse…'s probe")
+        assert c.ok and c.version == "26.2", \
+            "a correct pick was refused: %s %r" % (c.reason, c.version)
+        assert not os.listdir(own), \
+            "Detect's or Browse…'s probe left %r behind" % os.listdir(own)
+
+        # Probes that FAIL: one that cannot be started (OSError), and one that
+        # writes into its TMPDIR, then does not answer in time (TimeoutExpired;
+        # `exec`, so the timeout's kill reaches the program itself).
+        broken = os.path.join(progs, "broken", "ElmerSolver")
+        hangs = os.path.join(progs, "hangs", "ElmerSolver")
+        for p, body in ((broken, "#!/nonexistent/interpreter\n"),
+                        (hangs, "#!/bin/sh\n"
+                                "mkdir -p \"$TMPDIR/ompi.standin.1000/jf.0\"\n"
+                                "exec sleep 30\n")):
+            os.makedirs(os.path.dirname(p))
+            with open(p, "w") as fh:
+                fh.write(body)
+            os.chmod(p, os.stat(p).st_mode | _stat.S_IEXEC)
+        solvers.VERSION_PROBE_TIMEOUT_S = 0.5
+        for p, refusal in ((broken, "could not be started"),
+                           (hangs, "did not answer")):
+            c = solvers.check_path("elmer", p)
+            handed_own_folder("Browse…'s failing probe")
+            assert not c.ok and refusal in c.reason, \
+                "Browse… did not refuse as before: %r" % c.reason
+            got = solvers._probe_version(p, ())
+            handed_own_folder("Detect's failing probe")
+            assert got == "", "Detect showed a version for it: %r" % got
+            assert not os.listdir(own), "a probe that %s left %r behind" % (
+                refusal, os.listdir(own))
+        solvers.VERSION_PROBE_TIMEOUT_S = saved_timeout
+
+        # The folder cannot be REMOVED.
+        open(lock, "w").close()
+        try:
+            got = solvers._probe_version(prog, ())
+            c = solvers.check_path("elmer", prog)
+        finally:
+            os.unlink(lock)
+        assert got == banner, \
+            "a probe whose folder could not be removed lost its version: %r" % got
+        assert c.ok, ("a correct pick was refused when its probe's folder "
+                      "could not be removed: " + c.reason)
+        left = sorted(os.listdir(own))
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            _log("       (running as root: the locked folder was removed "
+                 "anyway, so a FAILED removal was not exercised)")
+        else:
+            assert len(left) == 2 and all(
+                n.startswith("emstudio_probe_") for n in left), (
+                "the stand-in's locked folders did not stay, so the failed "
+                "removal was not tested: %r" % left)
+        for n in left:
+            unlock_and_remove(os.path.join(own, n))
+
+        # The temp folder cannot be USED.
+        _tempfile.tempdir = os.path.join(own, "missing")
+        try:
+            t = tmpdir_of(solvers._run_version_probe(prog, ()))
+        finally:
+            _tempfile.tempdir = own
+        assert t == own and calls[-1] == (own, None), (
+            "a probe that could not make its folder did not run as before: "
+            "its program saw TMPDIR=%r (recorded %r)" % (t, calls[-1:]))
+        assert os.path.isfile(os.path.join(own, "pmix-gds-shmem.standin")), \
+            "the stand-in did not write into the TMPDIR it inherited"
+    finally:
+        solvers.subprocess = saved_sub
+        solvers.VERSION_PROBE_TIMEOUT_S = saved_timeout
+        if saved_env is None:
+            os.environ.pop("TMPDIR", None)
+        else:
+            os.environ["TMPDIR"] = saved_env
+        _tempfile.tempdir = saved_tempdir
+        unlock_and_remove(own)
+        unlock_and_remove(progs)
+
+
+def _elmer_row_says_elmergrid():
+    """Solver Setup's Elmer row says where ElmerGrid comes from, and it is
+    where the run takes it from (AJ's call, 2026-11-11).
+
+    WHY THIS EXISTS: ElmerGrid has no row of its own — the run looks for it
+    beside the ElmerSolver found, else on PATH. A saved ElmerSolver with no
+    ElmerGrid in its folder read plain "found via your saved path" while
+    every run quietly took the PATH's ElmerGrid, maybe another Elmer's
+    (measured 2026-11-11). Now ``setup.solvers.elmergrid_for`` is the ONE
+    lookup: the run (``elmer.runner.find_elmergrid``) asks it, the row says
+    ``elmergrid_note``'s words for it. Stand-in installs, no program run
+    (the ElmerSolver answer is handed in, as the dialog's sweep hands its
+    own): ElmerGrid beside it; only on PATH; on Linux/macOS one beside it
+    that cannot be run (the run would fail to start it — so PATH's);
+    nowhere, for a SAVED ElmerSolver (the way out is Clear or Browse…:
+    reinstalling changes nothing while it stays saved) and a searched one
+    (reinstall) — the row's words and the run's program (or its refusal)
+    agree in each.
+    """
+    import shutil as _shutil
+    import tempfile as _tempfile
+
+    from emstudio.setup import solvers
+    from emstudio.solvers import base
+    from emstudio.solvers.elmer import runner as elmer_runner
+
+    nt = os.name == "nt"
+    sfx = ".exe" if nt else ""
+    tmp = os.path.realpath(_tempfile.mkdtemp(prefix="emstudio_elmergrid_"))
+
+    def standin(folder, name):
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, name + sfx)
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("" if nt else "#!/bin/sh\nexit 0\n")
+        if not nt:
+            os.chmod(path, 0o755)
+        return path
+
+    def same(a, b):
+        # shutil.which spells a Windows suffix as PATHEXT does (.EXE).
+        return os.path.normcase(a or "") == os.path.normcase(b or "")
+
+    paired = standin(os.path.join(tmp, "paired"), "ElmerSolver")
+    paired_grid = standin(os.path.join(tmp, "paired"), "ElmerGrid")
+    lone = standin(os.path.join(tmp, "lone"), "ElmerSolver")
+    on_path = standin(os.path.join(tmp, "gridonly"), "ElmerGrid")
+    empty = os.path.join(tmp, "empty")
+    os.makedirs(empty)
+    if not nt:
+        # Every file passes X_OK on Windows: this case is POSIX-only.
+        noexec = standin(os.path.join(tmp, "noexec"), "ElmerSolver")
+        os.chmod(standin(os.path.join(tmp, "noexec"), "ElmerGrid"), 0o644)
+    real_find, real_path = solvers.find_backend, os.environ.get("PATH", "")
+    try:
+        cases = [
+            ("ElmerGrid beside it", paired, os.path.dirname(on_path),
+             paired_grid, "beside", "pref"),
+            ("ElmerGrid only on PATH", lone, os.path.dirname(on_path), on_path, "PATH",
+             "pref"),
+            ("no ElmerGrid anywhere (a saved ElmerSolver)", lone, empty, "", "", "pref"),
+            ("no ElmerGrid anywhere (one found on PATH)", lone, empty, "", "", "path"),
+        ]
+        if not nt:
+            cases.append(("an ElmerGrid beside it that cannot be run", noexec,
+                          os.path.dirname(on_path), on_path, "PATH", "pref"))
+        for what, solver, path_dir, want, how, source in cases:
+            info = solvers.SolverInfo(solvers.BACKENDS["elmer"], path=solver,
+                                      source=source)
+            solvers.find_backend = lambda key, _i=info: (
+                _i if key == "elmer" else real_find(key))
+            os.environ["PATH"] = path_dir
+            got, got_how = solvers.elmergrid_for(info)
+            lead, tail = solvers.elmergrid_note(info)
+            assert same(got, want) and got_how == how, (
+                "%s: elmergrid_for gave %r / %r, not %r / %r"
+                % (what, got, got_how, want, how))
+            try:
+                run_grid = elmer_runner.find_elmergrid()
+            except base.SolverError as exc:
+                run_grid = "SolverError: " + str(exc).splitlines()[0]
+            if how == "beside":
+                assert (lead, tail) == ("", " · ElmerGrid beside it"), (lead, tail)
+                assert same(run_grid, want), (
+                    "%s: the run takes %r, the row says beside" % (what, run_grid))
+            elif how == "PATH":
+                assert tail == "" and lead == (
+                    "ElmerGrid is not beside this ElmerSolver: runs use {0} "
+                    "(on PATH).".format(got)), (lead, tail)
+                assert same(run_grid, want), (
+                    "%s: the run takes %r, the row names %r" % (what, run_grid, got))
+            else:
+                fix = ("clear your saved path, or Browse… to an ElmerSolver that "
+                       "has ElmerGrid beside it." if source == "pref" else
+                       "reinstall Elmer.")
+                assert tail == "" and lead == (
+                    "⚠ No ElmerGrid beside this ElmerSolver or on PATH — Elmer runs "
+                    "stop at the mesh; " + fix), (what, lead, tail)
+                assert run_grid == ("SolverError: ElmerGrid not found (needed to "
+                                    "convert gmsh meshes)."), (
+                    "%s: the run did not stop on it: %r" % (what, run_grid))
+    finally:
+        solvers.find_backend = real_find
+        os.environ["PATH"] = real_path
+        _shutil.rmtree(tmp, ignore_errors=True)
+
+
 def _win_guided_install_contract():
     """Guided Windows installs: plans well-formed; the pipeline installs + probes.
 
@@ -2291,7 +2819,31 @@ def _install_text_platform_segregation():
     Setup told Mac users to run `sudo apt install`. The Windows half of this
     check passed the whole time — testing two of three platforms is what let
     it ship.
+
+    ⚠ Detection here runs this machine's REAL programs while os.name pretends
+    to be Windows, so the version probe takes its Windows branch (no TMPDIR
+    of its own) and an MPI-built ElmerSolver leaves Open MPI's runtime files
+    in TMPDIR: two probes' worth every run (measured 2026-11-13). Those
+    programs get a TMPDIR of this check's own, removed after.
     """
+    import shutil as _shutil
+    import tempfile as _tempfile
+
+    tmp = _tempfile.mkdtemp(prefix="emstudio_installtext_")
+    saved = os.environ.get("TMPDIR")
+    os.environ["TMPDIR"] = tmp
+    try:
+        _install_text_platform_segregation_checks()
+    finally:
+        if saved is None:
+            os.environ.pop("TMPDIR", None)
+        else:
+            os.environ["TMPDIR"] = saved
+        _shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _install_text_platform_segregation_checks():
+    """The body of :func:`_install_text_platform_segregation`."""
     import sys as _sys
     from emstudio.setup import solvers
 
@@ -2842,6 +3394,1916 @@ def _no_console_windows_on_spawn():
         "window on Windows under the GUI): " + ", ".join(bad))
 
 
+#: Modules that ask ``emstudio.geometry.kernel`` every shape question. Each
+#: entry is a move proved byte-identical (every deck the shipped examples and
+#: templates write, before vs after, on FreeCAD 0.21.2 and 1.1.4); the list
+#: grows one module per move and never shrinks.
+_KERNEL_ONLY = (
+    "emstudio/geometry/kernel.py",
+    "emstudio/solvers/palace/model.py",
+    "emstudio/solvers/elmer/model.py",
+    "emstudio/solvers/elmer/model3d.py",
+    "emstudio/geometry/wire_extract.py",
+    "emstudio/solvers/nec2/writer.py",
+    "emstudio/solvers/openems/geometry.py",
+    "emstudio/solvers/openems/writer.py",
+    "emstudio/geometry/measure.py",
+    # 2026-11-12: Antenna from Selection's feed rules and wire model, which
+    # a program with no FreeCAD runs as they are.
+    "emstudio/antenna/from_selection.py",
+    # 2026-11-13: the isolation matrix (its wire ends read as the NEC-2
+    # writer reads them; every line of the gates that drive it identical,
+    # before vs after, on 0.21.2).
+    "emstudio/cosite/isolation.py",
+)
+#: Top-level module names a kernel-only module may not import. Mesh/MeshPart
+#: are FreeCAD's mesh modules (the openEMS STL path uses MeshPart).
+_FREECAD_IMPORTS = frozenset(("FreeCAD", "FreeCADGui", "Part", "MeshPart", "Mesh"))
+
+
+def _freecad_imports_in(src):
+    """(line, name) of every FreeCAD import in ``src``, at ANY depth — the
+    house style imports FreeCAD inside functions, so a module-level scan
+    would see nothing. ``__import__("Part")`` counts too."""
+    import ast
+
+    hits = []
+    for node in ast.walk(ast.parse(src)):
+        names = []
+        if isinstance(node, ast.Import):
+            names = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            names = [node.module]
+        elif isinstance(node, ast.Call) and getattr(node.func, "id", "") == "__import__" \
+                and node.args and isinstance(node.args[0], ast.Constant):
+            names = [str(node.args[0].value)]
+        hits += [(node.lineno, n) for n in names
+                 if n.split(".")[0] in _FREECAD_IMPORTS]
+    return hits
+
+
+def _geometry_seam_holds():
+    """A module moved behind the geometry kernel never imports FreeCAD again,
+    and the kernel's question list is closed.
+
+    The kernel (``emstudio/geometry/kernel.py``) is the one place the solvers
+    ask shape questions. A moved module that quietly re-imports ``Part`` for
+    "just one call" re-opens the dependency the move removed, and nothing else
+    would notice: every deck would still be byte-identical.
+    """
+    import inspect
+
+    from emstudio.geometry import kernel, kernel_freecad
+
+    # Negative control: the scanner must see an import buried in a function,
+    # a from-import and an __import__ — and must NOT read FreeCADx as FreeCAD.
+    planted = ("def f():\n    import Part\n"
+               "from FreeCAD import Vector\n"
+               "x = __import__('MeshPart')\n"
+               "import FreeCADx\n")
+    seen = sorted(n for _l, n in _freecad_imports_in(planted))
+    assert seen == ["FreeCAD", "MeshPart", "Part"], \
+        "import scanner is blind (control read {0})".format(seen)
+
+    bad = []
+    for rel in _KERNEL_ONLY:
+        src = open(os.path.join(_ROOT, rel), encoding="utf-8").read()
+        bad += ["{0}:{1} imports {2}".format(rel, line, name)
+                for line, name in _freecad_imports_in(src)]
+    assert not bad, ("a module behind the geometry kernel imports FreeCAD "
+                     "directly — ask emstudio.geometry.kernel: " + ", ".join(bad))
+
+    # The FreeCAD backend may import Part, but only inside a function: at
+    # module level it would make the kernel unloadable without FreeCAD.
+    import ast
+
+    tree = ast.parse(open(inspect.getsourcefile(kernel_freecad), encoding="utf-8").read())
+    top = [n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))]
+    top_names = [a.name for n in top if isinstance(n, ast.Import) for a in n.names] + \
+        [n.module for n in top if isinstance(n, ast.ImportFrom) and n.module]
+    assert not [n for n in top_names if n.split(".")[0] in _FREECAD_IMPORTS], \
+        "kernel_freecad imports FreeCAD at module level: {0}".format(top_names)
+
+    # Any OTHER backend in this tree (emstudio/geometry/kernel_<name>.py; a
+    # tree may have none). It may not touch FreeCAD at any depth, and at
+    # module level it may import only __future__, math and emstudio — its own
+    # kernel inside functions, as kernel_freecad does — so this check, and
+    # CI, can load it without that kernel installed.
+    import importlib
+
+    backends = [kernel, kernel_freecad]
+    geo = os.path.join(_ROOT, "emstudio", "geometry")
+    for fn in sorted(os.listdir(geo)):
+        if not (fn.startswith("kernel_") and fn.endswith(".py")) or fn == "kernel_freecad.py":
+            continue
+        src = open(os.path.join(geo, fn), encoding="utf-8").read()
+        hits = _freecad_imports_in(src)
+        assert not hits, "{0} imports FreeCAD: {1}".format(fn, hits)
+        top = [n for n in ast.parse(src).body
+               if isinstance(n, (ast.Import, ast.ImportFrom))]
+        top_names = [a.name for n in top if isinstance(n, ast.Import) for a in n.names] + \
+            [n.module for n in top if isinstance(n, ast.ImportFrom) and n.module]
+        stray = [n for n in top_names
+                 if n.split(".")[0] not in ("__future__", "math", "emstudio")]
+        assert not stray, "{0} imports {1} at module level".format(fn, stray)
+        backends.append(importlib.import_module("emstudio.geometry." + fn[:-3]))
+
+    # ONE BACKEND PER PROCESS: naming the backend in use is a no-op, any other
+    # raises. The process's backend is restored after, for the checks below.
+    import types
+
+    kernel._backend()
+    saved = kernel._impl
+    try:
+        kernel._use(saved)
+        try:
+            kernel._use(types.ModuleType("another_kernel"))
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("kernel._use let a second backend replace the first")
+    finally:
+        kernel._impl = saved
+
+    # The question list is closed: kernel and each backend define exactly API.
+    for mod in backends:
+        public = sorted(n for n, f in vars(mod).items()
+                        if inspect.isfunction(f) and not n.startswith("_")
+                        and f.__module__ == mod.__name__)
+        assert public == sorted(kernel.API), \
+            "{0} defines {1}, kernel.API lists {2}".format(
+                mod.__name__, public, sorted(kernel.API))
+
+    # The forgiving reads the plain-python gates rely on (declared_ports hands
+    # in stand-in shapes): a non-shape has no box and no solids, FreeCAD-free.
+    assert kernel.bbox(object()) is None and kernel.solids(object()) == [], \
+        "kernel.bbox/solids no longer forgive a non-shape"
+    return "{0} modules kernel-only, {1} questions, {2} backend(s)".format(
+        len(_KERNEL_ONLY), len(kernel.API), len(backends) - 1)
+
+
+#: Modules a solver run reaches once it reads its COPY of the analysis
+#: (``emstudio.model.snapshot``) instead of the document. Each entry is a
+#: backend moved and proved byte-identical (the deck snapshot on FreeCAD 0.21.2
+#: and 1.1.4, plus a mutant of the copy that moves that backend's decks and no
+#: other's); the list grows one backend per move and never shrinks.
+_MODEL_ONLY = (
+    "emstudio/model/snapshot.py",
+    "emstudio/solvers/palace/runner.py",
+    "emstudio/solvers/elmer/runner.py",
+    "emstudio/solvers/nec2/runner.py",
+    "emstudio/solvers/openems/runner.py",
+    # 2026-11-13: the isolation matrix's N drive runs — listed for the reach
+    # scan only: it reads the LIVE analysis it is given (no snapshot is
+    # taken, unlike the four backends' runs), through the copy's reader
+    # (snapshot.freq_range_hz), and says its notes through solvers.console.
+    "emstudio/cosite/isolation.py",
+)
+#: Where a run may still meet FreeCAD, each with the reason it is safe.
+#: The geometry kernel's FreeCAD backend is the designed boundary: a run
+#: without FreeCAD names another backend before its first shape question.
+_FREECAD_BOUNDARY = {
+    "emstudio/geometry/kernel_freecad.py":
+        "the geometry kernel's FreeCAD backend (another is named with kernel._use)",
+}
+#: Functions that import FreeCAD unguarded but are never on a run's path.
+#: (Empty since 2026-11-04: ``setup/solvers._params`` — the one entry — now
+#: imports FreeCAD behind a try, falling back to ``PREFS_FILE``.)
+_FREECAD_OFF_RUN = {}
+
+
+def _freecad_reach(roots, read):
+    """Every unguarded FreeCAD import reachable from ``roots`` through
+    ``emstudio`` imports at ANY depth, as (chain, line, name).
+
+    Static on purpose: a run's imports happen inside functions (the house
+    style), so importing a module proves nothing about what calling it pulls
+    in. The 2026-11-02 survey found exactly that: ``openems/writer.py`` imports
+    ``objects.analysis`` — FreeCAD at module level — and a direct-import scan
+    passed it. An import inside ``try`` whose handler catches ImportError or
+    Exception degrades without FreeCAD and is not a reach; ``read(path)``
+    returns a module's source or None."""
+    import ast
+
+    hits, seen = [], set()
+    todo = [(r, (r,)) for r in roots]
+    while todo:
+        path, chain = todo.pop()
+        if path in seen or path in _FREECAD_BOUNDARY:
+            continue
+        seen.add(path)
+        src = read(path)
+        if src is None:
+            continue
+        tree = ast.parse(src)
+        guarded, owner = set(), {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Try) and any(
+                    h.type is None or getattr(h.type, "id", "") in ("ImportError", "Exception",
+                                                                    "ModuleNotFoundError")
+                    for h in node.handlers):
+                for inner in node.body:
+                    for sub in ast.walk(inner):
+                        guarded.add(id(sub))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for sub in ast.walk(node):
+                    owner.setdefault(id(sub), node.name)
+        pkg = path[:-len("/__init__.py")] if path.endswith("/__init__.py") \
+            else path.rsplit("/", 1)[0]
+        for node in ast.walk(tree):
+            mods = []
+            if isinstance(node, ast.Import):
+                mods = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                base = node.module or ""
+                if node.level:
+                    parts = pkg.split("/")[:len(pkg.split("/")) - node.level + 1]
+                    base = ".".join(parts + ([node.module] if node.module else []))
+                mods = [base] + [base + "." + a.name for a in node.names]
+            for m in mods:
+                top = m.split(".")[0]
+                if top in _FREECAD_IMPORTS:
+                    if id(node) not in guarded and \
+                            (path, owner.get(id(node))) not in _FREECAD_OFF_RUN:
+                        hits.append((chain, node.lineno, m))
+                    break               # one report per import statement
+                elif top == "emstudio":
+                    base = m.replace(".", "/")
+                    for cand in (base + ".py", base + "/__init__.py"):
+                        if read(cand) is not None:
+                            todo.append((cand, chain + (cand,)))
+                            break
+    return hits
+
+
+def _model_seam_holds():
+    """A backend moved onto the run's copy of the analysis reaches FreeCAD
+    nowhere — not directly, not through a module it imports, at any depth —
+    except through the geometry kernel's FreeCAD backend."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def read(rel):
+        p = os.path.join(root, rel)
+        if not os.path.isfile(p):
+            return None
+        with open(p, encoding="utf-8") as fh:
+            return fh.read()
+
+    # Negative control: a FreeCAD import two modules away, inside a function,
+    # must be seen through a relative import; a guarded one must not be.
+    fake = {"emstudio/a.py": "from . import b\n",
+            "emstudio/b.py": "def f():\n    import Part\n",
+            "emstudio/c.py": "def g():\n    try:\n        import FreeCAD\n"
+                             "    except ImportError:\n        return ''\n"}
+    got = _freecad_reach(["emstudio/a.py", "emstudio/c.py"], fake.get)
+    assert [(c, n) for c, _l, n in got] == [(("emstudio/a.py", "emstudio/b.py"), "Part")], \
+        "the reach scanner misread its control: {0}".format(got)
+
+    for rel in _MODEL_ONLY:
+        assert read(rel) is not None, "{0} is listed but missing".format(rel)
+    bad = _freecad_reach(list(_MODEL_ONLY), read)
+    assert not bad, "a run on the copy can reach FreeCAD: " + "; ".join(
+        "{0} line {1} imports {2}".format(" -> ".join(c), l, n) for c, l, n in bad)
+    return "{0} root(s), no FreeCAD reachable".format(len(_MODEL_ONLY))
+
+
+#: The run path's dialogs: the progress/run code, the results dialog it
+#: opens, Solver Setup (which finds the solvers a run needs), the
+#: Pattern Frequencies choice Run asks first, the eigenmode results a
+#: cavity run opens and the magnetics results an Elmer run opens. Importing
+#: them must need no FreeCAD — their FreeCAD uses live inside functions or
+#: behind an import shim. ``PySide`` counts: it is FreeCAD's own wrapper.
+#: ⚠ IMPORT only: no button is clicked here. Without FreeCAD, the results
+#: dialog's Show in 3D View and the magnetics dialog's Show Fields in 3D
+#: draw into the view a program hands ``results_dialog.viewer`` (a program
+#: with no FreeCAD has its own; its checks click them); with neither FreeCAD nor a
+#: view, the results dialog does not offer it and the magnetics dialog's
+#: fails on its FreeCAD import, as it always did.
+_RUN_DIALOGS = ("emstudio/ui/run_gui.py", "emstudio/ui/results_dialog.py",
+                "emstudio/ui/installer_dialog.py", "emstudio/ui/pattern_freq_dialog.py",
+                "emstudio/ui/eigenmode_dialog.py", "emstudio/ui/magnetics_dialog.py")
+
+#: The Tools dialogs that need no model: each opens on its own and computes
+#: from what is typed into it — and the gap sweep's k(gap) plot
+#: (``sweep_dialog``), opened with a finished sweep's curve. The same rule
+#: holds for all of them: importing one must need no FreeCAD, AND no
+#: function in it may import FreeCAD's Qt wrapper (``PySide``) or PySide2
+#: unguarded: the import-time scan alone passed the Small-Antenna Designer
+#: while it could not be BUILT without FreeCAD (two ``from PySide import
+#: QtGui`` inside its methods, run only when the dialog is made). Grows as
+#: each tool's FreeCAD ties are taken out. (The co-site calculator's "From
+#: NEC2 matrix…" button reads a model: FreeCAD's active document, else the
+#: one a program hands it — ``cosite_dialog.analysis_source``.) ``litz_dialog``
+#: re-exports the Cable Designer under its old name, so it is listed with it.
+_TOOL_DIALOGS = ("emstudio/ui/small_antenna_dialog.py", "emstudio/ui/link_dialog.py",
+                 "emstudio/ui/coverage_dialog.py", "emstudio/ui/multistation_dialog.py",
+                 "emstudio/ui/cosite_dialog.py", "emstudio/ui/cable_dialog.py",
+                 "emstudio/ui/litz_dialog.py", "emstudio/ui/sweep_dialog.py")
+
+
+def _import_time_freecad(roots, read):
+    """Every unguarded FreeCAD (or ``PySide``) import that RUNS when ``roots``
+    are imported, as (chain, line, name): module-level statements and class
+    bodies — not function bodies, which run later — following module-level
+    ``emstudio`` imports at any depth, ``from emstudio.X import a`` into
+    ``X/a.py`` as well as ``X/__init__.py`` (the form the Pro dialogs import
+    their engines in; a name that is no submodule finds no file and drops
+    out). Guarded = inside a ``try`` whose handler catches ImportError /
+    ModuleNotFoundError / Exception."""
+    import ast
+
+    names = _FREECAD_IMPORTS | {"PySide"}
+    hits, seen = [], set()
+    todo = [(r, (r,)) for r in roots]
+    catches = ("ImportError", "ModuleNotFoundError", "Exception")
+
+    def visit(stmts, guarded, path, chain):
+        for node in stmts:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                continue                        # runs when CALLED, not on import
+            if isinstance(node, ast.Try):
+                g = guarded or any(h.type is None or getattr(h.type, "id", "") in catches
+                                   for h in node.handlers)
+                visit(node.body, g, path, chain)
+                for h in node.handlers:
+                    visit(h.body, guarded, path, chain)
+                visit(node.orelse, guarded, path, chain)
+                visit(node.finalbody, guarded, path, chain)
+                continue
+            mods = []
+            if isinstance(node, ast.Import):
+                mods = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                mods = [node.module] if node.level == 0 else []
+                if node.level == 0 and node.module.split(".")[0] == "emstudio":
+                    # ``from emstudio.system import filters`` RUNS
+                    # system/filters.py too, not only system/__init__.py —
+                    # until 2026-11-15 the scan read just the package, so a
+                    # FreeCAD import in an engine a dialog pulls in this way
+                    # passed it (review, 2026-11-15: measured with a planted
+                    # ``import FreeCAD`` in filters.py).
+                    mods += [node.module + "." + a.name for a in node.names if a.name != "*"]
+            for m in mods:
+                if m.split(".")[0] in names and not guarded:
+                    hits.append((chain, node.lineno, m))
+                elif m.split(".")[0] == "emstudio":
+                    base = m.replace(".", "/")
+                    for cand in (base + ".py", base + "/__init__.py"):
+                        if read(cand) is not None:
+                            todo.append((cand, chain + (cand,)))
+                            break
+            for field in ("body", "orelse"):    # if / with / for / class bodies
+                if isinstance(node, (ast.If, ast.With, ast.For, ast.While, ast.ClassDef)):
+                    visit(getattr(node, field, []), guarded, path, chain)
+
+    while todo:
+        path, chain = todo.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        src = read(path)
+        if src is not None:
+            visit(ast.parse(src).body, False, path, chain)
+    return hits
+
+
+def _run_dialogs_import_without_freecad():
+    """The run path's dialogs import with no FreeCAD in the process."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def read(rel):
+        p = os.path.join(root, rel)
+        if not os.path.isfile(p):
+            return None
+        with open(p, encoding="utf-8") as fh:
+            return fh.read()
+
+    # Negative control: an unguarded import one emstudio module away, and one
+    # in a class body, are seen; one in a function or behind a shim is not.
+    fake = {"emstudio/a.py": "import emstudio.b\ndef f():\n    import FreeCADGui\n",
+            "emstudio/b.py": "class K:\n    from PySide import QtCore\n",
+            "emstudio/c.py": "try:\n    import FreeCAD\nexcept ImportError:\n    FreeCAD = None\n"}
+    got = _import_time_freecad(["emstudio/a.py", "emstudio/c.py"], fake.get)
+    assert [(c, n) for c, _l, n in got] == [(("emstudio/a.py", "emstudio/b.py"), "PySide")], \
+        "the import-time scanner misread its control: {0}".format(got)
+
+    bad = _import_time_freecad(list(_RUN_DIALOGS), read)
+    assert not bad, "importing a run dialog needs FreeCAD: " + "; ".join(
+        "{0} line {1} imports {2}".format(" -> ".join(c), l, n) for c, l, n in bad)
+    return "{0} module(s), no FreeCAD at import".format(len(_RUN_DIALOGS))
+
+
+def _unguarded_qt_wrapper_imports(paths, read):
+    """Every ``PySide`` or ``PySide2`` import in ``paths`` that no ``try``
+    guards, at ANY depth — module level, class bodies, functions, methods,
+    functions nested in them — as (path, line, name). A call of
+    ``__import__`` or ``import_module`` with a literal name counts too, as
+    does one of a name either is bound to in the file (``from importlib
+    import import_module as im``; ``load = importlib.import_module``).
+
+    Guarded = the import RUNS inside a ``try`` body whose first handler that
+    catches it (ImportError / ModuleNotFoundError / Exception, or a bare
+    ``except:``) does not itself raise. Not guarded, so:
+      * an import in a handler, an ``else`` or a ``finally``;
+      * the BODY of a function, method or lambda merely defined in a try
+        body: it runs when CALLED, outside that try (what runs at the
+        definition — decorators, default values — is inside it);
+      * a try whose catching handler raises at its top level (``raise``,
+        ``raise X from e``): the failure gets out. One that raises only on a
+        condition — the house's "substitute or fail" — guards.
+
+    The listed files only: what they import at module level is the
+    import-time scan's to follow. Any depth, because a dialog's methods run
+    when it is BUILT, and ``_import_time_freecad`` skips function bodies on
+    purpose (they do not run on import). ``PySide`` is FreeCAD's own wrapper
+    module and PySide2 is 0.21's binding under it: with no FreeCAD neither
+    exists, so such an import guarded by nothing fails the moment its line
+    runs."""
+    import ast
+
+    wrappers = ("PySide", "PySide2")
+    catches = ("ImportError", "ModuleNotFoundError", "Exception")
+    loader_names = ("__import__", "import_module")
+
+    def catches_import(handler):
+        if handler.type is None:
+            return True                         # a bare ``except:`` catches it
+        kinds = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+        return any(getattr(k, "id", getattr(k, "attr", "")) in catches for k in kinds)
+
+    def guards(try_node):
+        # Python runs only the FIRST handler that matches, so that one
+        # decides; a ``raise`` among its own statements lets the failure out.
+        for h in try_node.handlers:
+            if catches_import(h):
+                return not any(isinstance(s, ast.Raise) for s in h.body)
+        return False
+
+    def runs_in(body):
+        """The nodes that run when ``body`` runs: a function or lambda defined
+        there contributes only what runs at its definition."""
+        todo, out = list(body), []
+        while todo:
+            sub = todo.pop()
+            out.append(sub)
+            if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                a = sub.args
+                todo.extend(list(getattr(sub, "decorator_list", [])) + list(a.defaults)
+                            + [d for d in a.kw_defaults if d is not None])
+            else:
+                todo.extend(ast.iter_child_nodes(sub))
+        return out
+
+    hits = []
+    for path in paths:
+        src = read(path)
+        if src is None:
+            continue
+        tree = ast.parse(src)
+        # The names an import function goes by in this file, followed until
+        # nothing new is bound. Only a call with a literal "PySide…" name is
+        # reported through them, so a name bound to something else as well
+        # cannot make a false report of anything but such a call.
+        loaders = set(loader_names)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module in ("importlib", "builtins"):
+                loaders.update(a.asname for a in node.names if a.asname and a.name in loader_names)
+        grew = True
+        while grew:
+            grew = False
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                    v = node.value
+                    if (isinstance(v, ast.Name) and v.id in loaders) or \
+                            (isinstance(v, ast.Attribute) and v.attr in loader_names):
+                        for t in (node.targets if isinstance(node, ast.Assign) else [node.target]):
+                            if isinstance(t, ast.Name) and t.id not in loaders:
+                                loaders.add(t.id)
+                                grew = True
+        guarded = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Try) and guards(node):
+                guarded.update(id(sub) for sub in runs_in(node.body))
+        for node in ast.walk(tree):
+            names = []
+            if isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                names = [node.module]
+            elif isinstance(node, ast.Call) and node.args and \
+                    isinstance(node.args[0], ast.Constant) and \
+                    isinstance(node.args[0].value, str) and \
+                    ((isinstance(node.func, ast.Name) and node.func.id in loaders)
+                     or (isinstance(node.func, ast.Attribute) and node.func.attr in loader_names)):
+                names = [node.args[0].value]
+            for name in names:
+                if name.split(".")[0] in wrappers and id(node) not in guarded:
+                    hits.append((path, node.lineno, name))
+                    break                       # one report per statement
+    return sorted(hits)
+
+
+def _tool_dialogs_import_without_freecad():
+    """The Tools dialogs, and the gap sweep's k(gap) plot, import with no
+    FreeCAD in the process, and nothing in them — not even a method run only
+    when the dialog is built — imports FreeCAD's Qt wrapper unguarded."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def read(rel):
+        p = os.path.join(root, rel)
+        if not os.path.isfile(p):
+            return None
+        with open(p, encoding="utf-8") as fh:
+            return fh.read()
+
+    # Negative control, line by line below: x.py — an unguarded wrapper import
+    # in a method, and those in a function nested inside it (a statement and
+    # an ``__import__``), are seen; the module's own shim and a guarded one in
+    # a method are not; nor is one in a file that is imported but not listed
+    # (y.py). z.py — what a try body does NOT guard. w.py — import_module
+    # under other names.
+    fake = {"emstudio/ui/x.py": (
+                "try:\n"
+                "    from PySide import QtWidgets\n"
+                "except ImportError:\n"
+                "    from PySide6 import QtWidgets\n"
+                "import emstudio.ui.y\n"
+                "class D(QtWidgets.QDialog):\n"
+                "    def f(self):\n"
+                "        from PySide import QtGui\n"                # 8: seen
+                "        def g():\n"
+                "            import PySide2.QtCore\n"               # 10: seen
+                "            return __import__('PySide.QtSvg')\n"   # 11: seen
+                "    def h(self):\n"
+                "        try:\n"
+                "            from PySide import QtGui\n"
+                "        except ImportError:\n"
+                "            QtGui = None\n"),
+            "emstudio/ui/y.py": "def k():\n    from PySide import QtCore\n",
+            "emstudio/ui/z.py": (
+                "try:\n"
+                "    import numpy\n"
+                "    def helper():\n"
+                "        from PySide import QtCore\n"               # 4: seen — runs when called
+                "    class M:\n"
+                "        def f(self):\n"
+                "            from PySide import QtGui\n"            # 7: seen — a method's body
+                "    probe = lambda: __import__('PySide.QtSvg')\n"  # 8: seen — a lambda's body
+                "    def k(m=__import__('PySide.QtNetwork')):\n"    # 9: NOT — a default runs here
+                "        return m\n"
+                "except ImportError:\n"
+                "    helper = M = probe = k = None\n"
+                "try:\n"
+                "    import numpy\n"
+                "except ImportError:\n"
+                "    from PySide import QtWidgets\n"                # 16: seen — in a handler
+                "else:\n"
+                "    from PySide import QtOpenGL\n"                 # 18: seen — in else
+                "finally:\n"
+                "    import PySide2\n"                              # 20: seen — in finally
+                "def g():\n"
+                "    try:\n"
+                "        from PySide import QtXml\n"                # 23: seen — let out again
+                "    except ImportError:\n"
+                "        raise\n"
+                "def g2():\n"
+                "    try:\n"
+                "        from PySide import QtSql\n"                # 28: seen — raised as another
+                "    except ImportError as e:\n"
+                "        raise RuntimeError('no') from e\n"
+                "def g3():\n"
+                "    try:\n"
+                "        from PySide import QtTest\n"               # 33: seen — the FIRST handler
+                "    except ImportError:\n"                         #     that catches it decides
+                "        raise\n"
+                "    except Exception:\n"
+                "        pass\n"
+                "def h(v):\n"
+                "    try:\n"
+                "        from PySide import QtHelp\n"               # 40: NOT — raises only on a
+                "    except ImportError:\n"                         #     condition: substitute
+                "        if v is None:\n"                           #     or fail, the house's
+                "            raise\n"),                             #     shape
+            "emstudio/ui/w.py": (
+                "import importlib\n"
+                "from importlib import import_module as im\n"
+                "load = importlib.import_module\n"
+                "again = load\n"
+                "def f():\n"
+                "    im('PySide.QtGui')\n"                          # 6: seen — another name
+                "    load('PySide2.QtCore')\n"                      # 7: seen — bound to a name
+                "    again('PySide.QtSvg')\n"                       # 8: seen — and bound on
+                "    im('json')\n"                                  # 9: NOT — not a wrapper
+                "    print('PySide.QtGui')\n")}                     # 10: NOT — not an import
+    got = _unguarded_qt_wrapper_imports(["emstudio/ui/x.py", "emstudio/ui/z.py",
+                                         "emstudio/ui/w.py"], fake.get)
+    want = [("emstudio/ui/w.py", 6, "PySide.QtGui"), ("emstudio/ui/w.py", 7, "PySide2.QtCore"),
+            ("emstudio/ui/w.py", 8, "PySide.QtSvg"),
+            ("emstudio/ui/x.py", 8, "PySide"), ("emstudio/ui/x.py", 10, "PySide2.QtCore"),
+            ("emstudio/ui/x.py", 11, "PySide.QtSvg")] + \
+        [("emstudio/ui/z.py", n, m) for n, m in (
+            (4, "PySide"), (7, "PySide"), (8, "PySide.QtSvg"), (16, "PySide"), (18, "PySide"),
+            (20, "PySide2"), (23, "PySide"), (28, "PySide"), (33, "PySide"))]
+    assert got == want, "the wrapper-import scanner misread its control: {0}".format(
+        sorted(set(got) ^ set(want)))
+
+    for rel in _TOOL_DIALOGS:
+        # A listed file the scans cannot read would pass them unread.
+        assert read(rel) is not None, "{0} is listed but missing".format(rel)
+    bad = _import_time_freecad(list(_TOOL_DIALOGS), read)
+    assert not bad, "importing a tool dialog needs FreeCAD: " + "; ".join(
+        "{0} line {1} imports {2}".format(" -> ".join(c), l, n) for c, l, n in bad)
+    bad = _unguarded_qt_wrapper_imports(list(_TOOL_DIALOGS), read)
+    assert not bad, "a tool dialog imports FreeCAD's Qt wrapper unguarded: " + "; ".join(
+        "{0} line {1} imports {2}".format(p, l, n) for p, l, n in bad)
+    return "{0} module(s): no FreeCAD at import, no unguarded PySide".format(len(_TOOL_DIALOGS))
+
+
+#: The Pro dialogs held to the same rule as ``_TOOL_DIALOGS``: importing one
+#: needs no FreeCAD, and nothing in it names FreeCAD's Qt wrapper unguarded —
+#: so a program can show it with no FreeCAD in the process (each grows the
+#: list as its FreeCAD ties are taken out; inside FreeCAD each keeps doing
+#: exactly what it did). A list of its own, NOT ``_TOOL_DIALOGS``: these
+#: files are Pro-only, absent from the free export by manifest, and that
+#: check fails on a listed file that is missing — in the free tree it would
+#: fail for ever.
+_PRO_DIALOGS = ("emstudio/ui/filter_dialog.py",
+                "emstudio/ui/matching_dialog.py",
+                "emstudio/ui/rfdf_dialog.py",
+                "emstudio/ui/array_dialog.py",
+                "emstudio/ui/assistant_dock.py")
+
+#: Pro modules that are no dialog but that a listed dialog reaches, and that
+#: declare hooks of their own (phase 5g step 5: the assistant's tools and
+#: retrieval, which the Assistant dock calls) — their hooks held as the
+#: dialogs' are (``_PRO_HOOK_DEFAULTS``), and present or absent with them:
+#: both are Pro-only by manifest. Not scanned as dialogs: the dock's import
+#: scan already follows its imports into them.
+_PRO_HOOK_MODULES = ("emstudio/assistant/tools.py",
+                     "emstudio/assistant/retrieval.py")
+
+#: The module-level hooks each listed Pro dialog declares, by file: each
+#: hook's name and the default it must hold AS WRITTEN, in source text
+#: ("None") — compared with its one module-level assignment, read from the
+#: source (never imported: a Pro dialog may import FreeCAD's wrapper first).
+#: A hook is what a program with no FreeCAD sets before it opens the dialog;
+#: set at import time, or given another default, it would be live inside
+#: FreeCAD too, where nothing sets it and the dialog must do exactly what it
+#: always did. Every file listed above has an entry (empty: it declares none).
+_PRO_HOOK_DEFAULTS = {
+    "emstudio/ui/filter_dialog.py": {},
+    # The live source's analysis and its refusal's words (phase 5g, step 3).
+    "emstudio/ui/matching_dialog.py": {"analysis_source": "None", "analysis_words": "None"},
+    "emstudio/ui/rfdf_dialog.py": {},
+    "emstudio/ui/array_dialog.py": {},
+    "emstudio/ui/assistant_dock.py": {"document_summary": "None", "words": "None"},
+    "emstudio/assistant/tools.py": {"withheld": "frozenset()", "document_source": "None",
+                                    "words": "None"},
+    "emstudio/assistant/retrieval.py": {"corpus_root": "None", "corpus_files": "None"},
+}
+
+
+def _hook_default_problems(rel, src, declared):
+    """What is wrong with ``rel``'s module-level hooks against ``declared``
+    (``{name: the default's source text}``), as a list of words — empty
+    when every declared name is written exactly ONCE by the code that runs
+    at import, to the declared default by STRUCTURE (its syntax tree:
+    ``None`` is not ``0``, nor ``False``, nor a call that returns None), and
+    no function writes it (``global``). "Runs at import": module-level
+    statements and every block nested in them — an ``if``, a ``try`` and its
+    handlers, a loop, a ``with`` — but no function or class body; so a hook
+    given a value in a module-level ``try`` (set at import time) is a second
+    write. An augmented assignment, an import ``as`` the name or a loop
+    over it counts as a write too."""
+    import ast
+
+    tree = ast.parse(src)
+    problems = []
+    written = {}
+
+    def visit(stmts):
+        for node in stmts:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue                        # runs when CALLED, not on import
+            targets = []
+            if isinstance(node, ast.Assign):
+                targets = node.targets
+            elif isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.For, ast.AsyncFor)):
+                targets = [node.target]
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                targets = [ast.Name(id=(a.asname or a.name).split(".")[0]) for a in node.names]
+            elif isinstance(node, (ast.With, ast.AsyncWith)):
+                targets = [i.optional_vars for i in node.items if i.optional_vars is not None]
+            for t in targets:
+                for n in ast.walk(t):
+                    if isinstance(n, ast.Name) and n.id in declared:
+                        written.setdefault(n.id, []).append(node)
+            for field in ("body", "orelse", "finalbody"):
+                visit(getattr(node, field, None) or [])
+            for h in getattr(node, "handlers", None) or []:
+                visit(h.body)
+
+    visit(tree.body)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Global):
+            for name in node.names:
+                if name in declared:
+                    problems.append("{0}: line {1} writes {2} from a function (global)".format(
+                        rel, node.lineno, name))
+    for name, default in sorted(declared.items()):
+        nodes = written.get(name, [])
+        if len(nodes) != 1:
+            problems.append("{0}: {1} is assigned {2} time(s) at module level, not once".format(
+                rel, name, len(nodes)))
+            continue
+        node = nodes[0]
+        want = ast.dump(ast.parse(default, mode="eval").body, include_attributes=False)
+        value = node.value if isinstance(node, (ast.Assign, ast.AnnAssign)) else None
+        if value is None or isinstance(node, ast.AugAssign) \
+                or ast.dump(value, include_attributes=False) != want:
+            # The offending text as written: ``ast.get_source_segment``
+            # (Python 3.8), never ``ast.unparse`` (3.9) — this check runs in
+            # the free tree too, and FreeCAD 0.21's Windows build bundles
+            # Python 3.8 (review, 2026-11-15).
+            shown = ast.get_source_segment(src, node if value is None else value) \
+                or ast.dump(node if value is None else value)
+            problems.append("{0}: line {1} sets {2} to {3}, not its default {4}".format(
+                rel, node.lineno, name, shown, default))
+    return problems
+
+
+def _pro_dialogs_import_without_freecad():
+    """The Pro dialogs in ``_PRO_DIALOGS`` import with no FreeCAD in the
+    process, nothing in them names FreeCAD's Qt wrapper unguarded, and their
+    module-level hooks hold their declared defaults — or, in a tree with NONE
+    of them (the free export: Pro-only by manifest), the check stands down,
+    saying so."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def read(rel):
+        p = os.path.join(root, rel)
+        if not os.path.isfile(p):
+            return None
+        with open(p, encoding="utf-8") as fh:
+            return fh.read()
+
+    # Planted controls, each scanner on the shape a Pro dialog had before its
+    # FreeCAD ties came out: a module-level FreeCAD import, then the wrapper
+    # with a PySide2 fallback (one module away too, by ``import emstudio.ui.q``
+    # and by ``from emstudio.ui import r`` — the form the dialogs import their
+    # engines in). Both scans must see theirs, and neither may see the shim
+    # or an import inside a function. The wrapper scan reads every module the
+    # import-time scan REACHED (``reached``): an engine with a PySide2
+    # fallback blocks the dialog in a process without FreeCAD exactly as the
+    # dialog's own would.
+    fake = {"emstudio/ui/p.py": (
+                "import os\n"
+                "import FreeCAD\n"                                  # 2: import-time
+                "try:\n"
+                "    from PySide import QtWidgets\n"
+                "except ImportError:\n"
+                "    from PySide2 import QtWidgets\n"               # 6: wrapper, unguarded
+                "import emstudio.ui.q\n"
+                "from emstudio.ui import r\n"                       # 8: the engines' form
+                "def say(text):\n"
+                "    try:\n"
+                "        import FreeCAD\n"
+                "    except ImportError:\n"
+                "        return\n"),
+            "emstudio/ui/q.py": "from PySide import QtCore\n",       # 1: one module away
+            "emstudio/ui/r.py": ("import Part\n"                     # 1: through ``from … import r``
+                                 "try:\n    from PySide import QtCore\n"
+                                 "except ImportError:\n    from PySide2 import QtCore\n")}  # 5
+
+    def reader(table, into):
+        """``table``'s read, noting each file it returns (in order, once)."""
+        def read_noting(rel):
+            src = table(rel)
+            if src is not None and rel not in into:
+                into.append(rel)
+            return src
+        return read_noting
+    reached = []
+    got = _import_time_freecad(["emstudio/ui/p.py"], reader(fake.get, reached))
+    want = [(("emstudio/ui/p.py",), 2, "FreeCAD"),
+            (("emstudio/ui/p.py", "emstudio/ui/q.py"), 1, "PySide"),
+            (("emstudio/ui/p.py", "emstudio/ui/r.py"), 1, "Part")]
+    assert sorted(got) == sorted(want), \
+        "the import-time scanner misread its Pro control: {0}".format(got)
+    got = _unguarded_qt_wrapper_imports(reached, fake.get)
+    assert got == [("emstudio/ui/p.py", 6, "PySide2"), ("emstudio/ui/q.py", 1, "PySide"),
+                   ("emstudio/ui/r.py", 5, "PySide2")], \
+        "the wrapper-import scanner misread its Pro control: {0}".format(got)
+    # ...and the hook reader: hooks at their defaults pass (a None and a
+    # frozenset() as written; a function's own local of the same name is not
+    # the hook); one set by a call, set twice, given a value of another
+    # type, augmented, set again at import time in a module-level try,
+    # written from a function, or declared but never assigned — each is seen.
+    good = ("source = None\nwithheld = frozenset()\n"
+            "def f():\n    source = 1\n    return source\n")
+    assert not _hook_default_problems("g.py", good, {"source": "None",
+                                                     "withheld": "frozenset()"}), \
+        "the hook reader refused hooks at their defaults"
+    for src, why in (("source = make()\n", "set by a call"),
+                     ("source = None\nsource = None\n", "set twice"),
+                     ("source = 0\n", "of another type"),
+                     ("source = False\n", "of another type"),
+                     ("source: object = None\nsource += 1\n", "augmented"),
+                     ("source = None\ntry:\n    import FreeCAD\nexcept ImportError:\n"
+                      "    source = make\n", "set at import time in a try"),
+                     ("source = None\ndef f():\n    global source\n    source = 1\n",
+                      "written from a function"),
+                     ("words = None\n", "never assigned")):
+        assert _hook_default_problems("b.py", src, {"source": "None"}), \
+            "the hook reader passed a hook {0}".format(why)
+
+    # Every file whose hooks are held: the dialogs, then the modules they reach.
+    held = list(_PRO_DIALOGS) + list(_PRO_HOOK_MODULES)
+    assert set(_PRO_HOOK_DEFAULTS) == set(held), (
+        "_PRO_HOOK_DEFAULTS must have an entry (empty if it declares none) for exactly the "
+        "files of _PRO_DIALOGS and _PRO_HOOK_MODULES: {0} vs {1}".format(
+            sorted(_PRO_HOOK_DEFAULTS), sorted(held)))
+    present = [rel for rel in held if read(rel) is not None]
+    # Which tree this is, from a file only the PRO tree has — the exporter
+    # (``tools/export_free.py``, denied by the free manifest; proved below) —
+    # never from the listed files themselves: a Pro tree that has lost or
+    # renamed one must FAIL "listed but missing", not stand down in the free
+    # tree's words (review, 2026-11-15: a renamed filter dialog printed the
+    # free tree's line and passed).
+    pro_tree = read("tools/export_free.py") is not None
+    if not present and not pro_tree:
+        # The free export DENIES these files (the Pro zip carries them), so
+        # here the check's subject is absent BY MANIFEST — the one shape in
+        # which it may stand down. In the Pro tree, below, the deny is PROVED.
+        _log("       (free tree: the {0} Pro dialog(s) and {1} module(s) they reach are "
+             "manifest-denied — the Pro zip carries them)".format(len(_PRO_DIALOGS),
+                                                                 len(_PRO_HOOK_MODULES)))
+        return "stood down: no Pro dialog in this tree"
+    # In the Pro tree every listed file must be there: a Pro dialog lost, or
+    # one listed before it exists, is never a reason to scan fewer. (A free
+    # tree holding some of them is no tree that ships, and fails here too.)
+    assert len(present) == len(held), "listed but missing: {0}".format(
+        ", ".join(rel for rel in held if rel not in present))
+    assert pro_tree, ("the Pro dialogs are here but the exporter is not: no tree that "
+                      "ships looks like this")
+    # The free tree's stand-down above is true only while the free export
+    # leaves every listed file — and the exporter it reads the tree by — out
+    # by a DENY (an include merely not matching them could be undone by a
+    # later glob): asked of the exporter's own plan(), the function the
+    # export runs, given these files.
+    marked = list(held) + ["tools/export_free.py"]
+    sys.path.insert(0, os.path.join(root, "tools"))
+    try:
+        import export_free as _ef
+        _denied = dict(_ef.plan(_ef._load_manifest(_ef.MANIFEST), marked)[1])
+    finally:
+        sys.path.pop(0)
+    assert all(rel in _denied for rel in marked), (
+        "not denied by the free manifest (the free-tree stand-down would be false): "
+        "{0}".format(", ".join(rel for rel in marked if rel not in _denied)))
+    reached = []
+    bad = _import_time_freecad(list(_PRO_DIALOGS), reader(read, reached))
+    assert not bad, "importing a Pro dialog needs FreeCAD: " + "; ".join(
+        "{0} line {1} imports {2}".format(" -> ".join(c), l, n) for c, l, n in bad)
+    bad = _unguarded_qt_wrapper_imports(reached, read)
+    assert not bad, "a Pro dialog (or a module it imports) names FreeCAD's Qt wrapper " \
+        "unguarded: " + "; ".join("{0} line {1} imports {2}".format(p, l, n) for p, l, n in bad)
+    hooks = []
+    for rel in held:
+        hooks += _hook_default_problems(rel, read(rel), _PRO_HOOK_DEFAULTS[rel])
+    assert not hooks, "a Pro module's hook is not at its default: " + "; ".join(hooks)
+    return "{0} module(s), {1} file(s) read: no FreeCAD at import, no unguarded PySide, {2} " \
+           "hook(s) at their defaults (in {3} file(s))".format(
+               len(_PRO_DIALOGS), len(reached), sum(len(v) for v in _PRO_HOOK_DEFAULTS.values()),
+               len(held))
+
+
+def _old_colormap_calls(paths, read):
+    """Every reach in ``paths`` for the colour-map call matplotlib 3.11
+    removed, as (path, line, True) when it is the FALLBACK of a colour-map
+    shim, (path, line, False) when it is not:
+      * ``from matplotlib.cm import get_cmap`` (under any alias);
+      * every attribute ``get_cmap`` — called or not: ``f = cm.get_cmap``
+        and ``def g(fn=mcm.get_cmap)`` reach it too — whose base is not
+        ``pyplot`` / ``plt`` or ``colormaps``: ``pyplot.get_cmap`` and
+        ``matplotlib.colormaps.get_cmap`` are still there in 3.11.2 (and
+        ``kml.py`` uses the first), so they are not reported.
+
+    The fallback, under the guarded-``try`` rules of
+    ``_unguarded_qt_wrapper_imports`` (what RUNS where; the first handler
+    that catches decides; a handler that raises guards nothing) applied to
+    the fallback's own place, the handler: the reach RUNS in the body of a
+    try's first handler that catches the ImportError ``from matplotlib
+    import colormaps`` raises on a matplotlib older than 3.5 — ``except
+    ImportError`` / ``Exception`` / ``BaseException`` or a bare ``except:``
+    — the handler does not itself raise, and that import is the ONLY
+    ImportError the try's body can raise: the one import that runs there is
+    ``from matplotlib import colormaps`` alone (no other name, no other
+    import), and every call that runs there is made on something taken from
+    ``colormaps`` (``colormaps["jet"].copy()``). So NOT a fallback:
+      * a reach anywhere else — the try's own body included, where 3.11's
+        AttributeError is not caught;
+      * under ``except ModuleNotFoundError``: that import fails with "cannot
+        import name", a plain ImportError, so such a handler never runs for
+        it (the next handler that catches it decides);
+      * in a later handler than the first that catches it (never runs);
+      * in a try whose body imports anything else, or calls anything not
+        taken from ``colormaps`` (its handler runs on 3.11 whenever that
+        fails);
+      * the BODY of a function or lambda defined in the handler: it runs
+        when CALLED, outside the handler;
+      * in a handler that raises at its top level: no fallback, the failure
+        gets out.
+    A shim of another shape (``except AttributeError`` around
+    ``matplotlib.colormaps``, a flag set by the import) is reported too, on
+    purpose: ONE shape for the whole folder, the results dialog's."""
+    import ast
+
+    catches = ("ImportError", "Exception", "BaseException")
+    allowed_bases = ("pyplot", "plt", "colormaps")
+
+    def catches_import(handler):
+        if handler.type is None:
+            return True                         # a bare ``except:``
+        kinds = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+        return any(getattr(k, "id", getattr(k, "attr", "")) in catches for k in kinds)
+
+    def runs_in(body):
+        """The nodes that run when ``body`` runs: a function or lambda defined
+        there contributes only what runs at its definition."""
+        todo, out = list(body), []
+        while todo:
+            sub = todo.pop()
+            out.append(sub)
+            if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                a = sub.args
+                todo.extend(list(getattr(sub, "decorator_list", [])) + list(a.defaults)
+                            + [d for d in a.kw_defaults if d is not None])
+            else:
+                todo.extend(ast.iter_child_nodes(sub))
+        return out
+
+    def from_colormaps(node):
+        """Whether ``node`` is ``colormaps``, or taken from it by item and
+        attribute (``colormaps["jet"]``, ``colormaps["jet"].copy``)."""
+        while isinstance(node, (ast.Attribute, ast.Subscript, ast.Call)):
+            node = node.func if isinstance(node, ast.Call) else node.value
+        return isinstance(node, ast.Name) and node.id == "colormaps"
+
+    def only_colormaps_import(body):
+        nodes = runs_in(body)
+        imports = [n for n in nodes if isinstance(n, (ast.Import, ast.ImportFrom))]
+        calls = [n for n in nodes if isinstance(n, ast.Call)]
+        return (len(imports) == 1 and isinstance(imports[0], ast.ImportFrom)
+                and imports[0].module == "matplotlib" and not imports[0].level
+                and [a.name for a in imports[0].names] == ["colormaps"]
+                and all(from_colormaps(c.func) for c in calls))
+
+    def base_name(attr):
+        v = attr.value
+        return v.id if isinstance(v, ast.Name) else v.attr if isinstance(v, ast.Attribute) else None
+
+    found = []
+    for path in paths:
+        src = read(path)
+        if src is None:
+            continue
+        tree = ast.parse(src)
+        fallback = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Try) and only_colormaps_import(node.body):
+                # Python runs only the FIRST handler that matches.
+                first = next((h for h in node.handlers if catches_import(h)), None)
+                if first is not None and not any(isinstance(s, ast.Raise) for s in first.body):
+                    fallback.update(id(sub) for sub in runs_in(first.body))
+        for node in ast.walk(tree):
+            reach = (isinstance(node, ast.ImportFrom) and node.module == "matplotlib.cm"
+                     and any(a.name == "get_cmap" for a in node.names)) or \
+                    (isinstance(node, ast.Attribute) and node.attr == "get_cmap"
+                     and base_name(node) not in allowed_bases)
+            if reach:
+                found.append((path, node.lineno, id(node) in fallback))
+    return sorted(found)
+
+
+def _ui_colormaps_survive_matplotlib_3_11():
+    """No dialog in emstudio/ui reaches for the colour-map call matplotlib
+    3.11 removed (``cm.get_cmap``), except as the fallback for a matplotlib
+    older than 3.5 (``try: from matplotlib import colormaps`` / ``except
+    ImportError:``) — the shape the results and Cable Designer dialogs
+    already have. With 3.11 such a call broke the whole results dialog, and
+    the area coverage map (it draws while it is built) could not open at
+    all."""
+    import glob
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def read(rel):
+        p = os.path.join(root, rel)
+        if not os.path.isfile(p):
+            return None
+        with open(p, encoding="utf-8") as fh:
+            return fh.read()
+
+    # Negative control. Seen: the old call at function level; in the try's
+    # own body; under a handler that cannot catch the import's ImportError;
+    # the name imported from matplotlib.cm (aliased too) and a bound or
+    # default-argument reference never called; under a try that imports
+    # something else (another module, or another name beside colormaps) or
+    # calls something not from colormaps; in a lambda the handler only
+    # defines; in a handler that raises; in a handler after the first that
+    # catches. Not seen as removed: pyplot's and colormaps' own get_cmap.
+    # Accepted as fallbacks: the house shape, behind a ModuleNotFoundError
+    # handler (which a plain ImportError passes), with matplotlib.cm imported
+    # inside the handler as the Cable Designer does, and with get_cmap
+    # imported there.
+    fake = {"emstudio/ui/x.py": (
+                "import matplotlib\n"                                   # 1
+                "from matplotlib.cm import get_cmap\n"                  # 2 seen
+                "from matplotlib.cm import get_cmap as gc\n"            # 3 seen
+                "import matplotlib.pyplot as plt\n"                     # 4
+                "def a():\n"                                            # 5
+                "    return matplotlib.cm.get_cmap('jet').copy()\n"    # 6 seen
+                "def b():\n"                                            # 7
+                "    try:\n"                                            # 8
+                "        cmap = cm.get_cmap('jet')\n"                   # 9 seen
+                "    except ImportError:\n"                             # 10
+                "        cmap = None\n"                                 # 11
+                "def c():\n"                                            # 12
+                "    try:\n"                                            # 13
+                "        from matplotlib import colormaps\n"            # 14
+                "        cmap = colormaps['jet'].copy()\n"              # 15
+                "    except ImportError:\n"                             # 16
+                "        cmap = matplotlib.cm.get_cmap('jet').copy()\n"  # 17 fallback
+                "def d():\n"                                            # 18
+                "    try:\n"                                            # 19
+                "        from matplotlib import colormaps\n"            # 20
+                "    except ModuleNotFoundError:\n"                     # 21
+                "        cmap = mcm.get_cmap('inferno')\n"              # 22 seen
+                "def e():\n"                                            # 23
+                "    f = cm2.get_cmap\n"                                # 24 seen
+                "    def g(fn=mcm.get_cmap):\n"                         # 25 seen
+                "        return fn('jet')\n"                            # 26
+                "    return plt.get_cmap('RdYlGn'), matplotlib.colormaps.get_cmap('jet')\n"  # 27
+                "def f():\n"                                            # 28
+                "    try:\n"                                            # 29
+                "        import foo\n"                                  # 30
+                "    except ImportError:\n"                             # 31
+                "        cmap = cm.get_cmap('jet')\n"                   # 32 seen
+                "def g():\n"                                            # 33
+                "    try:\n"                                            # 34
+                "        from matplotlib import colormaps, not_there\n"  # 35
+                "    except ImportError:\n"                             # 36
+                "        cmap = cm.get_cmap('jet')\n"                   # 37 seen
+                "def h():\n"                                            # 38
+                "    try:\n"                                            # 39
+                "        from matplotlib import colormaps\n"            # 40
+                "        cmap = build(colormaps)\n"                     # 41
+                "    except ImportError:\n"                             # 42
+                "        cmap = cm.get_cmap('jet')\n"                   # 43 seen
+                "def i():\n"                                            # 44
+                "    try:\n"                                            # 45
+                "        from matplotlib import colormaps\n"            # 46
+                "    except ImportError:\n"                             # 47
+                "        later = lambda: cm.get_cmap('jet')\n"          # 48 seen
+                "def j():\n"                                            # 49
+                "    try:\n"                                            # 50
+                "        from matplotlib import colormaps\n"            # 51
+                "    except ImportError:\n"                             # 52
+                "        cmap = cm.get_cmap('jet')\n"                   # 53 seen
+                "        raise\n"                                       # 54
+                "def k():\n"                                            # 55
+                "    try:\n"                                            # 56
+                "        from matplotlib import colormaps\n"            # 57
+                "    except Exception:\n"                               # 58
+                "        cmap = None\n"                                 # 59
+                "    except ImportError:\n"                             # 60
+                "        cmap = cm.get_cmap('jet')\n"                   # 61 seen
+                "def m():\n"                                            # 62
+                "    try:\n"                                            # 63
+                "        from matplotlib import colormaps\n"            # 64
+                "    except ModuleNotFoundError:\n"                     # 65
+                "        cmap = None\n"                                 # 66
+                "    except (ValueError, ImportError):\n"               # 67
+                "        from matplotlib import cm as mcm\n"            # 68
+                "        cmap = mcm.get_cmap('inferno')\n"              # 69 fallback
+                "def n():\n"                                            # 70
+                "    try:\n"                                            # 71
+                "        from matplotlib import colormaps\n"            # 72
+                "        base = colormaps['tab10']\n"                   # 73
+                "    except ImportError:\n"                             # 74
+                "        from matplotlib.cm import get_cmap as old\n"   # 75 fallback
+                "        base = old('tab10')\n")}                       # 76
+    got = _old_colormap_calls(["emstudio/ui/x.py"], fake.get)
+    want = [("emstudio/ui/x.py", line, ok) for line, ok in (
+        (2, False), (3, False), (6, False), (9, False), (17, True), (22, False), (24, False),
+        (25, False), (32, False), (37, False), (43, False), (48, False), (53, False),
+        (61, False), (69, True), (75, True))]
+    assert got == want, "the colour-map scanner misread its control: {0}".format(got)
+
+    paths = sorted(os.path.relpath(p, root).replace(os.sep, "/")
+                   for p in glob.glob(os.path.join(root, "emstudio", "ui", "*.py")))
+    # An empty glob would pass every file it did not read.
+    assert len(paths) > 10, "emstudio/ui holds only {0} .py file(s)?".format(len(paths))
+    calls = _old_colormap_calls(paths, read)
+    bad = [(p, l) for p, l, ok in calls if not ok]
+    assert not bad, "the colour-map call matplotlib 3.11 removed, outside an older " \
+        "matplotlib's fallback: " + "; ".join("{0} line {1}".format(p, l) for p, l in bad)
+    kept = sorted(set(p for p, _l, ok in calls if ok))
+    return "{0} file(s) in emstudio/ui; get_cmap only as the pre-3.5 fallback ({1} in {2})".format(
+        len(paths), len(calls), ", ".join(os.path.basename(p) for p in kept))
+
+
+def _itu_install_words():
+    """The ITU-R maps' "not installed" text (``itu_maps.missing_message``):
+    with ``install_how`` unset — inside FreeCAD nothing sets it — it still
+    names the installer call a person types into FreeCAD's Python console,
+    the Recommendation's download address and the maps folder; a program
+    with no such console that sets ``install_how`` gets back EXACTLY what
+    its callable returns, for the model exactly as given (the vendored
+    engines pass "P452" / "P2001", the link-budget dialog "p452" / "p2001").
+    The attribute is put back as it was found."""
+    from emstudio.coverage import itu_maps as im
+
+    saved = im.install_how
+    try:
+        im.install_how = None
+        for model, call, url in (("P452", "install_p452_maps()", im.P452_ZIP_URL),
+                                 ("P2001", "install_p2001_maps()", im.P2001_ZIP_URL)):
+            text = im.missing_message(model)
+            assert call in text and url in text and im.maps_dir() in text, \
+                "{0}: the default text lost its install call, address or folder: {1}".format(
+                    model, text)
+        # The dialog's lower-case key keeps the install call too (its address
+        # is the bare "itu.int": the dialog's own wording, unchanged here).
+        assert "install_p452_maps()" in im.missing_message("p452"), \
+            "the link-budget dialog's lower-case key lost the install call"
+        given = []
+
+        def how(model):
+            given.append(model)
+            return "<{0}: installed some other way>".format(model)
+
+        im.install_how = how
+        for model in ("P452", "p2001"):
+            got = im.missing_message(model)
+            assert got == "<{0}: installed some other way>".format(model), \
+                "install_how's words were not returned unchanged for {0}: {1!r}".format(model, got)
+        assert given == ["P452", "p2001"], \
+            "install_how was not given the model exactly as asked: {0!r}".format(given)
+    finally:
+        im.install_how = saved
+    assert im.install_how is saved, "install_how was not put back"
+    return "default text names the call and address; a set install_how is returned unchanged"
+
+
+#: The questions that start a source build or a guided install, or abort a
+#: running build: their default must be No (found 2026-11-21). The count per
+#: file is held too, so a new question there is looked at rather than passed
+#: by default. (A program that shows the licence dialog without FreeCAD holds
+#: its own Remove-key question to No in its own check.)
+_QUESTIONS_DEFAULT_NO = {"emstudio/ui/installer_dialog.py": 5}
+
+
+def _question_defaults(sources):
+    """``sources``: {repo-relative path: text}. Every ``QMessageBox.question``
+    call found — dotted (``QtWidgets.QMessageBox.question``) or bare
+    (``QMessageBox.question``); an alias of the class is not followed — as
+    (path, line, default): the default the call names (its fifth positional
+    argument or ``defaultButton=``), as source text, or None. The text comes
+    from ``ast.get_source_segment`` (Python 3.8), never ``ast.unparse`` (3.9):
+    this check runs in the free tree too, under FreeCAD 0.21's Python 3.8."""
+    import ast
+
+    def is_qmessagebox(value):
+        return (isinstance(value, ast.Attribute) and value.attr == "QMessageBox") or \
+            (isinstance(value, ast.Name) and value.id == "QMessageBox")
+
+    out = []
+    for rel, text in sorted(sources.items()):
+        for node in ast.walk(ast.parse(text, rel)):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "question" and is_qmessagebox(node.func.value)):
+                default = node.args[4] if len(node.args) >= 5 else next(
+                    (k.value for k in node.keywords if k.arg == "defaultButton"), None)
+                out.append((rel, node.lineno, None if default is None
+                            else ast.get_source_segment(text, default)))
+    return out
+
+
+def _question_problems(calls):
+    unnamed = ["{0}:{1}".format(p, n) for p, n, d in calls if d is None]
+    wrong = ["{0}:{1} ({2})".format(p, n, d) for p, n, d in calls
+             if p in _QUESTIONS_DEFAULT_NO and d is not None and not d.endswith(".No")]
+    counts = {p: sum(1 for q, _n, _d in calls if q == p) for p in _QUESTIONS_DEFAULT_NO}
+    return unnamed, wrong, counts
+
+
+def _questions_name_their_default():
+    """Every QMessageBox.question in emstudio names its default button, and
+    the ones that start a build or an install, or abort one, default to No.
+    With none named, Qt makes the FIRST button of the box's order the
+    default — Yes on Windows and KDE — so a stray Enter started a guided
+    install or a source build (measured 2026-11-21: six such questions; the
+    others name theirs on purpose — No, Yes for the analysis the user has
+    just asked for, Cancel)."""
+    sources = {}
+    for dirpath, _dirs, files in os.walk(os.path.join(_ROOT, "emstudio")):
+        if "__pycache__" in dirpath:
+            continue
+        for f in files:
+            if f.endswith(".py"):
+                path = os.path.join(dirpath, f)
+                rel = os.path.relpath(path, _ROOT).replace(os.sep, "/")
+                with open(path, encoding="utf-8") as fh:
+                    sources[rel] = fh.read()
+    calls = _question_defaults(sources)
+    unnamed, wrong, counts = _question_problems(calls)
+    # A file absent from this tree holds nothing.
+    expected = {p: n for p, n in _QUESTIONS_DEFAULT_NO.items() if p in sources}
+    assert calls and not unnamed and not wrong and \
+        all(counts[p] == n for p, n in expected.items()), \
+        "questions with no default {0}; not No {1}; per file {2} (expected {3})".format(
+            unnamed, wrong, counts, expected)
+    # Negative controls, planted in copies, each seen as ITS fault: a default
+    # removed; a default of Yes where No is required; a new question added
+    # to a must-be-No file (the count). Each plant must take, or the control
+    # would pass testing nothing.
+    rel = "emstudio/ui/installer_dialog.py"
+    if rel in sources:
+        src = sources[rel]
+        tail = ("QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,\n"
+                "            QtWidgets.QMessageBox.No)")
+        assert src.count(tail) >= 1, "a control's plant site moved"
+        dropped = dict(sources, **{rel: src.replace(
+            tail, "QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)", 1)})
+        yes = dict(sources, **{rel: src.replace(
+            tail, tail[:-len("No)")] + "Yes)", 1)})
+        extra = dict(sources, **{rel: src + (
+            "\n\ndef _extra(self):\n    return QtWidgets.QMessageBox.question("
+            "self, 'x', 'y', QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,"
+            " QtWidgets.QMessageBox.No)\n")})
+        for what, planted, seen in (
+                ("a default dropped", dropped, lambda u, w, c: bool(u)),
+                ("a default of Yes", yes, lambda u, w, c: bool(w)),
+                ("a question added", extra, lambda u, w, c: c[rel] != expected[rel])):
+            u, w, c = _question_problems(_question_defaults(planted))
+            assert seen(u, w, c), "the control '{0}' was not seen: {1} {2} {3}".format(
+                what, u, w, c)
+    # The Windows OpenFOAM route box is a box of its own (three buttons, so
+    # not a QMessageBox.question): its default is Cancel since 2026-11-25 —
+    # it was "Install native", so one stray Enter after Install… started a
+    # ~200 MB download and an installer. Held from source, with its control.
+    def route_default(text):
+        import ast
+        fns = [n for n in ast.walk(ast.parse(text))
+               if isinstance(n, ast.FunctionDef) and n.name == "_openfoam_install"]
+        return [ast.get_source_segment(text, c.args[0])
+                for f in fns for c in ast.walk(f)
+                if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+                and c.func.attr == "setDefaultButton" and c.args]
+    route = ""
+    if rel in sources:
+        want = "box.addButton(QtWidgets.QMessageBox.Cancel)"
+        got = route_default(sources[rel])
+        assert got == [want], \
+            "the Windows OpenFOAM route box's default is {0}, not Cancel".format(got)
+        assert route_default(sources[rel].replace(
+            "box.setDefaultButton(" + want + ")",
+            "box.setDefaultButton(native_btn)")) == ["native_btn"], \
+            "the route box's control was not seen"
+        route = "; the Windows OpenFOAM route box defaults to Cancel"
+    return "{0} questions, each naming its default; {1} of them No as required{2}".format(
+        len(calls), sum(expected.values()), route)
+
+
+def _sharing_box_keys(dialog_src, engine_src):
+    """What the Cable Designer's Current Sharing box reads from its result and
+    what its engine returns, both from SOURCE (no Qt, no FastHenry):
+    ``(entry, read, returned, problems)``. The chain is followed, never
+    assumed, but for one link — ``run_generic_gui`` hands its success
+    callback what the run function returns: the slot ``sharing_btn.clicked``
+    is connected to -> its one ``run_generic_gui`` call -> that call's run
+    function, whose result is bound once, to ``current_sharing.<entry>(...)``,
+    and used only in ``return x[0]`` -> the keys EVERY dict of the list
+    ``<entry>`` returns is sure to carry. That list is bound once (to ``[]``
+    or to another engine function's list) and touched only by appends of
+    dict literals with constant keys (only the keys they ALL carry count, so
+    a branch appending fewer is seen) and by loops over it whose body sets
+    ``r["key"] = ...`` as a plain statement, with no break, continue or
+    return. Any other touch — a pop, a del, a second binding, an append of
+    anything else, the list or one of its dicts handed on — cannot be
+    followed. The success callback reads its result only as
+    ``<result>["key"]``. Anything it cannot follow is a problem, never a
+    pass: a box reading its result some other way could read a key no
+    engine returns."""
+    import ast
+
+    def self_attr(node):
+        ok = isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) \
+            and node.value.id == "self"
+        return node.attr if ok else None
+
+    def calls(fn, attr):
+        return [c for c in ast.walk(fn) if isinstance(c, ast.Call)
+                and isinstance(c.func, ast.Attribute) and c.func.attr == attr] if fn else []
+
+    def index(sub):
+        # A subscript's index. Python 3.8 (FreeCAD 0.21's on Windows and
+        # macOS) wraps it in ``ast.Index``; 3.9 and later hand it over bare.
+        # Read as it stood, every ``x["key"]`` looked like "not a constant"
+        # there and this check failed on a tree with nothing wrong (found
+        # 2026-11-21). By the class's NAME: ``ast.Index`` itself is
+        # deprecated, and touching it warns on 3.12.
+        s = sub.slice
+        return s.value if type(s).__name__ == "Index" else s
+
+    cls = [n for n in ast.parse(dialog_src).body
+           if isinstance(n, ast.ClassDef) and n.name == "CableDesignerDialog"]
+    meth = {f.name: f for f in (cls[0].body if cls else []) if isinstance(f, ast.FunctionDef)}
+    slots = [self_attr(c.args[0]) for c in calls(meth.get("__init__"), "connect") if c.args
+             and getattr(c.func.value, "attr", "") == "clicked"
+             and self_attr(c.func.value.value) == "sharing_btn"]
+    press = meth.get(slots[0]) if len(slots) == 1 else None
+    runs = calls(press, "run_generic_gui")
+    if len(runs) != 1 or len(runs[0].args) < 3:
+        return None, set(), set(), ["the Current Sharing slot ({0}) makes {1} run_generic_gui "
+                                    "call(s), not one".format(slots, len(runs))]
+    fn_name, box = getattr(runs[0].args[1], "id", None), meth.get(self_attr(runs[0].args[2]))
+    entry = None
+    for fn in ast.walk(press):
+        if isinstance(fn, ast.FunctionDef) and fn.name == fn_name:
+            rets = [r.value for r in ast.walk(fn) if isinstance(r, ast.Return)]
+            v = rets[0] if len(rets) == 1 else None
+            if isinstance(v, ast.Subscript) and isinstance(v.value, ast.Name) \
+                    and isinstance(index(v), ast.Constant) and index(v).value == 0:
+                # Bound once, to the engine call, and used only in the return:
+                # a run function that pops or rebinds its result first is not
+                # followed (two uses: the binding and ``return x[0]``).
+                uses = [n for n in ast.walk(fn) if isinstance(n, ast.Name)
+                        and n.id == v.value.id]
+                made = [a.value for a in ast.walk(fn) if isinstance(a, ast.Assign)
+                        and len(a.targets) == 1 and any(a.targets[0] is u for u in uses)]
+                c = made[0] if len(made) == 1 and len(uses) == 2 else None
+                if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) \
+                        and getattr(c.func.value, "id", "") == "current_sharing":
+                    entry = c.func.attr
+    eng = {f.name: f for f in ast.parse(engine_src).body if isinstance(f, ast.FunctionDef)}
+
+    def items_of(name, depth=0):
+        # The keys every dict of the list ``name`` returns is sure to carry,
+        # or None where the list is touched in a way not followed here.
+        fn = eng.get(name)
+        rets = [r.value for r in ast.walk(fn) if isinstance(r, ast.Return)] if fn else []
+        if depth > 3 or len(rets) != 1 or not isinstance(rets[0], ast.Name):
+            return None
+        var = rets[0].id
+        up = {c: p for p in ast.walk(fn) for c in ast.iter_child_nodes(p)}
+        binds, sets, loops = 0, [], []
+        for n in ast.walk(fn):
+            if not (isinstance(n, ast.Name) and n.id == var) or isinstance(up[n], ast.Return):
+                continue
+            p = up[n]
+            if isinstance(p, ast.Assign) and len(p.targets) == 1 and p.targets[0] is n:
+                binds += 1
+                if isinstance(p.value, ast.List) and not p.value.elts:
+                    continue
+                if not (isinstance(p.value, ast.Call) and isinstance(p.value.func, ast.Name)):
+                    return None
+                sets.append(items_of(p.value.func.id, depth + 1))
+            elif isinstance(p, ast.Attribute) and p.attr == "append" \
+                    and isinstance(up[p], ast.Call) and up[p].func is p:
+                d = up[p].args[0] if len(up[p].args) == 1 and not up[p].keywords else None
+                if not (isinstance(d, ast.Dict) and all(isinstance(k, ast.Constant)
+                                                        for k in d.keys)):
+                    return None
+                sets.append({k.value for k in d.keys})
+            elif isinstance(p, ast.For) and p.iter is n and isinstance(p.target, ast.Name):
+                loops.append(p)
+            else:
+                return None              # a pop, a del, a slice, the list handed on
+        if binds != 1 or not sets or None in sets:
+            return None
+        keys = set.intersection(*sets)
+        for loop in loops:
+            if any(isinstance(s, (ast.Break, ast.Continue, ast.Return)) for s in ast.walk(loop)):
+                return None
+            t = loop.target.id
+            for n in ast.walk(fn):
+                if not (isinstance(n, ast.Name) and n.id == t) or n is loop.target:
+                    continue
+                sub, st = up[n], up.get(up[n])
+                if not (isinstance(sub, ast.Subscript) and sub.value is n
+                        and isinstance(index(sub), ast.Constant) and isinstance(st, ast.Assign)
+                        and len(st.targets) == 1 and st.targets[0] is sub
+                        and any(st is b for b in loop.body)):
+                    return None          # the loop's dict touched any other way
+                keys.add(index(sub).value)
+        return keys
+
+    returned = items_of(entry) if entry else None
+    problems = [] if returned is not None else [
+        "cannot follow what the run returns (current_sharing.{0})".format(entry or "?")]
+    args = [a.arg for a in box.args.args] if box else []
+    if len(args) != 2:
+        return entry, set(), returned or set(), problems + ["no success callback (self, result)"]
+    read, followed = set(), set()
+    for n in ast.walk(box):
+        if isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name) \
+                and n.value.id == args[1] and isinstance(index(n), ast.Constant):
+            read.add(index(n).value)
+            followed.add(id(n.value))
+    problems += ["{0} uses its result as more than {1}[\"key\"] (line {2})".format(
+        box.name, args[1], n.lineno) for n in ast.walk(box)
+        if isinstance(n, ast.Name) and n.id == args[1] and id(n) not in followed]
+    return entry, read, returned or set(), problems
+
+
+def _sharing_box_reads_engine_keys():
+    """The Cable Designer's Current Sharing box reads only keys its engine
+    returns. From v0.5.0 it read "normalized" (grouped_metrics' key) while
+    analyze_construction returns "currents_norm": the slot raised KeyError
+    after FastHenry had run, no box ever appeared, and no check saw it — none
+    pressed the button."""
+    def src(*rel):
+        with open(os.path.join(_ROOT, *rel), encoding="utf-8") as fh:
+            return fh.read()
+
+    dialog, engine = src("emstudio", "ui", "cable_dialog.py"), src("emstudio", "wire",
+                                                                   "current_sharing.py")
+    entry, read, returned, problems = _sharing_box_keys(dialog, engine)
+    assert not problems and read and read <= returned, \
+        "the box reads {0}, current_sharing.{1} returns {2}: {3}".format(
+            sorted(read), entry, sorted(returned), problems or sorted(read - returned))
+    # Negative controls, planted in copies, each seen as ITS fault: the v0.5.0
+    # key back; the result read in a way the scan cannot follow; a key the
+    # engine stops writing; the box's key popped in the engine's loop; the
+    # list rebuilt before it is returned; a branch appending a dict with fewer
+    # keys; the run function touching the result before it returns it. Each
+    # plant must take (each site is asserted to occur exactly once), or the
+    # control would pass testing nothing.
+    line = 'norm = res["currents_norm"]'
+    run = "line_callback=cb)\n            return res[0]"
+    level = 'r["level"] = "final op ({0} members)".format(op.count)'
+    ret = "\n    return out\n"
+    loop = "        imbalance, spread, inorm = sharing_metrics(z)\n"
+    assert dialog.count(line) == 1 and dialog.count(run) == 1 \
+        and engine.count('"spread": spread,') == 1 and engine.count(level) == 1 \
+        and engine.count(ret) == 1 and engine.count(loop) == 1, "a control's plant site moved"
+
+    def cannot(r, k, p):
+        return any("cannot follow" in x for x in p)
+
+    for d, e, seen in (
+            (dialog.replace(line, 'norm = res["normalized"]'), engine,
+             lambda r, k, p: "normalized" in r - k),
+            (dialog.replace(line, 'norm = res.get("currents_norm")'), engine,
+             lambda r, k, p: any("as more than" in x for x in p)),
+            (dialog, engine.replace('"spread": spread,', '"spread_": spread,'),
+             lambda r, k, p: "spread" in r - k),
+            (dialog, engine.replace(level, level + '\n        r.pop("currents_norm")'), cannot),
+            (dialog, engine.replace(ret, "\n    out = [dict(o) for o in out]" + ret), cannot),
+            (dialog, engine.replace(loop, '        if z is None:\n            out.append('
+                                          '{"freq": f, "workdir": workdir})\n'
+                                          '            continue\n' + loop),
+             lambda r, k, p: "currents_norm" in r - k and not p),
+            (dialog.replace(run, 'line_callback=cb)\n            res[0].pop("spread")\n'
+                                 '            return res[0]'), engine, cannot)):
+        _e, r, k, p = _sharing_box_keys(d, e)
+        assert seen(r, k, p), "the key contract missed a planted fault: reads {0}, returns " \
+            "{1}, problems {2}".format(sorted(r), sorted(k), p)
+    return "the box reads {0}; every dict current_sharing.{1} returns carries {2} " \
+        "(7 planted faults, each seen)".format(
+            ", ".join(sorted(read)), entry, ", ".join(sorted(returned)))
+
+
+def _snapshot_copies_faithfully():
+    """A run's copy answers every question the writers ask exactly as the
+    document object does — on FreeCAD-free stand-ins, so CI checks it too
+    (the deck snapshot that proves it on real documents is box-local)."""
+    from emstudio.model import snapshot
+    from emstudio.objects import query
+
+    class Quantity(object):                     # a FreeCAD quantity's surface
+        def __init__(self, hz, text):
+            self.hz, self.UserString = hz, text
+
+        def getValueAs(self, unit):             # noqa: N802
+            if unit != "Hz":
+                raise ValueError("Unit mismatch")
+            return self.hz
+
+    class Shape(object):
+        Solids = ["a solid"]                    # a part a volume solver models
+
+        def isNull(self):                       # noqa: N802
+            return False
+
+        def getElement(self, sub):              # noqa: N802
+            if sub == "Face1":
+                return ("the face", sub)
+            raise ValueError("Invalid shape name " + sub)
+
+    class Obj(object):
+        def __init__(self, name, props, kinds):
+            self.Name, self.Label, self.TypeId = name, name + " label", "App::FeaturePython"
+            self._kinds = kinds
+            for k, v in props.items():
+                setattr(self, k, v)
+            self.PropertiesList = list(props)
+
+        def getTypeIdOfProperty(self, prop):    # noqa: N802
+            return self._kinds.get(prop, "App::PropertyString")
+
+    body = Obj("Body", {}, {})
+    body.Shape = Shape()
+    # An imported mesh: a Mesh and no Shape. Resolved live it is a part; a
+    # copy's Reference has no Mesh, so resolving it ON the copy would drop it.
+    scan = Obj("Scan", {}, {})
+    scan.Mesh = type("M", (), {"CountFacets": 12})()
+    coil = Obj("Coil", {"EMStudioType": "EMStudio::Coil", "Turns": 3, "Axis": "+X",
+                        "References": [(body, ("",)), (scan, ("",))],
+                        "StartFace": (body, ["Face1"]),
+                        "EndFace": (body, ["Face9"])},
+               {"Turns": "App::PropertyInteger", "Axis": "App::PropertyEnumeration",
+                "References": "App::PropertyLinkSubList",
+                "StartFace": "App::PropertyLinkSub", "EndFace": "App::PropertyLinkSub"})
+    ana = Obj("Analysis", {"EMStudioType": "EMStudio::Analysis",
+                           "FrequencyStart": Quantity(1.5e6, "1.5 MHz"),
+                           "FrequencyStop": Quantity(2.5e6, "2.5 MHz"),
+                           "FrequencyPoints": 5},
+              {"FrequencyStart": "App::PropertyFrequency",
+               "FrequencyStop": "App::PropertyFrequency",
+               "FrequencyPoints": "App::PropertyInteger"})
+    ana.Group = [coil]
+
+    a, _none = snapshot.take(ana)
+    c = a.Group[0]
+    assert snapshot.freq_range_hz(a) == snapshot.freq_range_hz(ana) == (1.5e6, 2.5e6, 5)
+    assert (c.Turns, c.Axis, c.Label) == (3, "+X", "Coil label")
+    assert query.get_coils(a) == [c] and snapshot.take(a) == (a, None)
+    assert [(r.Name, s, n) for r, s, n in query.resolved_references(c)] == \
+        [(o.Name, s, n) for o, s, n in query.resolved_references(coil)]
+    # One Reference per linked object, so identity inside the copy holds.
+    assert c.StartFace[0] is c.References[0][0] is c.EndFace[0]
+    assert query.link_element(c, "StartFace", "Face1") == \
+        query.link_element(coil, "StartFace", "Face1")
+    # A face that does not resolve: the SAME error, at the same point.
+    errors = []
+    for o in (coil, c):
+        try:
+            query.link_element(o, "EndFace", "Face9")
+        except ValueError as exc:
+            errors.append(str(exc))
+    assert errors == ["Invalid shape name Face9"] * 2, errors
+    # reference_leaves: resolved on the live object when the copy is taken
+    # (on a copy its guarded FreeCAD calls would silently resolve less), and
+    # handed out as FRESH dicts (a caller caches a box into each).
+    live_leaves, live_issues = query.reference_leaves(coil)
+    copy_leaves, copy_issues = query.reference_leaves(c)
+    assert [(r["label"], r["shape"], r["mesh"]) for r in copy_leaves] == \
+        [(r["label"], r["shape"], r["mesh"]) for r in live_leaves] \
+        and copy_issues == live_issues and len(copy_leaves) == 2, \
+        "the copy's parts differ from the document's: {0}".format(copy_issues)
+    assert copy_leaves, "the stand-in reached no leaf: {0}".format(copy_issues)
+    copy_leaves[0]["bbox"] = "cached by a caller"
+    assert "bbox" not in query.reference_leaves(c)[0][0], "leaves handed out shared"
+    assert isinstance(copy_leaves[0]["leaf"], snapshot.Reference)
+    c._leaves = ValueError("leaf resolution failed")
+    try:
+        query.reference_leaves(c)
+        raise AssertionError("a failed leaf resolution was not raised again")
+    except ValueError:
+        pass
+    # A stand-in that is not a document object (no PropertiesList) is
+    # already plain data: it passes through untouched, never copied empty.
+    class StandIn(object):
+        EMStudioType, PatternFrequencies = "EMStudio::SolverNEC2", 5
+    plain = StandIn()
+    stand_ana, stand_sol = snapshot.take(type("A", (), {"Group": [plain]})(), plain)
+    assert stand_sol is plain and stand_ana.Group == [plain]
+    # Not copied, or a unit never read: loud, never a different answer.
+    for probe in (lambda: a.Placement, lambda: a.FrequencyStart.getValueAs("mm")):
+        try:
+            probe()
+        except (AttributeError, ValueError):
+            continue
+        raise AssertionError("the copy answered a question it was never given")
+    return "properties, quantities, members, references, face links and errors"
+
+
+def _outcome(fn):
+    """("ok", value) or ("raised", exception type name) — so a check can ask
+    for the same answer OR the same refusal."""
+    try:
+        return ("ok", fn())
+    except Exception as exc:                                   # noqa: BLE001
+        return ("raised", type(exc).__name__)
+
+
+def _geometry_kernel_matches_part():
+    """Every FreeCAD-backend answer IS the Part answer, on real shapes.
+
+    The byte-identical deck comparison proves the moved modules on the shipped
+    examples; this proves the backend itself on shapes chosen to reach every
+    branch — boxes, an off-axis cylinder, a coaxial tube (two radii), a tilted
+    cylinder and a sphere (curved, not cylindrical). Exact equality, not a
+    tolerance: the backend is meant to be the very same call.
+    """
+    import tempfile
+
+    import FreeCAD
+    import Part
+
+    from emstudio.geometry import kernel
+
+    V = FreeCAD.Vector
+    shapes = {
+        "box": Part.makeBox(10, 20, 30, V(1, 2, 3)),
+        "cylinder": Part.makeCylinder(5, 40, V(0.5, -0.25, 2), V(0, 0, 1)),
+        "tube": Part.makeCylinder(3, 20).cut(Part.makeCylinder(1.2, 20)),
+        "tilted": Part.makeCylinder(2, 10, V(0, 0, 0), V(1, 1, 0)),
+        "sphere": Part.makeSphere(7),
+    }
+    keys = ("XMin", "YMin", "ZMin", "XMax", "YMax", "ZMax",
+            "XLength", "YLength", "ZLength", "DiagonalLength")
+    n_faces = n_cyl = n_other = n_normal = 0
+    n_line = n_curve = n_plane = 0
+    tmp = tempfile.mkdtemp(prefix="emstudio_smoke_kernel_")
+    try:
+        for name, s in shapes.items():
+            bb, ref = kernel.bbox(s), s.BoundBox
+            for k in keys:
+                assert getattr(bb, k) == getattr(ref, k), \
+                    "{0}: bbox.{1} {2!r} != Part {3!r}".format(name, k, getattr(bb, k), getattr(ref, k))
+            assert tuple(bb.Center) == tuple(ref.Center), "{0}: bbox.Center differs".format(name)
+            assert kernel.volume(s) == s.Volume, "{0}: volume differs".format(name)
+            assert kernel.area(s) == s.Area, "{0}: area differs".format(name)
+            for got, want, what in ((kernel.solids(s), s.Solids, "solids"),
+                                    (kernel.faces(s), s.Faces, "faces"),
+                                    (kernel.edges(s), s.Edges, "edges")):
+                assert len(got) == len(want) and all(
+                    a.isSame(b) for a, b in zip(got, want)), \
+                    "{0}: {1} differ".format(name, what)
+            c = s.BoundBox.Center
+            for probe in (c, c + V(1e4, 0, 0)):           # inside-ish, far outside
+                assert kernel.is_inside(s, probe, 1e-6, True) == s.isInside(probe, 1e-6, True), \
+                    "{0}: is_inside differs at {1}".format(name, tuple(probe))
+            for e in s.Edges:
+                # The same answer or the SAME refusal: a sphere's pole edge is
+                # degenerate, and Part raises "undefined curve type" for its
+                # curve — the product would meet that too, so must the kernel.
+                t0, t1 = e.FirstParameter, e.LastParameter
+                tm = (t0 + t1) / 2.0
+                pairs = (
+                    ("is_line", lambda: kernel.is_line(e),
+                     lambda: type(e.Curve).__name__ == "Line"),
+                    ("is_closed", lambda: kernel.is_closed(e), e.isClosed),
+                    ("length", lambda: kernel.length(e), lambda: e.Length),
+                    ("parameter_range", lambda: kernel.parameter_range(e),
+                     lambda: (t0, t1)),
+                    ("value_at", lambda: tuple(kernel.value_at(e, tm)),
+                     lambda: tuple(e.valueAt(tm))),
+                    ("vertex_points", lambda: [tuple(q) for q in kernel.vertex_points(e)],
+                     lambda: [tuple(v.Point) for v in e.Vertexes]),
+                    ("point_distance", lambda: kernel.point_distance(e, c),
+                     lambda: e.distToShape(Part.Vertex(c))[0]),
+                ) + tuple(
+                    ("discretize {0}".format(how),
+                     (lambda h=how: [tuple(q) for q in kernel.discretize(e, **h)]),
+                     (lambda h=how: [tuple(q) for q in e.discretize(**h)]))
+                    for how in ({"Number": 7}, {"Deflection": 0.05},
+                                {"QuasiDeflection": 0.05}))
+                for what, k_fn, p_fn in pairs:
+                    got, want = _outcome(k_fn), _outcome(p_fn)
+                    assert got == want, "{0}: {1} {2!r} != Part {3!r}".format(
+                        name, what, got, want)
+                line = _outcome(lambda: type(e.Curve).__name__ == "Line")
+                n_line += line == ("ok", True)
+                n_curve += line == ("ok", False)
+            for face in s.Faces:
+                n_faces += 1
+                plane = type(face.Surface).__name__ == "Plane"
+                n_plane += plane
+                assert kernel.is_plane(face) == plane, "{0}: is_plane differs".format(name)
+                # normal_at: the same vector, or the same refusal (a sphere's
+                # pole has no normal; Part raises there, so must the kernel).
+                try:
+                    want_n = tuple(face.normalAt(0, 0))
+                except Exception as exc:                        # noqa: BLE001
+                    want_n = type(exc)
+                try:
+                    got_n = tuple(kernel.normal_at(face, 0, 0))
+                except Exception as exc:                        # noqa: BLE001
+                    got_n = type(exc)
+                assert got_n == want_n, "{0}: normal_at {1} != Part {2}".format(
+                    name, got_n, want_n)
+                n_normal += isinstance(want_n, tuple)
+                # Per FACE, as the Elmer 3-D path asks it (a terminal cap). A
+                # whole boolean result is a generic Part.Shape, which on 0.21.2
+                # has no CenterOfMass at all (measured 11-01).
+                assert tuple(kernel.center_of_mass(face)) == tuple(face.CenterOfMass) \
+                    and kernel.area(face) == face.Area, \
+                    "{0}: a face's centre of mass or area differs".format(name)
+                cyl, surf = kernel.cylinder(face), face.Surface
+                if isinstance(surf, Part.Cylinder):
+                    n_cyl += 1
+                    want = (surf.Radius, tuple(surf.Center), tuple(surf.Axis))
+                    assert cyl is not None and \
+                        (cyl.radius, tuple(cyl.center), tuple(cyl.axis)) == want, \
+                        "{0}: cylinder {1} != Part {2}".format(name, cyl, want)
+                else:
+                    n_other += 1
+                    assert cyl is None, "{0}: a {1} face read as a cylinder".format(
+                        name, type(surf).__name__)
+            # A half-plane through the shape's box centre, built and cut the
+            # way the Elmer 3-D section does: vector arithmetic, a polygon
+            # face, a common — every float must equal the direct Part chain.
+            c, d = s.BoundBox.Center, s.BoundBox.DiagonalLength
+            n_k = kernel.vector(0.3, 0.4, 0.5).normalize()
+            n_p = V(0.3, 0.4, 0.5).normalize()
+            assert tuple(n_k) == tuple(n_p) and type(n_k) is type(n_p), \
+                "kernel.vector is not FreeCAD's vector"
+            r_k = (kernel.vector(1, 0, 0) - n_k * kernel.vector(1, 0, 0).dot(n_k)).normalize()
+            r_p = (V(1, 0, 0) - n_p * V(1, 0, 0).dot(n_p)).normalize()
+            pts_k = [c - n_k * d, c + n_k * d, c + n_k * d + r_k * d, c - n_k * d + r_k * d]
+            pts_p = [c - n_p * d, c + n_p * d, c + n_p * d + r_p * d, c - n_p * d + r_p * d]
+            f_k = kernel.polygon_face(pts_k + pts_k[:1])
+            f_p = Part.Face(Part.makePolygon(pts_p + pts_p[:1]))
+            assert kernel.area(f_k) == f_p.Area, "{0}: polygon face differs".format(name)
+            cut_k, cut_p = kernel.common(s, f_k), s.common(f_p)
+            assert kernel.area(cut_k) == cut_p.Area and cut_p.Area > 0, \
+                "{0}: common area {1!r} != Part {2!r}".format(
+                    name, kernel.area(cut_k), cut_p.Area)
+            a, b = os.path.join(tmp, name + "_k.brep"), os.path.join(tmp, name + "_p.brep")
+            kernel.export_brep(s, a)
+            s.exportBrep(b)
+            assert open(a, "rb").read() == open(b, "rb").read(), \
+                "{0}: BREP bytes differ".format(name)
+    finally:
+        import shutil
+
+        shutil.rmtree(tmp, ignore_errors=True)
+    # Coverage, so a silently smaller shape set cannot pass: the cylinder and
+    # the tilted one give 1 each, the tube 2 (inner + outer wall).
+    assert n_cyl >= 4 and n_other >= 10 and n_normal >= 14 \
+        and n_line >= 12 and n_curve >= 6 and n_plane >= 6, \
+        "coverage shrank: {0} cylindrical, {1} other faces, {2} normals, " \
+        "{3} straight / {4} curved edges, {5} planes".format(
+            n_cyl, n_other, n_normal, n_line, n_curve, n_plane)
+    return "{0} shapes, {1} faces ({2} cylindrical, {3} planar, {4} normals), " \
+        "{5} straight + {6} curved edges: every answer equals Part's".format(
+            len(shapes), n_faces, n_cyl, n_plane, n_normal, n_line, n_curve)
+
+
+def _geometry_kernel_builds_like_part():
+    """Every shape the kernel BUILDS, cuts, rotates or tessellates is the one
+    Part builds — compared by its BREP (or STL) BYTES, the strictest equality
+    there is — and every surface/curve reading equals Part's.
+
+    The openEMS questions (2026-11-01). ⚠ ``segment`` and ``line_edge`` are
+    checked against DIFFERENT Part calls on purpose: LineSegment().toShape()
+    and makeLine() build the same line with different bytes (measured 6 of
+    200 BREPs, 3 of 200 distances), and each moved caller keeps its own.
+    """
+    import tempfile
+
+    import FreeCAD
+    import Mesh  # noqa: F401
+    import MeshPart
+    import Part
+
+    from emstudio.geometry import kernel
+
+    V = FreeCAD.Vector
+    tmp = tempfile.mkdtemp(prefix="emstudio_smoke_kernel2_")
+    n = [0]
+
+    def same_bytes(a, b, what):
+        pa, pb = (os.path.join(tmp, "{0}{1}.brep".format(k, n[0])) for k in "ab")
+        n[0] += 1
+        a.exportBrep(pa)
+        b.exportBrep(pb)
+        assert open(pa, "rb").read() == open(pb, "rb").read(), \
+            "{0}: BREP bytes differ from Part's".format(what)
+
+    # openems/geometry.py's own pre-move table: TypeId -> (kind, attribute).
+    table = {"Part::GeomPlane": ("plane", "Axis"),
+             "Part::GeomCylinder": ("cylinder", "Axis"),
+             "Part::GeomCone": ("cone", "Axis"),
+             "Part::GeomToroid": ("torus", "Axis"),
+             "Part::GeomSurfaceOfRevolution": ("revolution", "Direction"),
+             "Part::GeomSurfaceOfExtrusion": ("extrusion", "Direction"),
+             "Part::GeomSphere": ("sphere", None)}
+    box = Part.makeBox(10, 20, 30, V(1, 2, 3))
+    shapes = {
+        "box": box,
+        "cone": Part.makeCone(5, 2, 10),
+        "torus": Part.makeTorus(10, 2),
+        "sphere": Part.makeSphere(7),
+        "tilted": Part.makeCylinder(2, 10, V(0, 0, 0), V(1, 1, 0)),
+        # An ELLIPSE, not a circle: OCC turns an extruded circle into a plain
+        # cylinder (measured), so only an ellipse gives true extrusion and
+        # revolution surfaces.
+        "extrusion": Part.Face(Part.Wire(Part.Ellipse(V(0, 0, 0), 5, 3).toShape()))
+        .extrude(V(0, 0, 9)),
+        "revolution": Part.Ellipse(V(12, 0, 0), 3, 2).toShape().revolve(
+            V(0, 0, 0), V(0, 1, 0), 360),
+    }
+    kinds = set()
+    try:
+        for name, s in shapes.items():
+            for face in s.Faces:
+                kind, d = kernel.surface_axis(face)
+                surf = face.Surface
+                want_kind, attr = table.get(getattr(surf, "TypeId", ""), ("other", None))
+                want_d = tuple(getattr(surf, attr)) if attr else None
+                assert (kind, tuple(d) if d is not None else None) == (want_kind, want_d), \
+                    "{0}: surface_axis {1} != Part {2}".format(name, (kind, d), (want_kind, want_d))
+                kinds.add(kind)
+            for e in s.Edges:
+                c = _outcome(lambda: getattr(e, "Curve", None))
+                want = _outcome(lambda: (tuple(c[1].Direction)
+                                         if getattr(c[1], "TypeId", "") == "Part::GeomLine"
+                                         else None)) if c[0] == "ok" else c
+                got = _outcome(lambda: (lambda d: tuple(d) if d is not None else None)(
+                    kernel.line_direction(e)))
+                assert got == want, "{0}: line_direction {1} != Part {2}".format(name, got, want)
+            assert kernel.is_null(s) is s.isNull() and kernel.is_valid(s) == s.isValid(), \
+                "{0}: is_null/is_valid differ".format(name)
+            d_k = kernel.distance(s, box)
+            d_p = s.distToShape(box)
+            assert (d_k[0], [tuple(map(tuple, q)) for q in d_k[1]]) == \
+                (d_p[0], [tuple(map(tuple, q)) for q in d_p[1]]), \
+                "{0}: distance differs from distToShape".format(name)
+            ka, kb = kernel.bbox(s), s.BoundBox
+            assert ka.intersect(box.BoundBox) == kb.intersect(box.BoundBox), \
+                "{0}: bbox.intersect differs".format(name)
+        assert {"plane", "cylinder", "cone", "torus", "sphere", "extrusion",
+                "revolution"} <= kinds, \
+            "coverage shrank: surface kinds read {0}".format(sorted(kinds))
+        assert kernel.is_null(Part.Shape()) is True, "an empty shape is not null"
+        a, b = V(1, 2, 3), V(-4.5, 7.25, 0.1)
+        same_bytes(kernel.vertex(a), Part.Vertex(a), "vertex")
+        # ⚠ The first pair builds the SAME bytes both ways, so on it alone a
+        # backend that swapped the two builders would pass (measured with a
+        # mutant, 2026-11-01). The second pair is one where makeLine and
+        # LineSegment().toShape() DIFFER, on 0.21.2 and 1.1.4 alike.
+        for pa, pb in ((a, b), (V(-24.440612323030308, -33.675347972362424, -41.551512729206934),
+                                V(34.126898185075646, 37.05378212477483, 17.054329790867854))):
+            same_bytes(kernel.segment(pa, pb), Part.LineSegment(pa, pb).toShape(), "segment")
+            same_bytes(kernel.line_edge(pa, pb), Part.makeLine(pa, pb), "line_edge")
+        same_bytes(kernel.box(3, 4, 5, a), Part.makeBox(3, 4, 5, a), "box")
+        r2 = 2 ** -0.5
+        rows = ((r2, r2, 0.0), (-r2, r2, 0.0), (0.0, 0.0, 1.0))
+        ref = box.copy()
+        ref.transformShape(FreeCAD.Matrix(r2, r2, 0, 0, -r2, r2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1))
+        same_bytes(kernel.rotated_copy(box, rows), ref, "rotated_copy")
+        assert box.BoundBox.XMin == 1.0, "rotated_copy moved the ORIGINAL"
+        plane = Part.makePlane(100, 100, V(-50, -50, 15))
+        same_bytes(kernel.section(box, plane), box.section(plane), "section")
+        other = Part.makeBox(10, 10, 10, V(5, 5, 5))
+        fused_k, fused_p = kernel.fuse(box, [other]), box.multiFuse([other])
+        same_bytes(fused_k, fused_p, "fuse")
+        same_bytes(kernel.remove_splitter(fused_k), fused_p.removeSplitter(), "remove_splitter")
+        mesh_k = kernel.tessellate(shapes["sphere"], 0.05, 0.35)
+        mesh_p = MeshPart.meshFromShape(Shape=shapes["sphere"], LinearDeflection=0.05,
+                                        AngularDeflection=0.35, Relative=False)
+        sk, sp = os.path.join(tmp, "k.stl"), os.path.join(tmp, "p.stl")
+        kernel.write_stl(mesh_k, sk)
+        mesh_p.write(sp)
+        assert open(sk, "rb").read() == open(sp, "rb").read(), "tessellate/write_stl differ"
+        assert kernel.is_mesh(mesh_k) and not kernel.is_mesh(box), "is_mesh misreads"
+        assert kernel.facet_count(mesh_k) == mesh_p.CountFacets > 100, "facet_count differs"
+        mb, pb = kernel.bbox(mesh_k), mesh_p.BoundBox
+        assert (mb.XMin, mb.ZMax) == (pb.XMin, pb.ZMax), "a mesh's bbox differs"
+        # measure.min_feature_mm asks a mesh these two (the openEMS STL path).
+        assert kernel.volume(mesh_k) == mesh_p.Volume != 0.0, "a mesh's volume differs"
+        assert kernel.area(mesh_k) == mesh_p.Area > 0.0, "a mesh's area differs"
+        ref_s = Part.Shape()
+        ref_s.makeShapeFromMesh(mesh_p.Topology, 1e-6)
+        same_bytes(kernel.shape_from_mesh(mesh_k, 1e-6), ref_s, "shape_from_mesh")
+        # The exact store: FreeCAD's own binary BREP byte for byte, and what
+        # comes back is what went in — by its BREP bytes, a solid's and a
+        # placed face's (a face read back must be TYPED, as a document's is).
+        bk, bp = os.path.join(tmp, "k.bin"), os.path.join(tmp, "p.bin")
+        for label, shp in (("fuse", fused_p), ("face", box.Faces[2])):
+            kernel.save_shape(shp, bk)
+            shp.exportBinary(bp)
+            assert open(bk, "rb").read() == open(bp, "rb").read(), "save_shape differs: " + label
+            same_bytes(kernel.load_shape(bk), shp, "load_shape round trip: " + label)
+        assert hasattr(kernel.load_shape(bk), "Surface"), "load_shape: a face came back untyped"
+        rk, rp = kernel.read_stl(sp), Mesh.Mesh(sp)
+        assert (rk.CountFacets, rk.CountPoints) == (rp.CountFacets, rp.CountPoints), \
+            "read_stl differs from Mesh.Mesh"
+    finally:
+        import shutil
+
+        shutil.rmtree(tmp, ignore_errors=True)
+    return "{0} shapes, surface kinds {1}, {2} BREP comparisons: every build " \
+        "equals Part's".format(len(shapes), sorted(kinds), n[0])
+
+
 def _icons_parse_as_xml():
     import xml.dom.minidom as minidom
 
@@ -2972,10 +5434,33 @@ def main():
           _every_check_line_is_countable)
     check("gate battery forces UTF-8 (the console must not decide a "
           "gate's verdict)", _battery_forces_utf8)
+    check("gate battery gives each gate its own TMPDIR: removed on a pass, "
+          "kept and named on a failure", _battery_gives_each_gate_its_own_tmpdir)
     check("openEMS python resolver: FreeCAD-free, both venv layouts",
           _openems_python_resolver)
     check("openEMS gates SKIP a missing backend (never fail)",
           _openems_gates_skip_without_openems)
+    check("geometry seam: moved modules ask the kernel, never FreeCAD; "
+          "the question list is closed", _geometry_seam_holds)
+    check("model seam: a run on its copy of the analysis reaches FreeCAD "
+          "nowhere, at any import depth", _model_seam_holds)
+    check("a run's copy of its analysis answers as the document does",
+          _snapshot_copies_faithfully)
+    check("the run, results and Solver Setup dialogs import with no FreeCAD",
+          _run_dialogs_import_without_freecad)
+    check("the tool dialogs import with no FreeCAD, and name FreeCAD's Qt wrapper "
+          "nowhere unguarded", _tool_dialogs_import_without_freecad)
+    check("the Pro dialogs import with no FreeCAD, name FreeCAD's Qt wrapper nowhere "
+          "unguarded, and keep their hooks' defaults (absent by manifest in the free tree)",
+          _pro_dialogs_import_without_freecad)
+    check("the dialogs' colour maps survive matplotlib 3.11 (get_cmap only as an "
+          "older matplotlib's fallback)", _ui_colormaps_survive_matplotlib_3_11)
+    check("the ITU-R maps' 'not installed' text: the install call by default, a "
+          "program's own words when it sets install_how", _itu_install_words)
+    check("the Cable Designer's Current Sharing box reads only keys its engine "
+          "returns", _sharing_box_reads_engine_keys)
+    check("every yes/no question names its default; the build, install and "
+          "abort ones default to No", _questions_name_their_default)
     check("icons parse as valid XML/SVG", _icons_parse_as_xml)
     check("no spawn can flash a console window (creationflags everywhere)",
           _no_console_windows_on_spawn)
@@ -2983,6 +5468,10 @@ def main():
     check("install text is platform-segregated (Win/Linux)", _install_text_platform_segregation)
     check("version probe returns a version, never help text",
           _version_probe_rejects_help_text)
+    check("version probe gives its program a TMPDIR of its own, removed after "
+          "(Linux/macOS; Windows unchanged)", _version_probe_has_its_own_tmpdir)
+    check("Solver Setup's Elmer row says where ElmerGrid comes from — where "
+          "the run takes it", _elmer_row_says_elmergrid)
     check("guided Windows install: plans + install/probe pipeline",
           _win_guided_install_contract)
     check("nec2++ source offer names the commit its binary was built from",
@@ -3021,6 +5510,10 @@ def main():
         check("GUI registration contract (InitGui + commands)", _gui_registration_contract)
         check("shipped examples open and carry an EMStudio analysis",
               _examples_open)
+        check("geometry kernel (FreeCAD backend) answers exactly what Part "
+              "answers", _geometry_kernel_matches_part)
+        check("geometry kernel builds, cuts and meshes byte for byte what Part "
+              "does", _geometry_kernel_builds_like_part)
 
     _log("-------------------")
     if _failures:

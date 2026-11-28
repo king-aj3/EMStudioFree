@@ -13,6 +13,28 @@ footers or the workbench activation notice.
 """
 
 # --------------------------------------------------------------------------- #
+# the program these words are shown in
+# --------------------------------------------------------------------------- #
+#: None inside FreeCAD (the workbench). A program that runs EMStudio's code
+#: WITHOUT FreeCAD sets its own name here as it starts, and the few texts
+#: that name the host — "reopen FreeCAD", "FreeCAD's Report view", a PDF
+#: report's "…for FreeCAD" footer — name that program instead. Since
+#: 2026-11-26: until then a person who has no FreeCAD was told to reopen it.
+#: Inside FreeCAD not one character changes.
+HOST = None
+
+
+def host():
+    """The program's name for a sentence: "FreeCAD", or ``HOST``."""
+    return HOST or "FreeCAD"
+
+
+def in_freecad():
+    """True for the workbench (no other host has named itself)."""
+    return HOST is None
+
+
+# --------------------------------------------------------------------------- #
 # intended use — the FIRST thing a new user should read
 # --------------------------------------------------------------------------- #
 INTENDED_USE = (

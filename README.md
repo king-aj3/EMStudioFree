@@ -5,7 +5,7 @@ engineering approachable**: guided workflows, real calculations, automatic
 meshing, validated solvers, and professional outputs (Touchstone, radiation
 patterns, build specs and BOMs).
 
-> **Status:** v1.15.0 — this line is checked against `package.xml` by the smoke
+> **Status:** v1.16.0 — this line is checked against `package.xml` by the smoke
 > test, so it cannot silently go stale.
 
 > 🎓 **For educational, hobbyist and experimental use — and under active
@@ -213,5 +213,7 @@ measured numbers behind it: [docs/PRO](docs/PRO.md) · [ajj3.us](https://ajj3.us
 
 ## Licence
 
-LGPL-2.1-or-later — see [LICENSE](LICENSE). The solvers it drives are separate,
-unmodified programs under their own licences. An **AJJ³** project.
+LGPL-2.1-or-later — see [LICENSE](LICENSE). The solvers it drives are separate
+programs under their own licences, unmodified — except FastHenry on Windows,
+which is built from its public source with a few small portability changes
+(its behaviour unchanged). An **AJJ³** project.

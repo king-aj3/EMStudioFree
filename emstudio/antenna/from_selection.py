@@ -54,11 +54,19 @@ antenna sweep, the Antenna Isolation Matrix — through
 :func:`say_default_feeds`; a port with a load or a transmission line the
 user attached on its edge is left where it is, with the reason in the
 Report view (the implementer's default: :func:`place_default_feeds`).
+
+Every shape question goes through :mod:`emstudio.geometry.kernel` (phase 5e,
+2026-11-12), as the solvers' have since 2026-11-01: inside FreeCAD the
+kernel makes the same Part reads in the same order, and a program with no
+FreeCAD asks its own kernel — and runs this module as it is: one copy of the
+feed rules, not two.
 """
 
 from __future__ import annotations
 
 import math
+
+from emstudio.geometry import kernel
 
 C0 = 299792458.0
 
@@ -71,9 +79,9 @@ def classify(shape):
     """What did the user hand us? Returns 'solid', 'wire' or raises."""
     if shape is None:
         raise AntennaBuildError("nothing selected")
-    if getattr(shape, "Solids", None):
+    if kernel.solids(shape):
         return "solid"
-    if getattr(shape, "Edges", None):
+    if kernel.edges(shape):
         return "wire"
     raise AntennaBuildError(
         "the selection has neither solids nor edges — select the conductor "
@@ -106,8 +114,8 @@ def plan(shape, radius_mm=None, freq_hz=None, span=1.5, progress_cb=None):
         notes.extend(info["notes"])
         method = "solid -> centreline ({0} chords)".format(info["chords"])
     else:
-        edges = list(shape.Edges)
-        length_mm = float(sum(e.Length for e in edges))
+        edges = kernel.edges(shape)
+        length_mm = float(sum(kernel.length(e) for e in edges))
         points = None                       # geometry already usable as-is
         derived_radius = None
         method = "curve used as drawn ({0} edge(s))".format(len(edges))
@@ -311,6 +319,23 @@ def describe(p, teach=True):
 #: the same number is not mistaken for EMStudio's choice.
 FEED_MARK = "EMStudioFeedEdge"
 
+#: How this module points a port at an edge (and puts it back). None — inside
+#: FreeCAD, and in every gate — is plain assignment, as it always was. A
+#: program that holds its analysis as a run's COPY rather than a FreeCAD
+#: document sets a function ``(obj, refs)`` here that also stores what the
+#: references now reach: the copy's writers read that, never live resolution,
+#: so without it :func:`_foot_at`'s trial build and a moved port would be
+#: written where the port WAS.
+set_refs = None
+
+
+def _set_refs(obj, refs):
+    """``obj.References = refs``, or :data:`set_refs`' way when one is set."""
+    if set_refs is None:
+        obj.References = refs
+    else:
+        set_refs(obj, refs)
+
 
 def _middle_edge(n_edges):
     """The middle link of an ``n_edges`` polyline: v1.14.0's centre feed,
@@ -346,19 +371,19 @@ def _end_links(shape):
     fed and line-ended as before), and a selection whose edges do not run
     end to end (a branch, a T, pieces apart), where "its two ends" mean
     nothing. A wire model derived from a solid is always an open chain."""
-    edges = shape.Edges
+    edges = kernel.edges(shape)
     n = len(edges)
     if n == 1:
-        return [] if edges[0].isClosed() else [("Edge1", None)]
+        return [] if kernel.is_closed(edges[0]) else [("Edge1", None)]
     tol = 1e-6                                  # mm, FreeCAD's own scale
     for a, b in zip(edges, edges[1:]):
-        if min((u.Point - v.Point).Length for u in a.Vertexes
-               for v in b.Vertexes) > tol:
+        if min((u - v).Length for u in kernel.vertex_points(a)
+               for v in kernel.vertex_points(b)) > tol:
             return []                           # not end to end, in order
     out = []
     for k, nb in ((0, 1), (n - 1, n - 2)):
-        near = [v.Point for v in edges[nb].Vertexes]
-        outer = max((v.Point for v in edges[k].Vertexes),
+        near = kernel.vertex_points(edges[nb])
+        outer = max(kernel.vertex_points(edges[k]),
                     key=lambda q: min((q - r).Length for r in near))
         out.append(("Edge{0}".format(k + 1),
                     (outer.x * 1e-3, outer.y * 1e-3, outer.z * 1e-3)))
@@ -409,7 +434,7 @@ def _foot_at(analysis, solvers, ports, wire_obj, edge, outer):
     kinds = set()
     try:
         for p in ports:
-            p.References = [(wire_obj, edge)]
+            _set_refs(p, [(wire_obj, edge)])
         for sol in solvers:
             ground = wr._ground_cards(sol)[2]
             if not ground:
@@ -435,7 +460,7 @@ def _foot_at(analysis, solvers, ports, wire_obj, edge, outer):
         return None
     finally:
         for p, refs in zip(ports, saved):
-            p.References = refs
+            _set_refs(p, refs)
     return "feed" if kinds == {"feed"} else "nec"
 
 
@@ -494,7 +519,7 @@ def _default_feed(analysis, wire_obj, ports, solver=None):
       mid-curve feed there too); and any model the trial build refuses.
 
     Free space costs nothing: no trial build is made."""
-    n = len(wire_obj.Shape.Edges)
+    n = len(kernel.edges(wire_obj.Shape))
     middle = _middle_edge(n)
     solvers = _nec2_solvers(analysis, solver)
     if not solvers:
@@ -531,8 +556,10 @@ def _mark_text(obj, edge):
 def _mark_feed(port, obj, edge):
     """Record on ``port`` that EMStudio put it on ``edge`` of ``obj``
     (:data:`FEED_MARK`). Read-only in the property editor: it is a record,
-    not a setting — move the port itself to choose another feed."""
-    if FEED_MARK not in port.PropertiesList:
+    not a setting — move the port itself to choose another feed. A run's
+    copy (no FreeCAD document: no ``addProperty``) holds it as a plain value,
+    as the copy holds every other property."""
+    if hasattr(port, "addProperty") and FEED_MARK not in port.PropertiesList:
         port.addProperty(
             "App::PropertyString", FEED_MARK, "EMStudio",
             "Where EMStudio put this port (Antenna from Selection, or the "
@@ -637,7 +664,7 @@ def place_default_feeds(analysis, solver=None):
                     for p in ports)
                 continue
             for port in ports:
-                port.References = [(obj, edge)]
+                _set_refs(port, [(obj, edge)])
                 _mark_feed(port, obj, edge)
                 words.append(_feed_words(port.Label, edge, at_foot))
         except Exception:                               # noqa: BLE001
@@ -658,9 +685,11 @@ def say_default_feeds(analysis, solver=None):
     or at the foot of an end-fed helix in free space: decks neither
     v1.14.0 nor Run Solver writes). Each line says WHY the port moved: the
     port EMStudio placed follows this run's ground plane. Never raises and
-    never stops a run."""
+    never stops a run. Said through ``console.say`` (FreeCAD's Report view,
+    the same PrintMessage call as before; a program with no FreeCAD, its
+    own report pane)."""
     try:
-        import FreeCAD
+        from emstudio.solvers import console
 
         lines = place_default_feeds(analysis, solver)
         if not lines:
@@ -676,7 +705,7 @@ def say_default_feeds(analysis, solver=None):
         out = ["EMStudio: the port EMStudio placed follows this run's ground "
                "plane{0}: {1}".format(why, line) for line in lines]
         for line in out:
-            FreeCAD.Console.PrintMessage(line + "\n")
+            console.say(line + "\n")
         return out
     except Exception:                                   # noqa: BLE001
         return []
@@ -708,13 +737,11 @@ def build(doc, source_obj, p, points_label="AntennaWire"):
 
     wire_obj = source_obj
     if p["points"] is not None and not use_openems:
-        import Part
-
         wire_obj = doc.addObject("Part::Feature", points_label)
-        wire_obj.Shape = Part.makePolygon(p["points"])
+        wire_obj.Shape = kernel.polygon(p["points"])
         doc.recompute()
 
-    n_edges = len(wire_obj.Shape.Edges)
+    n_edges = len(kernel.edges(wire_obj.Shape))
     if n_edges < 1:
         raise AntennaBuildError("the wire model has no edges")
 
@@ -764,7 +791,7 @@ def find_solid_reference(analysis):
     for getter in (query.get_ports, query.get_materials):
         for obj in getter(analysis):
             for link_obj, shape, _sub in query.resolved_references(obj):
-                if shape is not None and getattr(shape, "Solids", None):
+                if shape is not None and kernel.solids(shape):
                     return link_obj
     return None
 
@@ -808,12 +835,10 @@ def repair_for_wire_solver(doc, analysis, source_obj=None, radius_mm=None,
             "'{0}' is not a solid conductor — nothing to extract".format(
                 src.Label))
 
-    import Part
-
     wire_obj = doc.addObject("Part::Feature", "AntennaWire")
-    wire_obj.Shape = Part.makePolygon(p["points"])
+    wire_obj.Shape = kernel.polygon(p["points"])
     doc.recompute()
-    n_edges = len(wire_obj.Shape.Edges)
+    n_edges = len(kernel.edges(wire_obj.Shape))
     if n_edges < 1:
         raise AntennaBuildError("the derived wire model has no edges")
 

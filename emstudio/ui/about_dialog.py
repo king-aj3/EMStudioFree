@@ -19,8 +19,17 @@ apart.
 
 from __future__ import annotations
 
-import FreeCAD
-from PySide import QtCore, QtGui, QtWidgets
+try:
+    import FreeCAD
+except ImportError:
+    # A program without FreeCAD reads this module's lists (BACKENDS, the
+    # addresses) for an About window of its own; the dialogs below are the
+    # workbench's and are not opened there.
+    FreeCAD = None
+try:
+    from PySide import QtCore, QtGui, QtWidgets
+except ImportError:
+    from PySide6 import QtCore, QtGui, QtWidgets
 
 from emstudio import legal
 
@@ -278,9 +287,11 @@ class AboutDialog(QtWidgets.QDialog):
         vb.addWidget(grid)
         vb.addSpacing(4)
         note = QtWidgets.QLabel(
-            "Solvers are invoked as separate, unmodified subprocesses under "
-            "their own licences — no solver code is linked or bundled. "
-            "EMStudio makes no warranty for their behaviour.")
+            "Solvers are invoked as separate subprocesses under their own "
+            "licences, unmodified — except FastHenry on Windows, which is "
+            "built from its public source with a few small portability "
+            "changes (its behaviour unchanged). No solver code is linked or "
+            "bundled. EMStudio makes no warranty for their behaviour.")
         note.setWordWrap(True)
         note.setStyleSheet("QLabel { color: palette(mid); }")
         vb.addWidget(note)

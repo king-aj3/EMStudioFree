@@ -31,7 +31,13 @@ from __future__ import annotations
 import math
 import os
 
-from PySide import QtWidgets
+try:
+    from PySide import QtWidgets
+except ImportError:
+    # ``PySide`` is FreeCAD's own wrapper module; outside FreeCAD the same
+    # names come from PySide6. Inside FreeCAD the try always succeeds (0.21's
+    # wrapper over PySide2, 1.x's over PySide6), so nothing there changes.
+    from PySide6 import QtWidgets
 
 import matplotlib
 
@@ -102,6 +108,26 @@ class CableDesignerDialog(QtWidgets.QDialog):
         left.addWidget(self.ctx_box)
 
         self.update_btn = QtWidgets.QPushButton("Update")
+        # Update is the dialog's DEFAULT button: the one Enter presses from a
+        # spin box, a combo box, a table or a read-only pane, which all pass
+        # Enter on to the dialog. ⚠ WHY (found 11-21): with no default set, Qt
+        # made the first auto-default button in the focus chain the default
+        # as the dialog was shown — "+ level" — so on the Litz page Enter,
+        # typed to finish a number, ADDED A LEVEL and recomputed nothing
+        # (measured: strand size 38 typed as 40, Enter: a third level, the
+        # summary still the 100-strand design, the next Update 400 strands);
+        # on the other pages "+ level" is hidden, so Enter did nothing and
+        # the read-outs stayed stale. They change only on Update, so Enter =
+        # Update: it recomputes in the dialog and touches nothing outside it.
+        # (On the Bundle page that also drops the crosstalk estimate and its
+        # plot, as a click on Update always has: Estimate crosstalk makes
+        # them again.)
+        # Every button whose repeat would edit the design or the document, or
+        # start a solve, is made not auto-default where it is built: a click
+        # focuses a push button (Linux, Windows) and Qt makes a focused
+        # auto-default button the default, so Enter after such a click would
+        # press it again. Space or a click still presses each.
+        self.update_btn.setDefault(True)
         self.update_btn.clicked.connect(self._recalc)
         left.addWidget(self.update_btn)
 
@@ -129,6 +155,7 @@ class CableDesignerDialog(QtWidgets.QDialog):
             "for Part Sweep/Loft along your coil path."
         )
         self.export_cad_btn.clicked.connect(self._export_cad)
+        self.export_cad_btn.setAutoDefault(False)   # never re-exported by Enter (see update_btn)
         self.export_spec_btn = QtWidgets.QPushButton("Save spec / BOM…")
         self.export_spec_btn.clicked.connect(self._export_spec)
         export_row.addWidget(self.detail_combo)
@@ -142,9 +169,12 @@ class CableDesignerDialog(QtWidgets.QDialog):
                                    "cross-section drawing, AC curves, and schedule/BOM.")
         self.report_btn.clicked.connect(self._pdf_report)
         self.sharing_btn = QtWidgets.QPushButton("Current Sharing…")
+        # Not "(twist quality)", as it said until the box first appeared: the
+        # model is a symmetric ring, so an exact solve is 1.000 whatever the lay.
         self.sharing_btn.setToolTip("Per-bundle current sharing of the final cabling "
-                                    "level (twist quality). Runs FastHenry — minutes.")
+                                    "level. Runs FastHenry — minutes.")
         self.sharing_btn.clicked.connect(self._current_sharing)
+        self.sharing_btn.setAutoDefault(False)   # a FastHenry solve: never on Enter (see update_btn)
         report_row.addWidget(self.report_btn)
         report_row.addWidget(self.sharing_btn)
         left.addLayout(report_row)
@@ -220,6 +250,8 @@ class CableDesignerDialog(QtWidgets.QDialog):
         btns = QtWidgets.QHBoxLayout()
         add_btn = QtWidgets.QPushButton("+ level")
         del_btn = QtWidgets.QPushButton("− level")
+        add_btn.setAutoDefault(False)   # a repeat on Enter would add a level (see update_btn)
+        del_btn.setAutoDefault(False)   # ... or remove one
         add_btn.clicked.connect(self._add_level)
         del_btn.clicked.connect(self._del_level)
         btns.addWidget(add_btn)
@@ -357,6 +389,7 @@ class CableDesignerDialog(QtWidgets.QDialog):
         fw.addRow("Line length", self.fw_len)
         self.fw_btn = QtWidgets.QPushButton("Run full-wave verify (Palace)…")
         self.fw_btn.clicked.connect(self._fullwave_verify)
+        self.fw_btn.setAutoDefault(False)   # a Palace solve: never on Enter (see update_btn)
         fw.addRow(self.fw_btn)
         lay.addWidget(fw_box)
         lay.addStretch(1)
@@ -552,6 +585,8 @@ class CableDesignerDialog(QtWidgets.QDialog):
         btns = QtWidgets.QHBoxLayout()
         add_b = QtWidgets.QPushButton("+ member")
         del_b = QtWidgets.QPushButton("− member")
+        add_b.setAutoDefault(False)   # a repeat on Enter would add a member (see update_btn)
+        del_b.setAutoDefault(False)   # ... or remove one
         self.bundle_grab_btn = QtWidgets.QPushButton("Add last construction")
         self.bundle_grab_btn.setToolTip(
             "Adds the construction last computed on another page (its\n"
@@ -560,6 +595,7 @@ class CableDesignerDialog(QtWidgets.QDialog):
         add_b.clicked.connect(lambda: self._bundle_add_row())
         del_b.clicked.connect(self._bundle_del_row)
         self.bundle_grab_btn.clicked.connect(self._bundle_grab_last)
+        self.bundle_grab_btn.setAutoDefault(False)   # a repeat would add it again (see update_btn)
         btns.addWidget(add_b)
         btns.addWidget(del_b)
         btns.addWidget(self.bundle_grab_btn)
@@ -713,6 +749,7 @@ class CableDesignerDialog(QtWidgets.QDialog):
         xform.addRow(self.xt_fh)
         self.xt_btn = QtWidgets.QPushButton("Estimate crosstalk")
         self.xt_btn.clicked.connect(self._bundle_coupling)
+        self.xt_btn.setAutoDefault(False)   # FastHenry runs when ticked: never on Enter (see update_btn)
         xform.addRow(self.xt_btn)
         lay.addWidget(xbox)
 
@@ -741,6 +778,7 @@ class CableDesignerDialog(QtWidgets.QDialog):
             "20 mm cables: 0.80, i.e. the correlation over-predicts cooling "
             "by ~25 %. Runs a CFD solve — minutes, not seconds.")
         self.conv_btn.clicked.connect(self._bundle_convection)
+        self.conv_btn.setAutoDefault(False)   # opens the CFD solve dialog (see update_btn)
         cform.addRow(self.conv_btn)
         lay.addWidget(cbox)
         lay.addStretch(1)
@@ -1581,8 +1619,6 @@ class CableDesignerDialog(QtWidgets.QDialog):
         definition. The mix is the common case, so refusing it (which is what
         this did until now) was honest and useless.
         """
-        from PySide import QtWidgets
-
         from emstudio.ui import convection_dialog
         from emstudio.wire import bundle_convection as bc
 
@@ -2251,10 +2287,11 @@ class CableDesignerDialog(QtWidgets.QDialog):
         # Both branches resolve the SAME registered "inferno" map (identical
         # LUT across versions); cmap only colours this figure, no computed
         # number flows from it, so this fork cannot change an answer.
-        # cm.get_cmap is gone in mpl >= 3.9, but >= 3.6 always takes the try
-        # and get_cmap exists through 3.8, so every mpl version has exactly
-        # one working branch. No gate executes the except (test mpl is always
-        # >= 3.6) — safe: a pure API shim, not a formula.
+        # cm.get_cmap was REMOVED in mpl 3.11 (3.11.2 has none; measured
+        # 11-14: 0.21.2's 3.6.3 still has it, pending deprecation, and 1.1.4's
+        # 3.10.8, deprecated), but >= 3.6 always takes the try, so every mpl
+        # version has exactly one working branch. No gate executes the except
+        # (test mpl is always >= 3.6) — safe: a pure API shim, not a formula.
         try:                                   # matplotlib >= 3.6
             from matplotlib import colormaps
             cmap = colormaps["inferno"]
@@ -2539,7 +2576,13 @@ class CableDesignerDialog(QtWidgets.QDialog):
             self._show_sharing, parent=self)
 
     def _show_sharing(self, res):
-        norm = res["normalized"]
+        # One dict of analyze_paths' list: each member's |I| over the members'
+        # mean is "currents_norm"; "imbalance" and "spread" come from that same
+        # vector. ⚠ This read "normalized" (grouped_metrics' key, which
+        # analyze_construction never returns) from v0.5.0 on, so the slot raised
+        # KeyError after FastHenry had run and the box never appeared. smoke's
+        # key contract now holds every key read here to what the engine returns.
+        norm = res["currents_norm"]
         msg = ["Per-bundle current sharing at the final cabling level:", ""]
         msg.append("Imbalance (max/min): {0:.3f}   (1.0 = perfect)".format(res["imbalance"]))
         msg.append("Relative spread: {0:.1%}".format(res["spread"]))

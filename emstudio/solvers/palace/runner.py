@@ -636,14 +636,39 @@ def _is_driven(solver):
     return str(getattr(solver, "AnalysisType", "Eigenmode")) == "Driven S-parameters"
 
 
+def _discard_model_brep(model):
+    """Delete the BREP the model builder exported, now the run is over.
+
+    ``model.py`` exports a curved solid with ``mkstemp`` into the SYSTEM temp
+    folder (the model is built before the run's work folder exists), and
+    until 2026-11-01 nothing deleted it: one BREP per curved-solid run, kept
+    for good — Windows never cleans %TEMP%. Nothing reads it once gmsh has
+    meshed it (Palace solves the .msh, and no result keeps the path), so it
+    goes whether the run succeeded or failed. ⚠ Only the BUILDER's file:
+    ``run_cavity_brep``/``run_waveguide_brep`` also take a caller's own BREP,
+    and never delete it.
+    """
+    path = model.get("brep_path")
+    if path:
+        try:
+            os.remove(path)
+        except OSError:
+            # Already gone, or (Windows) still held by a gmsh a Cancel is
+            # stopping: a leftover temp file is not worth failing a run for.
+            pass
+
+
 def run(analysis, solver, workdir=None, line_callback=None):
     """Run the Palace pipeline for a FreeCAD analysis (eigenmode or driven).
 
     Eigenmode -> EigenModeResult (cavity modes). Driven -> SweepResult
     (waveguide S-parameters). Dispatch on the solver's ``AnalysisType``.
     """
+    from emstudio.model import snapshot
     from emstudio.objects import query
-    from emstudio.objects.analysis import Analysis
+
+    # The deck is written from a copy taken now, never the live document.
+    analysis, solver = snapshot.take(analysis, solver)
 
     # Nothing in the Palace path reads a lumped load, so without this the run
     # would come back for the structure WITHOUT it, looking complete. Palace
@@ -669,7 +694,7 @@ def run(analysis, solver, workdir=None, line_callback=None):
         from .model import build_coax_model
 
         model = build_coax_model(analysis, solver)
-        f1, f2, npts = Analysis.freq_range_hz(analysis)
+        f1, f2, npts = snapshot.freq_range_hz(analysis)
         f1_ghz, f2_ghz = f1 / 1e9, f2 / 1e9
         step_ghz = (f2_ghz - f1_ghz) / max(npts - 1, 1) if npts > 1 else 0.5
         result = run_coax(
@@ -690,7 +715,7 @@ def run(analysis, solver, workdir=None, line_callback=None):
         from .model import build_waveguide_model
 
         model = build_waveguide_model(analysis, solver)
-        f1, f2, npts = Analysis.freq_range_hz(analysis)
+        f1, f2, npts = snapshot.freq_range_hz(analysis)
         f1_ghz, f2_ghz = f1 / 1e9, f2 / 1e9
         step_ghz = (f2_ghz - f1_ghz) / max(npts - 1, 1) if npts > 1 else 0.5
         common = dict(
@@ -712,9 +737,12 @@ def run(analysis, solver, workdir=None, line_callback=None):
             # of `axis`, exactly as before) whenever they did not.
             # ⚠ Two or more port faces are required; one is still the lumped /
             # MSL shape and is left to infer, so nothing that worked changed.
-            result = run_waveguide_brep(
-                model["brep_path"], model["axis"], model["bbox_mm"],
-                ports=model.get("ports"), **common)
+            try:
+                result = run_waveguide_brep(
+                    model["brep_path"], model["axis"], model["bbox_mm"],
+                    ports=model.get("ports"), **common)
+            finally:
+                _discard_model_brep(model)
         else:
             result = run_waveguide(model["size_mm"], axis=model["axis"], **common)
         result.meta["analysis"] = analysis.Label
@@ -733,7 +761,10 @@ def run(analysis, solver, workdir=None, line_callback=None):
         mesh_refinement=mesh_refinement, refinement_tol=refinement_tol,
         solver=solver)
     if model.get("kind") == "brep":
-        result = run_cavity_brep(model["brep_path"], model["target_ghz"], **common)
+        try:
+            result = run_cavity_brep(model["brep_path"], model["target_ghz"], **common)
+        finally:
+            _discard_model_brep(model)
     else:
         result = run_cavity(model["size_mm"], **common)
     result.meta["analysis"] = analysis.Label

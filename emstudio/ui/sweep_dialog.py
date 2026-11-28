@@ -5,7 +5,13 @@ from __future__ import annotations
 
 import os
 
-from PySide import QtWidgets
+try:
+    from PySide import QtWidgets
+except ImportError:
+    # ``PySide`` is FreeCAD's own wrapper module; outside FreeCAD the same
+    # names come from PySide6. Inside FreeCAD the try always succeeds (0.21's
+    # wrapper over PySide2, 1.x's over PySide6), so nothing there changes.
+    from PySide6 import QtWidgets
 
 import matplotlib
 
@@ -55,6 +61,13 @@ class GapSweepDialog(QtWidgets.QDialog):
         close_btn.clicked.connect(self.accept)
         buttons.addWidget(close_btn)
         layout.addLayout(buttons)
+        # ⚠ Enter presses NO button here (found 11-21): Qt's own pick, with no
+        # default set, was Export CSV…, so a stray Enter opened a save box.
+        # A results box has nothing to type that Enter could finish; a button
+        # holding the focus answers Space. Every push button, as the antenna
+        # results; one made after this line must set this itself.
+        for b in self.findChildren(QtWidgets.QPushButton):
+            b.setAutoDefault(False)
 
     def _export_csv(self):
         path, _ = QtWidgets.QFileDialog.getSaveFileName(

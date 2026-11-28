@@ -22,6 +22,10 @@ cannot be silently left out of the battery):
 
 python3-only by design (each GATE also runs standalone under freecadcmd where
 it applies; the runner itself does not).
+
+Each gate runs with a TMPDIR of its own, /tmp/emstudio_gate_* (Windows: its
+temp folder): removed when the gate passes, kept — and named under its FAIL
+line — when it does not (``_gate_tmpdir``).
 """
 from __future__ import annotations
 
@@ -469,7 +473,74 @@ SLOW_GATES_TIMEOUT_S = {
 }
 
 
-def _run_gate(name, timeout_s):
+#: Where each gate's own temp folder is made (see _gate_tmpdir). ⚠ SHORT on
+#: purpose, and /tmp on macOS too: names under TMPDIR reach programs with
+#: fixed-size name buffers. nec2c 1.3.1 refuses an -i/-o file name longer than
+#: 75 characters (measured 2026-11-13: 75 solved, 76 "Input file name too
+#: long"), and lpda_nec2 and yagi_nec2 handed it ABSOLUTE names 33 characters
+#: past TMPDIR until that day — under a 65-character TMPDIR both failed. They
+#: pass basenames now, like every other nec2c run; the budget below keeps a
+#: gate written that way inside the limit regardless. "/tmp/emstudio_gate_
+#: XXXXXXXX" is 27; macOS's own temp folder (/var/folders/…/T) is ~49 by
+#: itself. None on Windows, which has no /tmp: its temp folder is used.
+GATE_TMP_PARENT = None if os.name == "nt" else "/tmp"
+
+#: A gate's TMPDIR on Linux and macOS is at most this long (75 - 33: nec2c's
+#: limit less what such a gate adds) — checked by smoke.
+GATE_TMPDIR_MAX_CHARS = 42
+
+
+def _gate_tmpdir():
+    """A new, empty folder to be ONE gate's TMPDIR, or None.
+
+    WHY (2026-11-13): gates make their files through tempfile and most never
+    remove them — one FAST run left 15 folders in /tmp, one ``--all`` 160
+    (11 GB, 10 GB of it openEMS's run folders) and Open MPI's runtime files
+    beside them. main() runs each gate with a folder of its own: removed when
+    the gate PASSES, kept when it fails (what the failure wrote is evidence;
+    main() prints where). None when no folder can be made: the gate then runs
+    as it always did. ⚠ On Windows only what reads TMPDIR lands there —
+    Python's tempfile does, first; most Windows programs take TMP/TEMP, which
+    this leaves alone.
+    """
+    import tempfile
+    parent = GATE_TMP_PARENT
+    if parent and not os.path.isdir(parent):
+        parent = None               # tempfile's own choice, as before
+    try:
+        return tempfile.mkdtemp(prefix="emstudio_gate_", dir=parent)
+    except OSError:
+        return None
+
+
+def _run_gate_in_own_tmp(name, timeout_s, run=None):
+    """:func:`_run_gate` with a TMPDIR of the gate's own (:func:`_gate_tmpdir`).
+
+    ``(rc, seconds, transcript, kept)``: ``kept`` is the folder when the gate
+    did not pass (a FAIL or a TIMEOUT — left in place, with what the gate
+    wrote), else None (removed, or never made). ``run`` stands in for
+    :func:`_run_gate` in smoke's check of this rule.
+    """
+    run = run or _run_gate
+    tmp = _gate_tmpdir()
+    rc, dt, out = run(name, timeout_s, tmpdir=tmp)
+    if tmp is None or rc != 0:
+        return rc, dt, out, tmp
+    import shutil
+    # ignore_errors: what the gate made undeletable (a read-only folder; on
+    # Windows a read-only file) stays behind, which is what every gate's
+    # files did before; a removal error must never turn a PASS red.
+    shutil.rmtree(tmp, ignore_errors=True)
+    return rc, dt, out, None
+
+
+def _run_gate(name, timeout_s, tmpdir=None):
+    """Run one gate: ``(returncode, seconds, transcript)``.
+
+    ``tmpdir``, when given, is the gate's TMPDIR. None leaves the environment
+    as it always was — a caller that sets TMPDIR itself and reads what each
+    gate leaves there (a record kit) keeps working unchanged.
+    """
     path = os.path.join(_HERE, name + ".py")
     timeout_s = SLOW_GATES_TIMEOUT_S.get(name, timeout_s)
     t0 = time.time()
@@ -481,6 +552,8 @@ def _run_gate(name, timeout_s):
     # element_designer passed from PowerShell and failed from Git Bash, at the
     # SAME commit. A gate must report on the code, not on the terminal.
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    if tmpdir:
+        env["TMPDIR"] = tmpdir
     import shutil
     if name in NEEDS_FREECAD or (name in WANTS_FREECAD
                                  and shutil.which("freecadcmd")):
@@ -572,7 +645,7 @@ def main(argv=None):
             skips.append(name)
             print("  skip  {0:<24s} — {1}".format(name, reason))
             continue
-        rc, dt, out = _run_gate(name, timeout_s)
+        rc, dt, out, kept = _run_gate_in_own_tmp(name, timeout_s)
         # ⚠⚠ COUNT WHAT THE GATE ACTUALLY EXECUTED, and print it on the PASS
         # line too. Until 2026-08-29 this branch printed only a name and a time,
         # and the child's stdout was kept ONLY in the failure branch — so the
@@ -596,8 +669,22 @@ def main(argv=None):
             failures.append(name)
             print("  FAIL  {0:<24s} {1:6.1f}s (rc={2})".format(name, dt, rc))
             tail = [l for l in out.splitlines() if l.strip()][-12:]
-            for line in tail:
+            # The gate's own FAIL lines first — each carries its check's
+            # DETAIL (the measured values), and a gate that prints dozens of
+            # lines after a failure pushes it out of the last 12: on 11-14
+            # CI showed only "FAILED 1 check(s): <label>" for
+            # openfoam_runner_cancel, and why it failed was gone with the
+            # runner. Capped, so a gate failing everywhere cannot flood the
+            # log; a line the tail shows anyway is not repeated.
+            fails = [l for l in out.splitlines()
+                     if re.match(r"^\s*FAIL\s", l) and l not in tail][:10]
+            for line in fails + tail:
                 print("        | " + line)
+            if kept:
+                # Inside the "        | " block on purpose: battery_proof's
+                # report copies a FAIL line and the block under it, so the
+                # folder is named wherever the failure is.
+                print("        | temp folder kept: " + kept)
     print("-" * 60)
     if counts:
         lean = sorted(n for n, c in counts.items()

@@ -172,6 +172,10 @@ def main():
         doc.recompute()
 
         mdl = palace_model.build_waveguide_model(ana, solver)
+        # The builder exported a TEMP BREP; the run below rebuilds its own
+        # model (and deletes that one when it ends), so this one is ours.
+        if mdl.get("brep_path") and os.path.isfile(mdl["brep_path"]):
+            os.remove(mdl["brep_path"])
         check("the model carries THREE declared ports, not two inferred ones",
               mdl.get("ports") is not None and len(mdl["ports"]) == 3,
               "ports=%s" % (None if mdl.get("ports") is None

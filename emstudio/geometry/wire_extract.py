@@ -40,6 +40,8 @@ from __future__ import annotations
 
 import math
 
+from emstudio.geometry import kernel
+
 #: Below this the thin-wire kernel is sound; above it, say so.
 #: NEC2's own guidance is that the wire radius must be small against the
 #: wavelength; lambda/100 is a conservative line to warn at.
@@ -51,9 +53,9 @@ class WireExtractError(ValueError):
 
 
 def _v(x):
-    import FreeCAD
-
-    return FreeCAD.Vector(x.x, x.y, x.z)
+    """A kernel vector from anything with ``.x/.y/.z`` (a centroid or normal
+    the kernel answered as an XYZ) — the same floats, now with arithmetic."""
+    return kernel.vector(x.x, x.y, x.z)
 
 
 def end_caps(shape, tol_rel=0.02):
@@ -64,8 +66,8 @@ def end_caps(shape, tol_rel=0.02):
     list of (area, face) — length 2 for an open conductor, 0 for a closed
     loop (which legitimately has no caps at all).
     """
-    planars = [(f.Area, f) for f in shape.Faces
-               if type(f.Surface).__name__ == "Plane"]
+    planars = [(kernel.area(f), f) for f in kernel.faces(shape)
+               if kernel.is_plane(f)]
     if len(planars) < 2:
         return []
     planars.sort(key=lambda af: af[0])
@@ -76,22 +78,20 @@ def end_caps(shape, tol_rel=0.02):
 
 def _section_pieces(shape, point, direction, reach):
     """Connected pieces of the solid cut by a plane. [(centroid, area), ...]"""
-    import FreeCAD
-    import Part
-
-    n = FreeCAD.Vector(*direction)
+    n = kernel.vector(*direction)
     n.normalize()
-    seed = FreeCAD.Vector(1.0, 0.0, 0.0)
+    seed = kernel.vector(1.0, 0.0, 0.0)
     if abs(seed.dot(n)) > 0.9:
-        seed = FreeCAD.Vector(0.0, 1.0, 0.0)
+        seed = kernel.vector(0.0, 1.0, 0.0)
     u = seed - n * seed.dot(n)
     u.normalize()
     w = n.cross(u)
     half = reach / 2.0
     p = point - u * half - w * half
-    face = Part.Face(Part.makePolygon(
-        [p, p + u * reach, p + u * reach + w * reach, p + w * reach, p]))
-    return [(f.CenterOfMass, f.Area) for f in shape.common(face).Faces]
+    face = kernel.polygon_face(
+        [p, p + u * reach, p + u * reach + w * reach, p + w * reach, p])
+    return [(_v(kernel.center_of_mass(f)), kernel.area(f))
+            for f in kernel.faces(kernel.common(shape, face))]
 
 
 def centreline(shape, step_mm=None, max_steps=200000, progress_cb=None):
@@ -122,14 +122,14 @@ def centreline(shape, step_mm=None, max_steps=200000, progress_cb=None):
     # place (the nearest-piece rule below still stands as the guarantee).
     reach = max(3.0 * math.sqrt(section_area), 3.0 * ds)
 
-    start = f0.CenterOfMass
-    nrm = f0.normalAt(0, 0)
-    if not shape.isInside(start + nrm * (ds * 0.25), 1e-6, True):
+    start = _v(kernel.center_of_mass(f0))
+    nrm = _v(kernel.normal_at(f0, 0, 0))
+    if not kernel.is_inside(shape, start + nrm * (ds * 0.25), 1e-6, True):
         nrm = nrm * -1.0
     pts = [start]
     tangent = _v(nrm)
     tangent.normalize()
-    end_pt = f1.CenterOfMass
+    end_pt = _v(kernel.center_of_mass(f1))
 
     # A REAL progress denominator. The march does not know its own path length
     # in advance, but the solid does: volume / section area IS the centreline
@@ -137,7 +137,7 @@ def centreline(shape, step_mm=None, max_steps=200000, progress_cb=None):
     # meaningless swinging bar into a percentage, which on a multi-minute
     # extraction is the difference between "is this hung?" and "40 s to go".
     try:
-        total_len = float(shape.Volume) / section_area
+        total_len = float(kernel.volume(shape)) / section_area
     except Exception:                       # noqa: BLE001 — progress only
         total_len = 0.0
     travelled = 0.0
@@ -310,7 +310,7 @@ def extract(shape, chord_mm=None, freq_hz=None, step_mm=None,
     # Volume/length is a second, independent read of the section: if it
     # disagrees with the end-cap area the sweep is not uniform and the single
     # equivalent radius is a lie.
-    area_from_volume = float(shape.Volume) / length if length > 0 else 0.0
+    area_from_volume = float(kernel.volume(shape)) / length if length > 0 else 0.0
     disagree = (abs(area_from_volume - section_area) / section_area
                 if section_area > 0 else 1.0)
     radius = equivalent_radius_mm(section_area)

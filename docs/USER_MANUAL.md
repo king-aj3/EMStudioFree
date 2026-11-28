@@ -75,7 +75,13 @@ are real results from those tests, not illustrations.
    AppImage is refused (that folder changes every launch). A saved path is used
    before the variable and PATH, for every solver including OpenFOAM.
    **Clear** forgets it and searches again; a saved path that has moved or been
-   deleted is named on its row. openEMS also needs the **Python that has its
+   deleted is named on its row. Elmer's row also says where **ElmerGrid** comes
+   from — Elmer's mesh converter, which every Elmer run starts before
+   ElmerSolver. It has no row of its own: a run takes the one beside the
+   ElmerSolver in use, else the first on `PATH`, and the row says which ("·
+   ElmerGrid beside it", or "runs use …/ElmerGrid (on PATH)"), or warns first
+   when there is none. So if you Browse… to an ElmerSolver, pick one with
+   ElmerGrid in the same folder. openEMS also needs the **Python that has its
    modules**: it has its own row under openEMS, is found in a `venv` beside the
    program (`update_openEMS.sh <prefix> --python` makes `<prefix>/venv` when no
    other venv is active during the build; with one active, the modules go into
@@ -258,6 +264,13 @@ industry-standard New England Wire
 classification — all nine types, from simple bunched (Type 1) through cored and served
 constructions to rectangular (7/8) and coax-style (9).
 
+**Enter presses Update**: typed to finish a number, on any construction page,
+Enter recomputes. The buttons that add or remove a level or a member, export
+to FreeCAD or start a solver run (Current Sharing…, Estimate crosstalk, the
+Palace verify, Solve convection…) answer a click (or Space), never Enter. On
+the Bundle page Enter, like a click on Update, clears the crosstalk estimate
+and its plot; Estimate crosstalk makes them again.
+
 Worked example — a 100-strand Type 2 for a 100 kHz application:
 
 1. **Litz type**: `Type 2 — round; Type-1 bunches cabled together`.
@@ -320,12 +333,22 @@ Worked example — a 100-strand Type 2 for a 100 kHz application:
 
 ## 6b. Current sharing and ampacity (Cable Designer, litz page)
 
-- **Current Sharing…** runs a per-bundle analysis of the final cabling level: each
-  outer member (e.g. each Type-4) is modeled as an equivalent conductor on its real
-  helix, and FastHenry computes how evenly current divides between them. The result
-  is an *imbalance* number (1.0 = every bundle carries its proportional share) and a
-  bar per bundle. This is your twist-quality check — a large imbalance means the
-  construction needs more transposition levels. (Runs FastHenry; takes minutes.)
+- **Current Sharing…** runs one FastHenry analysis of the final cabling level at the
+  Operating context's **f max**: each outer member (e.g. each Type-4) is modeled as an
+  equivalent conductor on its helix, and FastHenry computes how the current divides
+  between them. It asks first (the estimate box). The run time grows steeply with the
+  number of members in the final operation: seconds for 4-6 (Types 2-6 and 9 as
+  seeded), about nine minutes for 20 (Type 1) on a fast desktop, and a 40-member level
+  (Types 7 and 8 as seeded) does not finish — FastHenry is stopped at its one-hour
+  limit and the run ends with a time-out message. The result shows the *imbalance*
+  (largest member current over the smallest; 1.000 = every bundle carries its
+  proportional share), the relative spread, and a value and bar per bundle (its
+  current over the mean). It analyses the construction as of the last successful
+  **Update**, so press Update after editing the table. The model places every outer
+  member on one ring at equal angles, so an exact solve gives 1.000 for every bundle
+  whatever the lay: the number does not grade the twist, and small departures from
+  1.000 are FastHenry's numerical error, which grows at very short lays and high
+  frequencies.
 - The summary shows an **ampacity estimate** — the continuous current for a chosen
   temperature rise, from a free-air surface heat balance. Defaults are conservative
   (30 K rise, still air); a cable buried in a winding cools far worse, so treat it
@@ -717,6 +740,45 @@ Both the **Pattern** and **Pattern 3D** tabs then grow a **Frequency** picker,
 and **Show in 3D View** exports whichever frequency the picker is on — the two
 tabs and the viewport always agree.
 
+### Gain or directivity — and why a re-run differs a little (openEMS)
+
+An openEMS pattern is **gain**: directivity times the radiation efficiency,
+the efficiency being the radiated power over the power the port accepts. At a
+frequency where the port accepts almost none of the incident power — a badly
+matched band edge — the run cannot measure that efficiency: the accepted power
+is then the small difference of two near-equal numbers. On the shipped 2.4 GHz
+patch's lowest frequency (the port accepts 0.1 %) it came out anywhere from
+0.24 to negative from one run to the next, and the "gain" with it, 13.7 dB
+apart. **Since the next release** such a pattern is reported as
+**directivity** — a real quantity, steady there to 0.5 dB, and an upper bound
+on gain. The Pattern tabs and the PDF report then say *Directivity*, not
+*Gain*, and a note under the summary lists those frequencies and how much of
+the incident power the port accepts at each. (The 3-D view's balloon still
+names its colour scale *Gain_dBi*; the tab titles are the ones to read. Palace
+patterns are always directivity and are titled so.)
+
+The threshold follows the solver's `EndCriteriaDB`: the port must accept at
+least **20 %** of the incident power at the default −40 dB, **2 %** at −60 dB,
+**0.2 %** at −80 dB. A deeper end criterion therefore gives more of a band a
+measured gain, for a longer run. Inside any usable band (VSWR below about 18)
+nothing changes. A run whose power budget does not close (more power radiated
+than accepted — a port whose numbers are not the accepted power) also falls
+back to directivity, and that one is an amber **warning**; so is a frequency
+where the radiated power itself came out not positive — no valid pattern at all,
+usually where the excitation pulse has almost no energy.
+
+**Re-running the same model gives slightly different numbers.** openEMS checks
+its end criterion only every few seconds of wall-clock time, so where a run
+stops depends on how busy the machine is at that moment; the fields themselves
+are computed identically (a run forced to stop at the same timestep repeats bit
+for bit). On the shipped 2.4 GHz patch at the default −40 dB, from one run to
+the next: S11 moves by up to about 0.02, the best-match depth by a few tenths of
+a dB (−10.1 to −10.7 dB, always at the same frequency), the gain at resonance by
+about 0.2 dB, the directivity by 0.001 dB. `EndCriteriaDB` −60 dB cuts that
+about tenfold. Compare two models by their directivity and resonance, not by
+the last digit of a gain. (openEMS's development version already checks on a
+fixed timestep schedule; once that is released, runs will repeat.)
+
 ### Warnings and notes about the run
 
 Under the summary line the dialog lists what the solver said about **this**
@@ -1030,6 +1092,12 @@ overlap and nothing refuses it. Above about 1.7 GHz the 0.5 mm wire is
 also thick for its segments (shorter than 8 radii), so read a
 high-frequency manifold as a rough guide.
 
+A Verify's manifold belongs to the ring it was solved for. Change N, R, the
+bearing grid or the frequency (on any page — the box is shared) afterwards
+and its dashed NEC-2 curve leaves the plot, the Verify log saying why;
+switching pages, or the other pages' own inputs, keeps it. Verify again for
+the ring now set.
+
 ### A base drawn a hair off the ground plane
 
 With a ground plane, EMStudio feeds a monopole whose base is within **1 mm**
@@ -1122,6 +1190,13 @@ pattern, and EMStudio will not draw a balloon the solver never computed. The
 balloon is sized to the geometry it sits beside, so an eight-element array gets
 an array-sized pattern rather than the fixed 100 mm one that suits a single
 patch.
+
+A Verify belongs to the design it solved. In both designers any real change
+after it greys the button out again and the Verify tab (the Array Designer's
+Verify log) says why — in the Element Designer: f0, an input the family's
+design reads, a typed Length or its Reset, another family, a service preset
+that moves f0. Verify again to solve the design on
+screen. Pressing Enter in an input with nothing changed keeps the Verify.
 
 **What the balloon's SIZE means — and does not.** Gain is dimensionless: a
 far-field pattern has no size in millimetres, and every EM tool draws it at an
@@ -1455,8 +1530,21 @@ the System toolbar). Open **Element Designer** from the toolbar.
    folded dipole, or the 5/8- / 3/4- / full-wave verticals — and the **K
    factor** (thin-wire 0.95, the end-effect curve measured on this repo's own
    NEC2, or custom). The synthesized **length is editable** (a badge shows
-   synthesized vs edited; Reset re-synthesizes) and **Length → f₀** inverts a
-   known length back to its design frequency. On the **Yagi-Uda** page choose
+   synthesized vs edited; Reset re-synthesizes; a real change of f₀, its
+   unit, Conductor Ø, the type, the K mode or K re-synthesizes too — a step
+   with the arrow keys, Page Up/Down, the box's arrow buttons or the wheel
+   included, and retyping a number key by key whenever a keystroke on the
+   way leaves the box at a different valid number, as 300 typed over 300 MHz
+   passes through 3 and 30 MHz — but an Enter that leaves them as they were
+   keeps a typed length, a length typed after a step included) and
+   **Length → f₀** inverts a
+   known length back to its design frequency — a length you typed stays the
+   one you typed (f0 moves to it; the f0 box keeps four decimals, so the
+   length synthesized at the f0 it shows differs a little — parts per
+   million at VHF, 0.28 % for 10 km in MHz — and until 2026-11 that one
+   replaced yours; a length whose frequency the box cannot hold in the unit
+   shown is refused with a note to choose another unit). The custom **K** box moves by
+   0.01 per arrow press. On the **Yagi-Uda** page choose
    "by gain target" (the smallest NBS TN-688 boom that meets it) or a boom
    length directly, and optionally a metal-boom diameter (adds the Fig 10 build
    correction to the physical cut lengths). The Predicted tab lists every
@@ -1498,7 +1586,9 @@ the System toolbar). Open **Element Designer** from the toolbar.
    multi-wire structures have kΩ anti-resonances that a naive "first X = 0"
    search would hit), feed R, and the pattern peak. For the LPDA it sweeps
    the whole band (median/worst VSWR vs R0, band-mean R) and pins the far
-   field at the geometric band centre.
+   field at the geometric band centre. A click or Space runs it — *Verify
+   with openEMS* on the patch, IFA and PIFA pages too; Enter never does,
+   even with the focus on it.
 6. **Accept & Generate** creates the runnable analysis (geometry, PEC wire
    material, feed port, NEC2 solver) in the active document — **Run Solver**
    from there as usual.
@@ -1530,15 +1620,60 @@ it to your system impedance. Open **System Matching Designer** from the toolbar.
 1. **Element (load) source.** Either type the load directly — **R + jX** at a
    frequency — or ingest a **live NEC2 sweep** of a wire antenna already in the
    document, so the match rides on the element's real swept Z(f).
+   **Sweep & ingest** sweeps the analysis's **own** band (its FrequencyStart to
+   FrequencyStop) and reads R + jX there at the design frequency f0, so set f0
+   **inside** that band. Outside it — or on a sweep run downward — the ingest
+   refuses in a box and changes nothing, rather than hand on the band-edge
+   value as Z(f0). Once ingested, the sweep is **held**: change f0 (or its
+   unit) and R + jX is read from it again at the new f0 and the network
+   re-designed. With f0 outside the sweep there is **no design** — the
+   banner says why, Verify and PDF Report… are greyed and Recommend
+   declines — until f0 is back inside, or you Sweep & ingest an analysis
+   that covers it. (The
+   antenna list only chooses what the **next** Sweep & ingest sweeps; the
+   sweep held stays the element until then.) With **Document antenna**
+   chosen and **no** sweep held — before the first Sweep & ingest, after a
+   first one is refused, cancelled or fails, or after you choose **Typed
+   R + jX** and come back — there is **no design** either: the greyed
+   R + jX boxes are not used (they keep their values, but they are not the
+   antenna's), the banner says why, Verify and PDF Report… are greyed and
+   Recommend declines, until Sweep & ingest keeps a sweep. With no NEC2
+   analysis in the list, the banner says so and points you to **Typed
+   R + jX**. Choosing **Typed R + jX** drops the held sweep; its boxes start
+   from the R + jX last read from it. While a sweep is held, the design (and
+   Recommend) read the sweep's own Z(f0) — the value Verify reads — and the
+   greyed boxes only show it, to six significant figures (six decimals where
+   that is fewer), so an electrically small antenna's milliohms are designed
+   for as swept. A held Z(f0) within **1 part in 10,000** of real, or of Z0,
+   is designed as exactly that, and the schedule says so with the
+   antenna's own Z and its cost there (at most about VSWR 1.0001) — so pi,
+   T and the transformers design at a resonance read from a sweep, whose X
+   is never exactly zero. An R(f0) at or below zero is refused in words: a
+   passive antenna's R is positive, so it is the model's numerical error.
+   Typed, R and X are held to **0.000001 Ω**, R down to 0.000001 Ω, shown
+   without trailing zeros, and designed exactly as typed.
 2. **Target system impedance Z0** (default **50 Ω**).
 3. **Topology.** Pick one — **L-match** (lowpass or highpass), **pi**, **T**,
    **quarter-wave transformer**, **binomial** (maximally-flat multisection),
    **single-stub** tuner, or **hairpin** — or press **Recommend** to have
    EMStudio rank the applicable topologies with a printed one-line rationale per
-   rule. Honest constraint, enforced in the dialog: the real-load-only
+   rule. When Recommend declines — f0 outside the held sweep, no sweep held
+   under **Document antenna**, or the held R(f0) at or below zero — its
+   pane says why and **Use top** is
+   greyed; that line is cleared when you switch the source or Sweep & ingest
+   keeps a sweep, while a ranking that succeeded stays until the next
+   Recommend. Honest constraint, enforced in the dialog: the real-load-only
    topologies (pi / T / quarter-wave / binomial / hairpin) **refuse a reactive
    element** — pre-resonate it first — while the **L-match** and **single-stub**
-   absorb the load reactance directly.
+   absorb the load reactance directly. With the element's **R equal to Z0**
+   the L-match has nothing to transform, so one of its forms is a **single
+   series part** that cancels the reactance — a series capacitor (L highpass)
+   for +jX, a series inductor (L lowpass) for −jX — and the schedule says so;
+   the other form keeps its two parts. With the element **equal to Z0**
+   (R = Z0, X = 0) there is nothing to match: the L-match is a **through**,
+   and the quarter-wave and binomial transformers are lines of Z0 (a matched
+   delay line, VSWR 1.000 at every frequency), with a schedule line saying
+   there is nothing to transform.
 4. **Read the predicted curves.** The dialog plots predicted **VSWR**, **return
    loss** and **insertion loss** vs frequency, and prints a **component /
    section schedule** (L and C values, or the transformer/stub line impedances
@@ -1547,9 +1682,20 @@ it to your system impedance. Open **System Matching Designer** from the toolbar.
    (**E6 / E12 / E24 / E96**) to round the lumped components to real-world
    parts; the read-out then shows the **post-rounding** match, so you see what
    the buildable network actually achieves rather than the ideal one.
-6. **Verify.** Press **Verify** to re-sweep the element live through NEC2
-   (off-thread) and plot the **achieved** match against the element's real Z(f) —
+6. **Verify.** Press **Verify** to apply the network to the element's NEC2
+   sweep — the one **Sweep & ingest** holds; Verify itself runs no new sweep —
+   and plot the **achieved** match against the element's real Z(f) —
    predicted vs achieved, the same discipline as the Element Designer's Verify.
+   Its **achieved VSWR at f0** is read at f0 itself (between swept points too,
+   interpolated as R + jX is), names the analysis whose sweep it used, and,
+   while the sweep is held, is cleared by any later change to the design, as
+   the curve is. Switching the element source, either way, clears the Verify
+   tab too. With **Typed R + jX** there is no sweep to read: Verify evaluates
+   the network analytically at f0 (instantly, nothing is solved), and that
+   reading too lasts only until the next design — every new design clears
+   the Verify tab, a refused one too: changing any input, pressing
+   **Design** (or Enter), or **Use top** when it picks another topology — so press
+   **Verify** again for the design on screen.
    (Validation run: the shipped 300 MHz dipole ingests at ≈ **71.9 Ω**, matches
    to 50 Ω, and the achieved **VSWR ≈ 1.01** — down from the bare antenna's
    1.43.)
@@ -1557,11 +1703,19 @@ it to your system impedance. Open **System Matching Designer** from the toolbar.
    predicted curves, the schematic, and the component / section schedule — with
    the standard EMStudio engineering disclaimer on every page.
 
+**Enter presses Design.** Typed to finish a number or a choice anywhere in the
+dialog, Enter redesigns — and, as Design does, empties a Verify reading on
+screen — but never starts Sweep & ingest or Verify. A button that has the
+focus — one you tabbed to, or just clicked — answers its own Enter, or
+Space; all but Sweep & ingest, which only a click or Space runs: with the
+focus on it, right after a sweep too, Enter is still Design.
+
 Scope, stated honestly: this slice delivers impedance **matching** only.
 ***EMStudio Pro** — §7 is the paid tier; the free workbench does not include
 this dialog*. The rest of §7 has shipped too: the **Filter & Diplexer
 Designer** (S3 — and since v1.10.0 it prices the real build, with finite-Q
-components), the **Array Designer** below (S4 — linear, planar and circular
+components; give a diplexer its two operating bands and it reads the
+insertion loss, VSWR and isolation there), the **Array Designer** below (S4 — linear, planar and circular
 since v1.10.0) and **RF Direction Finding** (S6).
 
 ## 6i⁴. Tool: Array Designer (§7 — a phased array driven by CURRENTS)
@@ -1598,6 +1752,10 @@ the second thing, live. Open it from the toolbar.
    precision). Warnings appear when a drive is **not passively realizable**
    (negative driving-point resistance — an element absorbing power from its
    neighbours) or when the drive voltage is extreme (anti-resonant elements).
+   Any edit after a Verify — the array, its frequency, the elements or the
+   drive — clears it: the Drive table empties, the Verify log says why, and
+   **Export** and **Show** grey out until you Verify again, so neither can
+   hand on the previous array's pattern.
 
 5. **Amplitude taper** (S5). Multiply a taper onto the distribution:
    **Binomial** (zero interior sidelobes, huge dynamic range — impractical
@@ -1978,8 +2136,8 @@ at 1.8 MHz, the default put the 90 mm coil between two 1155 mm segments:
 the coil came out at 68 % of the delivered power, its current 17 % low,
 against 98.8 % with 89 / 90 / 96 mm segments — and doubling
 `SegmentsPerWavelength` from 40 to 80 changed nothing, because every edge was
-already one segment. At 7.1 MHz, with the segments already matched, a 39 µH
-+ 3 Ω coil's share still moved from 52.1 % to 53.5 % from 26 to 255
+already one segment. At 7.1 MHz, with the segments already matched, a
+39 µH + 3 Ω coil's share still moved from 52.1 % to 53.5 % from 26 to 255
 segments (its current at 100 W 4.17 → 4.22 A rms) and to 53.9 % at 509.
 **Before choosing parts, raise `SegmentsPerWavelength` until the GW cards in
 `case.nec` give the wires either side of each load segments about as long
@@ -2149,7 +2307,12 @@ and the message says how to check it). Measured on Linux only.
 ## 6l. Tool: Co-site Interference Calculator
 
 When several radios share one site their transmitters and receivers interfere. Open
-**Co-site Interference Calculator** from the toolbar.
+**Co-site Interference Calculator** from the toolbar. Enter presses **Analyze**,
+as a click does: it runs in the dialog with no Cancel — instant at the default
+IMD order, but seconds with tens of radios at order 5–7 — and after the
+optimizer it replaces the optimizer's note, which lists the TX frequencies it
+changed from. The buttons *+ radio*, *− radio*, *From NEC2 matrix…* and the
+optimizer answer a click (or Space), never Enter.
 
 1. Fill the **radio table** — one row per radio, each a transmitter, a receiver, or
    both: label, TX frequency/power, and RX frequency/bandwidth/sensitivity/blocking.
@@ -2162,9 +2325,13 @@ When several radios share one site their transmitters and receivers interfere. O
    Pair**; antenna order is the radio-table row order. While that matrix is
    in use the line under the field says so, and the Report tab opens with any
    notes on the NEC-2 model it solved — a wire end NEC-2 left unconnected, a
-   base written onto the ground; pressing the button again replaces them, and
-   typing an isolation figure goes back to one value for all pairs and takes
-   them off the Report tab), the **Junction IP3** (the
+   base written onto the ground; pressing the button again replaces them. An
+   Enter in the box that leaves the figure as it was keeps the matrix (an
+   emptied box too: Enter puts the figure back); changing the figure — even a
+   change you undo, Up then Down — goes back to one value for all pairs and
+   takes the notes off the Report tab, and so can retyping it, at the first
+   keystroke that leaves the box at a different valid number: 30 typed over
+   30 dB passes through 3 dB), the **Junction IP3** (the
    third-order intercept of the assumed mixing point — a passive "rusty-bolt"
    junction is far worse than a linear amplifier), and the **Max IMD order**.
 3. **Analyze.** The **Report** tab lists:
@@ -2364,6 +2531,44 @@ you back out; it also says that progress is a live percentage with an ETA and
 that Cancel works, because "how long is this?" and "can I stop it?" are the
 same question asked twice.
 
+**Enter typed in an input does not press a sweep or solve button** in the
+System Matching Designer, the Array Designer, RF Direction Finding, or the
+Conjugate Heat Transfer, Wind Loading and Convection dialogs (the Convection
+Designer — opened from the Cable Designer's Bundle page or for the reference
+trefoil — and the selected solid's). Enter, typed to finish a number or a
+choice, presses a dialog's *default* button: in the System Matching Designer
+that is **Design**, which changes nothing outside the dialog, while a button
+that has the focus there — one you tabbed to, or just clicked — answers its
+own Enter, all but Sweep & ingest: with the focus on it Enter is still
+Design (the matching designer's Verify, which solves nothing, does answer
+its own Enter). The other six have **no** default, so Enter presses nothing
+there, and a button that has the focus answers **Space**. The Element
+Designer's **Verify** (*Verify with NEC2*, or *Verify with openEMS* on the
+patch, IFA and PIFA pages) is not pressed by Enter either, even just
+clicked. In these dialogs a sweep or a solve starts only when you press its
+button — a click, or Space when it has the focus; with *Don't ask again*
+ticked, at once, which is why Enter, pressed for something else, must not
+start one.
+
+**Enter typed in a box does not edit your design or document, open a box or a
+web page, or start a build, either.** In the Cable and Litz Designers Enter
+presses **Update** (it recomputes, on every construction page), in Co-site
+**Analyze**, in the Element Designer **Recommend family**; in Multi-station,
+Coverage, the results windows and Solver Setup it presses nothing — no button
+there answers Enter, not even one you just clicked — and the Pro teaser's Enter
+closes it. Buttons that add or remove a row, a level or a member, build into the
+document or start a solver run answer a click, or Space when they have the focus
+— never Enter, not even right after you clicked them. A button that only opens
+a box — *PDF Report…*, *Save spec / BOM…*, *Open Small-Antenna Designer…* —
+still answers Enter while it has the focus, so right after a click Enter opens
+its box again (Escape closes it). Solver Setup's *Build…* and *Install…*
+questions, and *A build is still running — abort it?*, default to **No**
+(quitting FreeCAD with Solver Setup closed and a build running behind it asks
+nothing: the build is stopped); on
+Windows, OpenFOAM's route box — reached by a click on its *Install…* — has **Cancel** as its default (*Install native (recommended)* takes a click), so a stray Enter there starts no download. In Co-site an Enter in
+**Isolation** that leaves its figure as it was keeps a per-pair matrix
+adopted with *From NEC2 matrix…* (§6l, step 2).
+
 ⚠ **The number comes from your own machine's measured history, not a
 formula.** A cost model gives the *shape* of a problem — NEC2 is O(N³) in
 segments, openEMS is timesteps × cells — but never a duration, because the
@@ -2422,7 +2627,10 @@ the converter runs inside the distro, out of reach of a process-tree stop,
 so it is also stopped there by name — not yet measured), and so is a step of
 Solver Setup's Build… when you press Abort build or close the wizard and
 answer Yes — the wizard then waits (up to 7 seconds) until the build has
-stopped. On Linux
+stopped. Close (or Esc) only puts the wizard away and the build runs on; if
+you then quit FreeCAD, the build is stopped the same way, without a question
+(until 2026-11-25 it was left running: FreeCAD 0.21 asked, exited whatever
+the answer, and the default answer was No; FreeCAD 1.1 did not ask at all). On Linux
 and macOS, Ctrl-C in a terminal FreeCAD was started from reaches the solver
 directly, as it always has (the solver runs in FreeCAD's own process group);
 on Windows solvers run without a console, so it does not. OpenFOAM's CFD
@@ -2532,6 +2740,7 @@ platform-aware and shows Windows-specific guidance when run on native Windows.
 | EMStudio missing from workbench list | Symlink in the wrong Mod dir — FreeCAD ≥1.1 uses `~/.local/share/FreeCAD/v1-1/Mod/` |
 | "solver not found", or a solver you installed shows MISSING | Run **Detect / Install Solvers** and follow its install hint. If the solver is installed where EMStudio does not search, use that row's **Browse…** and pick the program itself (v1.15.0); a refusal says why. If a row says "Your saved path … is not being used", the saved file moved or was deleted — **Clear** it or Browse… again |
 | "could not start …: [Errno 2] No such file or directory" for a solver Solver Setup shows as found | The solver was found through a relative path: an `EMSTUDIO_…` variable, an EMStudio path preference (FreeCAD's **Tools ▸ Edit parameters**, `BaseApp/Preferences/Mod/EMStudio`), or a `PATH` entry that does not start at the top of the disk. Fixed in v1.15.0 (every solver path except OpenFOAM's is now made absolute); update EMStudio, or on an older one give the full path |
+| Elmer stops with "ElmerGrid not found (needed to convert gmsh meshes)", or Solver Setup's Elmer row says "⚠ No ElmerGrid beside this ElmerSolver or on PATH" | ElmerGrid comes with Elmer and is looked for beside the ElmerSolver in use, then on `PATH`. If you saved an ElmerSolver with Browse…, Clear it or Browse… to one with ElmerGrid in the same folder; otherwise reinstall Elmer. A row saying "runs use …/ElmerGrid (on PATH)" names an ElmerGrid from another folder — make sure it is the same Elmer |
 | openEMS runs but no plots | Check Report view; the working dir path is printed there |
 | openEMS fails at once under the Linux FreeCAD AppImage with "No module named encodings" | Fixed in v1.14.0 — openEMS's Python inherited the AppImage's `PYTHONHOME`; update EMStudio. (Measured with the 1.1.4 AppImage's `--console`; the GUI AppImage starts through the same launcher) |
 | NEC2: "not straight" error | NEC2 needs line segments; curved wires come in a later phase |

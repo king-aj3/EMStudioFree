@@ -19,14 +19,9 @@ _GROUP = "EMStudio"
 #: Winding-axis choices. The VECTOR each maps to lives in AXIS_VECTORS so the
 #: solver layer never re-parses the label.
 AXES = ["+X", "+Y", "+Z"]
-AXIS_VECTORS = {"+X": (1.0, 0.0, 0.0),
-                "+Y": (0.0, 1.0, 0.0),
-                "+Z": (0.0, 0.0, 1.0)}
-
-
-def axis_vector(obj):
-    """The coil's winding axis as a unit vector; +Z for documents predating it."""
-    return AXIS_VECTORS.get(getattr(obj, "Axis", "+Z"), (0.0, 0.0, 1.0))
+# The axis table lives with the plain model (a run's copy reads it without
+# FreeCAD); kept importable from here under its old names.
+from emstudio.model.coil import AXIS_VECTORS, axis_vector  # noqa: E402,F401
 
 
 class Coil:

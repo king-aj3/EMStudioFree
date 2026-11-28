@@ -12,10 +12,11 @@ import math
 import os
 import re
 
+from emstudio.model import snapshot
 from emstudio.post.sparams import (NonFiniteResultError, SweepResult,
                                    require_finite)
 from emstudio.setup import solvers as solver_setup
-from emstudio.solvers import progress
+from emstudio.solvers import console, progress
 from emstudio.solvers.base import (GRID_PREFIX, SolverError, SolverJob,
                                    foreign_python_env, make_workdir)
 
@@ -343,6 +344,105 @@ class _DeckWatch(object):
                 crit=crit))
 
 
+def _note_directivity(result, solver):
+    """Say in the result WHICH patterns are directivity, not gain, and why.
+
+    The deck reports directivity (``eta_rad`` NaN in its far-field meta) where
+    it cannot measure the radiation efficiency, and prints why — but only to
+    the Report view, so the results dialog showed such a pattern under a
+    "Gain" title with nothing on screen to say otherwise. Three cases, from the
+    deck's own numbers, ONE line each listing every such frequency (an
+    11-pattern sweep must not bury the banner under eleven):
+
+    * the port accepted less of the incident power than this run measures the
+      efficiency from (writer.accepted_floor) — a NOTE, first among the notes
+      (the banner shows four): expected at a badly matched band edge;
+    * the efficiency came out outside 0..1.05 although the port accepted
+      enough — a WARNING: the port's numbers are not the accepted power there;
+    * the radiated power is not positive (or the directivity is NaN) — a
+      WARNING that the pattern is not even a directivity: noise, usually where
+      the pulse has almost no energy. ⚠ Never the benign note (review,
+      2026-11-08): a low share there says nothing about why it is NaN.
+    """
+    from . import writer
+
+    floor = writer.accepted_floor(solver)
+    db = float(getattr(solver, "EndCriteriaDB", -40.0))
+    low, failed, dead = [], [], []
+    for ff in getattr(result, "farfields", None) or ():
+        m = getattr(ff, "meta", None) or {}
+        eta = m.get("eta_rad")
+        if eta is None or eta == eta:
+            continue
+        acc, d_dbi = m.get("accepted_frac"), m.get("directivity_dbi")
+        p_rad, p_acc = m.get("p_rad_w"), m.get("p_acc_w")
+        if d_dbi is None or d_dbi != d_dbi or p_rad is None or not (p_rad > 0):
+            dead.append(ff.freq)
+        elif acc is not None and not (acc >= floor):
+            low.append((ff.freq, acc))
+        else:
+            failed.append((ff.freq, (p_rad / p_acc) if p_acc else float("nan")))
+    if low:
+        _add_meta_line(result, "notes", (
+            "EMStudio: NOTE - the pattern{s} at {fl} {v} DIRECTIVITY, not gain: "
+            "the port accepts only {al} of the incident power there, below the "
+            "{fp:.3g} % this run measures radiation efficiency from (EndCriteriaDB "
+            "{db:g} dB). The true gain is at or below it; each 20 dB deeper "
+            "EndCriteriaDB lowers that share tenfold.").format(
+                s="s" if len(low) > 1 else "", v="are" if len(low) > 1 else "is",
+                fl=_freq_list([f for f, _a in low]),
+                al=_items([_share(a) for _f, a in low]),
+                fp=100.0 * floor, db=db), first=True)
+    if failed:
+        _add_meta_line(result, "warnings", (
+            "EMStudio: WARNING - the pattern{s} at {fl} {v} DIRECTIVITY, not "
+            "gain: the radiated and accepted power there give no efficiency "
+            "between 0 and 1.05 (P_rad/P_acc = {r}), so none was applied. The "
+            "true gain is at or below it.").format(
+                s="s" if len(failed) > 1 else "", v="are" if len(failed) > 1 else "is",
+                fl=_freq_list([f for f, _r in failed]),
+                r=_items(["{0:.3g}".format(r) for _f, r in failed])))
+    if dead:
+        _add_meta_line(result, "warnings", (
+            "EMStudio: WARNING - the pattern{s} at {fl} {v} not a valid "
+            "directivity either: the radiated power the far-field transform "
+            "found there is not positive — noise, usually where the excitation "
+            "pulse has almost no energy. Ignore {it}.").format(
+                s="s" if len(dead) > 1 else "", v="are" if len(dead) > 1 else "is",
+                fl=_freq_list(dead), it="them" if len(dead) > 1 else "it"))
+
+
+#: Frequencies a directivity note lists before it says "...".
+_LIST_MAX = 6
+
+
+def _items(texts):
+    """At most :data:`_LIST_MAX` items, comma-separated, then ``...``."""
+    return ", ".join(texts[:_LIST_MAX]) + (", ..." if len(texts) > _LIST_MAX else "")
+
+
+def _freq_list(freqs):
+    """``"1.44, 1.68 GHz"`` — at most :data:`_LIST_MAX`, then ``...``."""
+    return _items(["{0:.4g}".format(f / 1e9) for f in freqs]) + " GHz"
+
+
+def _share(acc):
+    """An accepted share as a percentage; ``nan %`` says the port saw no power."""
+    return "{0:.2g} %".format(100.0 * acc)
+
+
+def _add_meta_line(result, key, text, first=False):
+    """One line into ``result.meta[key]``, once; ``first`` puts it ahead of the
+    others (the results banner shows four of each kind before counting)."""
+    items = result.meta.setdefault(key, [])
+    if text in items:
+        return
+    if first:
+        items.insert(0, text)
+    else:
+        items.append(text)
+
+
 def _load_labels(loads):
     """{load number: the user's label} from loads_info.json, or {}."""
     out = {}
@@ -415,11 +515,12 @@ def _nan_message(nan, label, loads):
 
 
 #: Re-exported for every existing caller. The implementation LIVES in
-#: ``emstudio.setup.solvers`` because that module is FreeCAD-free, and this one
-#: is not: importing it drags in ``writer`` -> ``objects.analysis`` ->
-#: ``import FreeCAD``. A gate that only wants to ask "is openEMS available?"
-#: must be able to do so without FreeCAD, or it cannot skip cleanly — which is
-#: exactly why four openEMS gates were failing instead of skipping.
+#: ``emstudio.setup.solvers``, which is FreeCAD-free: a gate that only wants to
+#: ask "is openEMS available?" must be able to do so without FreeCAD, or it
+#: cannot skip cleanly — which is exactly why four openEMS gates were failing
+#: instead of skipping. (Until 2026-11-02 this package itself pulled FreeCAD in,
+#: ``writer`` -> ``objects.analysis``; it no longer does — the writer reads a
+#: run's copy — but the lookup stays where it cannot come back.)
 find_openems_python = solver_setup.find_openems_python
 
 
@@ -831,8 +932,8 @@ def _load_readout_outputs(result, workdir, n_ports=1):
     else:
         result.meta.setdefault("notes", []).append(note)
         try:
-            import FreeCAD
-            FreeCAD.Console.PrintMessage("EMStudio: " + note + "\n")
+            # FreeCAD's Report view, or a FreeCAD-free program's (``console.say``).
+            console.say("EMStudio: " + note + "\n")
         except Exception:                                    # noqa: BLE001
             pass                    # a broken log sink must not fail a solve
     try:
@@ -941,6 +1042,8 @@ def run(analysis, solver, workdir=None, line_callback=None, full_smatrix=False):
     genuinely N simulations and roughly N times the time — required for a
     .sNp, because no assumption recovers Skk from a port-1 solve.
     """
+    # The deck is written from a copy taken now, never the live document.
+    analysis, solver = snapshot.take(analysis, solver)
     python = find_openems_python()
     if not python:
         info = solver_setup.find_backend("openems")
@@ -1049,6 +1152,8 @@ def run(analysis, solver, workdir=None, line_callback=None, full_smatrix=False):
                 "p_acc_w": float(row[3]),
                 "p_rad_w": float(row[4]),
             })
+            if len(row) > 5:            # decks since 2026-11-08 (writer.accepted_floor)
+                m["accepted_frac"] = float(row[5])
             return m
 
         # PatternFrequencies > 1 writes farfield_port_<n>_<k>.csv per frequency
@@ -1079,6 +1184,7 @@ def run(analysis, solver, workdir=None, line_callback=None, full_smatrix=False):
         else:
             result.farfield = default_ff
             result.farfields = [default_ff]
+        _note_directivity(result, solver)
 
     # optional transmission S-parameters (multi-port): sparam_<to>_<from>.csv
     import glob

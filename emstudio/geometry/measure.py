@@ -9,10 +9,15 @@ mesher asks, and importing it from there drags
 ``import FreeCAD``. The Elmer mesh-size default needs the same number, and a
 validation gate needs to check it without FreeCAD present.
 
-FreeCAD-free by construction: the only interface used is ``.Volume`` and
-``.Area`` on whatever object is passed, so a plain stub works in tests.
+FreeCAD-free by construction: the only questions asked are the geometry
+kernel's ``volume`` and ``area``. FreeCAD's backend answers them with the
+plain ``.Volume`` / ``.Area`` reads this module made before the move (and
+imports no FreeCAD to do it), so a stub exposing those two still works in the
+plain-python gates.
 """
 from __future__ import annotations
+
+from emstudio.geometry import kernel
 
 
 def min_feature_mm(shape=None, mesh=None, bbox=None):
@@ -38,12 +43,12 @@ def min_feature_mm(shape=None, mesh=None, bbox=None):
     vol = area = 0.0
     if shape is not None:
         try:
-            vol, area = float(shape.Volume), float(shape.Area)
+            vol, area = float(kernel.volume(shape)), float(kernel.area(shape))
         except Exception:                                    # noqa: BLE001
             vol = area = 0.0
     elif mesh is not None:
         try:
-            vol, area = abs(float(mesh.Volume)), float(mesh.Area)
+            vol, area = abs(float(kernel.volume(mesh))), float(kernel.area(mesh))
         except Exception:                                    # noqa: BLE001
             vol = area = 0.0
     if vol > 0.0 and area > 0.0:

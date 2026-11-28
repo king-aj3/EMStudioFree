@@ -24,7 +24,10 @@ patch, the IFA and the PIFA.
   one-line printable rationale (the "AI" transparency requirement).
 * **Synthesized geometry is editable**: the length spinbox carries a
   synthesized/edited badge + Reset (any synthesis input change
-  re-synthesizes); "Length → f₀" is the cheap inverse.
+  re-synthesizes — a change of the FIGURE a box shows: an Enter that leaves
+  f0, Ø and K as they were keeps a typed length, since 11-22, and since
+  11-23 after a step too, though Qt can leave a stepped value a hair off
+  the figure shown — HELP); "Length → f₀" is the cheap inverse.
 * **Verify** runs the design through the PRODUCTION writer off-thread
   (``run_generic_gui``) and reports predicted-vs-achieved. The button renames
   itself to the engine the current family actually uses — NEC2 for
@@ -49,7 +52,13 @@ from __future__ import annotations
 
 import math
 
-from PySide import QtWidgets
+try:
+    from PySide import QtGui, QtWidgets
+except ImportError:
+    # ``PySide`` is FreeCAD's own wrapper module; outside FreeCAD the same
+    # names come from PySide6. Inside FreeCAD the try always succeeds (0.21's
+    # wrapper over PySide2, 1.x's over PySide6), so nothing there changes.
+    from PySide6 import QtGui, QtWidgets
 
 import matplotlib
 
@@ -169,6 +178,15 @@ class ElementDesignerDialog(QtWidgets.QDialog):
 
         self._updating = False
         self._length_edited = False
+        #: What _synthesis_inputs() returned — the inputs as the boxes showed
+        #: them — when _recalc's wire branch made the CURRENT wire design
+        #: (None before the first): a typed Length is thrown away only once
+        #: the inputs have moved off it.
+        self._wire_inputs = None
+        #: The Length box's value as _recalc last WROTE it (read back, so
+        #: rounded to the box's 6 decimals): while the length is still the
+        #: synthesized one, a re-emission of exactly this is not an edit.
+        self._length_synth = None
         self._design = None
         self._yagi_design = None
         self._patch_design = None
@@ -177,6 +195,17 @@ class ElementDesignerDialog(QtWidgets.QDialog):
         self._ifa_design = None
         self._pifa_design = None
         self._rec = None
+        #: A service preset's note and the Requirements it filled, held so
+        #: that Recommend family can keep the note above its ranking while
+        #: those Requirements still stand — see _recommend.
+        self._preset_note = None
+        #: True only while Length → f₀ sets the f0 box — see _length_to_f0.
+        self._keeping_length = False
+        #: What a Verify left: its result (Show in 3-D draws its pattern) and
+        #: the inputs it was made from (_verify_inputs) — None when none is
+        #: held. _verify_stale lets go of both once the design has moved on.
+        self._verify_result = None
+        self._verify_made_from = None
         self._verify_docname = None
         #: The current verify document's Uid, beside its name: a name alone
         #: can belong to a later document (see _close_doc_named).
@@ -321,8 +350,6 @@ class ElementDesignerDialog(QtWidgets.QDialog):
         self.rec_view = QtWidgets.QPlainTextEdit()
         self.rec_view.setReadOnly(True)
         self.rec_view.setMaximumHeight(150)
-        from PySide import QtGui
-
         self.rec_view.setFont(QtGui.QFont("Monospace"))
         self.rec_view.setPlaceholderText(
             "Ranked element families with rationale appear here.")
@@ -347,8 +374,25 @@ class ElementDesignerDialog(QtWidgets.QDialog):
         # NEC2 for wire/Yagi, openEMS for the patch.
         self.verify_btn = QtWidgets.QPushButton("Verify with NEC2")
         self.verify_btn.clicked.connect(self._verify)
+        # Not auto-default: Enter never presses Verify, even with the focus on
+        # it. ⚠ WHY (found 11-20): a click gives a push button the focus
+        # (Linux, Windows), and Qt makes a focused auto-default button the
+        # dialog's default while it has it — so right after a Verify the next
+        # Enter, pressed for something else, built another scratch document
+        # and asked for another solve (NEC-2, or minutes of openEMS), at once
+        # where the estimate box is muted (measured). Turned off, that Enter
+        # goes to whatever the dialog's default is (today Qt's own pick,
+        # Recommend family, which only ranks); Space or a click still
+        # verifies.
+        self.verify_btn.setAutoDefault(False)
         self.accept_btn = QtWidgets.QPushButton("Accept && Generate")
         self.accept_btn.clicked.connect(self._accept_generate)
+        # Not auto-default (found 11-21): a click focuses a push button (Linux,
+        # Windows) and Qt makes a focused auto-default button the default, so
+        # Enter after Accept & Generate built a SECOND copy of the antenna in
+        # the document (measured: 5 -> 10 objects; a Yagi 11 -> 21). Enter now
+        # goes to Recommend family; Space or a click still builds.
+        self.accept_btn.setAutoDefault(False)
         self.report_btn = QtWidgets.QPushButton("PDF Report…")
         self.report_btn.setToolTip(
             "Save a build report (design summary + dimensioned sketch + "
@@ -361,6 +405,7 @@ class ElementDesignerDialog(QtWidgets.QDialog):
             "balloon — rotate, pan and zoom with the standard navigation, "
             "toggle it with the spacebar. Needs a Verify run first.")
         self.show3d_btn.clicked.connect(self._show_in_3d)
+        self.show3d_btn.setAutoDefault(False)   # Enter after it added another balloon (see accept_btn)
         act_row.addWidget(self.verify_btn)
         act_row.addWidget(self.accept_btn)
         act_row.addWidget(self.report_btn)
@@ -468,6 +513,19 @@ class ElementDesignerDialog(QtWidgets.QDialog):
         self.finished.connect(lambda _r: self._close_verify_doc())
 
         self._family_changed()
+        # Recommend family is the dialog's DEFAULT — the one Enter presses from
+        # an input. It was already Qt's own pick (the first auto-default
+        # button in the focus chain); made explicit 11-21 so no button can
+        # take the role: it ranks the families into the pane (0.4 ms), touches
+        # nothing else, and applies the requirement inputs that do not
+        # recompute live. ⚠ HERE, at the end, not where the button is made:
+        # setDefault makes a button the dialog's MAIN default only once it
+        # sits under the dialog, and this one is made inside the requirements
+        # box, which joins the dialog later. Called there it registered nothing
+        # and set the button's flag, so Qt's own pick at show time did nothing
+        # either: no main default at all, and the first auto-default button
+        # to take the focus (PDF Report…) kept the role for good (11-21).
+        self.rec_btn.setDefault(True)
 
     # ================= page builders =================
     def _build_wire_page(self):
@@ -491,6 +549,10 @@ class ElementDesignerDialog(QtWidgets.QDialog):
         self.kcustom = QtWidgets.QDoubleSpinBox()
         self.kcustom.setDecimals(4)
         self.kcustom.setRange(0.85, 1.0)
+        # One arrow press is 0.01 (2026-11-25): Qt's own step is 1.0, which
+        # on a 0.85-1.0 box threw K to an end of its range at the first
+        # press. Published K charts differ by about that much.
+        self.kcustom.setSingleStep(0.01)
         self.kcustom.setValue(0.95)
         self.kcustom.setEnabled(False)
         self.kmode.currentIndexChanged.connect(
@@ -900,6 +962,21 @@ class ElementDesignerDialog(QtWidgets.QDialog):
     def _wire_d_m(self):
         return self.wire_dia.value() * 1e-3
 
+    @staticmethod
+    def _figure(box):
+        """A spin box's value as the box shows it: at its own decimals."""
+        # ⚠ WHY (measured 2026-11-23 on Qt 5.15.13 and 6.8.3): Qt adds a
+        # step — an arrow key, Page Up/Down (10 steps), a wheel notch, the
+        # box's own arrows — in plain floating point and never rounds the
+        # sum, so a step that crosses a power of two can leave the value a
+        # hair off the figure the box shows (127.0003 MHz stepped up holds
+        # 128.00029999999998, shown 128.0003), and an Enter re-reads the
+        # text: 128.0003, another float. Python's round() is the correctly
+        # rounded figure, the same float as the box's text read back; the
+        # two could differ only at an exact tie, half a unit in the last
+        # place, and a step lands within parts in 1e16 of a figure.
+        return round(box.value(), box.decimals())
+
     # ================= service presets =================
     @staticmethod
     def _fill_freq_widgets(freq_spin, unit_combo, f_hz):
@@ -931,10 +1008,24 @@ class ElementDesignerDialog(QtWidgets.QDialog):
         self.polar.setCurrentIndex(pol_idx if pol_idx >= 0 else 0)
         pat_idx = self.pattern.findData(row["pattern"])
         self.pattern.setCurrentIndex(pat_idx if pat_idx >= 0 else 0)
+        note = "{0}\n\n{1}\n\nRegion: {2}".format(
+            row["label"], row["note"], row["region_note"])
         self.rec_view.setPlainText(
-            "{0}\n\n{1}\n\nRegion: {2}\n\nNow hit 'Recommend family' (or "
-            "design directly).".format(row["label"], row["note"],
-                                       row["region_note"]))
+            note + "\n\nNow hit 'Recommend family' (or design directly).")
+        self._preset_note = (note, self._preset_inputs())
+
+    def _preset_inputs(self):
+        """The Requirements a service preset fills, as the boxes SHOW them
+        (a spin box at its own decimals): what a held preset note is about."""
+        return (self.preset.currentData(),
+                round(self.freq.value(), self.freq.decimals()),
+                self.freq_unit.currentText(),
+                round(self.band_top.value(), self.band_top.decimals()),
+                # (its unit only while there is a band top: at 0 — a spot
+                # service — the unit says nothing, and no preset sets it)
+                self.band_top_unit.currentText()
+                if self.band_top.value() > 0.0 else None,
+                self.polar.currentData(), self.pattern.currentData())
 
     # ================= recommender =================
     def _band_top_hz(self):
@@ -971,6 +1062,17 @@ class ElementDesignerDialog(QtWidgets.QDialog):
                 text += ("\n\n'{0}' ships in slice {1} — the best AVAILABLE "
                          "family today is '{2}'.".format(
                              top["label"], top["ships_in"], avail["label"]))
+        # A service preset's note stays ABOVE the ranking while the
+        # Requirements it filled still stand (2026-11-25). Recommend family
+        # is this dialog's default button, so every Enter typed in an input
+        # pressed it, and the ranking replaced the note the preset had just
+        # shown — its source, its caveat, its region. Once the frequency,
+        # the band, the polarisation or the pattern has been changed the
+        # note is about another service's numbers, and it goes.
+        if self._preset_note and self._preset_note[1] == self._preset_inputs():
+            text = "{0}\n\n{1}".format(self._preset_note[0], text)
+        else:
+            self._preset_note = None
         self.rec_view.setPlainText(text)
         self.rec_use_btn.setEnabled(top is not None)
 
@@ -1031,17 +1133,74 @@ class ElementDesignerDialog(QtWidgets.QDialog):
         self.report_btn.setEnabled(can_solve)
         self._recalc()
 
+    def _synthesis_inputs(self):
+        """What _synthesize reads, as the boxes show it: (f in Hz, conductor
+        Ø in m, wire kind, K argument) — so the K box counts only while K
+        mode is Custom. Each box at its own decimals (_figure), never its
+        raw value: this is what _synthesis_input_changed compares, and a
+        step can leave a box a hair off the figure an Enter re-reads. The
+        design is still made from the raw values (_synthesize), so no number
+        moves — this decides only whether a typed Length stays."""
+        mult = {"Hz": 1.0, "kHz": 1e3, "MHz": 1e6,
+                "GHz": 1e9}[self.freq_unit.currentText()]
+        k = self._k_arg()
+        if self.kmode.currentData() == "custom":
+            # Rounded too: K steps by 0.01 since 2026-11-25 (Qt's default
+            # 1.0 clamped every step to an end of the range until then), and
+            # a step can leave the box a hair off the figure it shows, as in
+            # f0 and Ø.
+            k = self._figure(self.kcustom)
+        return (self._figure(self.freq) * mult,
+                self._figure(self.wire_dia) * 1e-3, self._wire_kind(), k)
+
     def _synthesis_input_changed(self, *_a):
-        self._length_edited = False
+        # A typed Length goes only when an input the synthesis reads has
+        # really moved. ⚠ WHY (found 11-21, fixed 11-22, measured on Qt
+        # 5.15.13 and 6.8.3): a spin box re-emits valueChanged on Return or
+        # the keypad's Enter with its value UNCHANGED (keyboard tracking on,
+        # Qt re-reads the text and emits it), so an Enter in f0, Conductor Ø
+        # or the K box put a typed 0.5 m back to the synthesized 0.474671 m —
+        # and Accept & Generate built that. Compared with the inputs the
+        # current wire design was made from (recorded where _recalc makes
+        # it), never with the last emission: f0 and Ø sit in the Requirements
+        # box every family shares, so a real change made on another family's
+        # page — where the wire branch does not run — still differs from
+        # them and still throws the Length away, as the module's rule says.
+        # And each box at its own decimals (_synthesis_inputs; found 11-22,
+        # fixed 11-23): after a step that crossed a power of two the box
+        # could hold a hair off the figure it showed, the Enter re-read the
+        # figure, and an exact compare called that a change — the same
+        # Length lost, measured on both Qts after every kind of step in f0
+        # and Ø. Never a tolerance: the smallest real change is one unit in
+        # a box's last decimal, which this still sees where a relative
+        # tolerance would not (145000.0000 -> 145000.0001 kHz is 7e-10 apart,
+        # under math.isclose's default 1e-9).
+        if (self._synthesis_inputs() != self._wire_inputs
+                and not self._keeping_length):
+            self._length_edited = False
+        # ALWAYS recompute, even with the wire inputs back where they were:
+        # the other families read these boxes too (f0 300 -> 144 -> 300 MHz
+        # on the Yagi page must leave the Yagi at 300).
         self._recalc()
 
     def _length_changed(self, *_a):
         if self._updating:
             return
+        # Not an edit when an untouched synthesized length comes back as it
+        # was: Enter in the Length box re-emits too (above), and that alone
+        # marked it "edited" — the badge, the predicted read-out, the PDF
+        # report and Verify's read-out. EXACT, never a tolerance: the box
+        # keeps 6 decimals, so the smallest real edit is 1e-6 m, and
+        # 0.474672 - 0.474671 is 9.99999999973e-07 in floats (under 1e-6).
+        if (not self._length_edited
+                and self.length.value() == self._length_synth):
+            return
         self._length_edited = True
         self.badge.setText("edited")
         self.badge.setStyleSheet("QLabel { color: #d38b2b; }")
         self._refresh_predicted()
+        # a typed Length is the design Verify solves — never through _recalc
+        self._verify_stale()
 
     def _reset_length(self):
         self._length_edited = False
@@ -1051,8 +1210,19 @@ class ElementDesignerDialog(QtWidgets.QDialog):
         """Inverse: the frequency at which THIS length is the design length —
         f0 = K·(electrical fraction)·c / L. In "curve" K mode K depends on f,
         so solve the fixed point f0 = K(f0)·frac·c/L (a few iterations) — that
-        keeps the result self-consistent with the resynthesis it triggers, so
-        the typed length is not silently shifted."""
+        keeps the result self-consistent with the resynthesis it triggers.
+        A length that was TYPED stays the typed one (since 2026-11-25): the
+        f0 box keeps 4 decimals in the unit it shows, so the f0 it can hold
+        is not exactly this length's — the length synthesized there would be
+        off by up to about 0.00005 / (f0 in that unit), relative (measured
+        11-22 with the wire engine, K 0.95, MHz: 10 m -> 10.000029 m, but
+        10 km -> 10028.27 m at f0 0.0142, +0.28 %) — and until then that
+        synthesized length replaced the typed one. Accept & Generate builds
+        the typed length; the read-out shows it as the EDITED length beside
+        the synthesized one, as for any typed length. A length whose
+        frequency the f0 box cannot hold in the unit it shows is refused in
+        words, nothing changed: clamped to the box's end, f0 would not be
+        this length's frequency at all."""
         from emstudio.antenna import wire_elements as we
 
         design = self._design
@@ -1068,7 +1238,30 @@ class ElementDesignerDialog(QtWidgets.QDialog):
             f0 = we._resolve_k(f0, d, k_arg) * frac * C0 / L
         mult = {"Hz": 1.0, "kHz": 1e3, "MHz": 1e6,
                 "GHz": 1e9}[self.freq_unit.currentText()]
-        self.freq.setValue(f0 / mult)  # → _synthesis_input_changed → recalc
+        if not self.freq.minimum() <= f0 / mult <= self.freq.maximum():
+            # The box would clamp it, and the typed length would then stand
+            # beside an f0 that is not its own (0.5 m in Hz: 2.85e8 Hz
+            # against a box that ends at 1e6). Said, and nothing changed.
+            QtWidgets.QMessageBox.information(
+                self, "Length → f₀",
+                "This length's design frequency is {0:.6g} {1}, outside what "
+                "the f0 box holds in {1} ({2:g} to {3:g}). Choose another "
+                "unit for f0 and press Length → f₀ again.".format(
+                    f0 / mult, self.freq_unit.currentText(),
+                    self.freq.minimum(), self.freq.maximum()))
+            return
+        # The TYPED length is kept (2026-11-25): f0 moves to the frequency
+        # this length is the design length for, and the length stays the
+        # one typed — "edited", as it was. Until then the resynthesis the
+        # new f0 triggers replaced it with the length synthesized at the
+        # f0 box's 4 decimals: 10 km came back as 10028.27 m, and Accept &
+        # Generate built that. A length that was never typed is the
+        # synthesized one already, and stays so.
+        self._keeping_length = self._length_edited
+        try:
+            self.freq.setValue(f0 / mult)  # → _synthesis_input_changed → recalc
+        finally:
+            self._keeping_length = False
 
     def _synthesize(self):
         """Run the E1 engine for the current wire type. Returns the design
@@ -1099,6 +1292,13 @@ class ElementDesignerDialog(QtWidgets.QDialog):
         return design
 
     def _recalc(self):
+        try:
+            self._recalc_design()
+        finally:
+            # whatever the recompute did, a Verify of another design goes
+            self._verify_stale()
+
+    def _recalc_design(self):
         from emstudio.antenna import band_picker
 
         f = self._freq_hz()
@@ -1160,10 +1360,14 @@ class ElementDesignerDialog(QtWidgets.QDialog):
             return
         self._design = design
         self._design_f0 = f
+        self._wire_inputs = self._synthesis_inputs()
         if not self._length_edited:
             self._updating = True
             self.length.setValue(design["length_m"])
             self._updating = False
+            # what the box holds NOW, read back: it rounds to its 6 decimals
+            # (0.4746713918 m is held as 0.474671) and clamps to its range
+            self._length_synth = self.length.value()
             self.badge.setText("synthesized")
             self.badge.setStyleSheet("QLabel { color: #2b8cff; }")
 
@@ -2015,6 +2219,90 @@ class ElementDesignerDialog(QtWidgets.QDialog):
         return uid is not None and (uid == self._verify_docuid
                                     or uid in self._verify_live)
 
+    #: family -> the Requirements-box inputs its design reads besides f0
+    #: (the others there only steer Recommend family). A family that can be
+    #: verified and is missing here is a KeyError in _verify_inputs.
+    _VERIFY_SHARED = {"wire": ("wire_dia",), "yagi": ("wire_dia",),
+                      "lpda": ("wire_dia", "band_top", "band_top_unit"),
+                      "patch": (), "ifa": (), "pifa": ()}
+
+    def _verify_inputs(self):
+        """What a Verify of the design on screen is made from, as the boxes
+        show it: the family, f0, the Requirements inputs that family's
+        design reads (_VERIFY_SHARED) and EVERY number and choice on the
+        family's own page — taken from the page itself, so a spin box, a
+        choice or a tick box added to a page counts without being listed
+        anywhere (another kind of input must be added HERE). Each number at
+        its box's decimals, never the raw value: a step can leave a box a
+        hair off the figure it shows and the next Enter re-reads the figure
+        (_synthesis_inputs) — that is no change of design. For a wire also
+        whether the Length is an edit: the read-out says so. Not the
+        patch's substrate preset: it only fills er and h, which count
+        themselves — picking the laminate already typed in is no change,
+        and a patch Verify is minutes of openEMS."""
+        fam = self.family.currentData()
+        if fam not in self._VERIFY_SHARED:
+            return (fam,)       # no Verify for this family: nothing to hold
+        page = self.pages.widget(self._PAGE_INDEX[fam])
+        boxes = [self.freq, self.freq_unit]
+        boxes += [getattr(self, n) for n in self._VERIFY_SHARED[fam]]
+        boxes += page.findChildren(QtWidgets.QAbstractSpinBox)
+        boxes += [w for w in page.findChildren(QtWidgets.QComboBox)
+                  if w is not self.patch_preset]
+        boxes += [w for w in page.findChildren(QtWidgets.QAbstractButton)
+                  if w.isCheckable()]
+        out = [fam, self._length_edited if fam == "wire" else None]
+        for w in boxes:
+            if isinstance(w, QtWidgets.QDoubleSpinBox):
+                out.append(round(w.value(), w.decimals()))
+            elif isinstance(w, QtWidgets.QSpinBox):
+                out.append(w.value())
+            elif isinstance(w, QtWidgets.QComboBox):
+                out.append(w.currentIndex())
+            elif isinstance(w, QtWidgets.QAbstractButton):
+                out.append(w.isChecked())
+            else:
+                out.append(w.text())    # any other spin box: what it shows
+        return tuple(out)
+
+    def _hold_verify(self, result, message, made_from):
+        """A Verify ended well: keep its result (Show in 3-D draws its
+        pattern), show its read-out — ``message()`` writes it — and record
+        the inputs it was made from, as they were when its model was built,
+        so a design changed while it ran is told apart at once. The result
+        is held BEFORE the read-out is written, as it always was: a
+        read-out that cannot be written must not cost a finished solve its
+        pattern."""
+        self._verify_result = result
+        self._verify_made_from = made_from
+        self.show3d_btn.setEnabled(
+            getattr(result, "farfield", None) is not None)
+        self.verify_view.setPlainText(message())
+        self.tabs.setCurrentWidget(self.verify_view)
+        self._verify_stale()
+
+    def _verify_stale(self):
+        """Let go of a held Verify once the design on screen is no longer
+        the one it solved. ⚠ Until 2026-11-25 nothing did: after a Verify at
+        300 MHz and f0 set to 150 MHz the Verify tab still read the 300 MHz
+        solve as if it were this design's, and Show pattern in 3-D view drew
+        the 300 MHz pattern around whatever the document then held. The
+        result goes, Show greys out (with no result its slot returns without
+        a word) and the tab says why. ONLY on a real change — the inputs as
+        the boxes show them against the ones the Verify was made from: every
+        Enter in an input comes through here with nothing changed, and a
+        Verify can be minutes of openEMS."""
+        if (self._verify_made_from is None
+                or self._verify_inputs() == self._verify_made_from):
+            return
+        self._verify_made_from = None
+        self._verify_result = None
+        self.show3d_btn.setEnabled(False)
+        self.verify_view.setPlainText(
+            "(The design changed after the last Verify, so its read-out and "
+            "its 3-D pattern were let go: they described the design before "
+            "the change. Verify again to solve the design on screen.)")
+
     def _build_verify_analysis(self, doc):
         """Build the current design in ``doc`` (called on the GUI thread)."""
         from emstudio.objects import query
@@ -2167,6 +2455,8 @@ class ElementDesignerDialog(QtWidgets.QDialog):
             label = "NEC2, " + self.wtype.currentText()
         design["f0_hz"] = f0
         kind = self._wire_kind()
+        # the inputs THIS run's model was built from (_hold_verify)
+        made_from = self._verify_inputs()
 
         def run_fn(_a, _s, cb):
             if fam in ("patch", "ifa", "pifa"):
@@ -2237,20 +2527,19 @@ class ElementDesignerDialog(QtWidgets.QDialog):
 
         def on_success(result):
             self._verify_ended(docname, docuid)
+
+            def message():
+                if fam == "yagi":
+                    return self._verify_message_yagi(result, design)
+                if fam == "patch":
+                    return self._verify_message_patch(result, design)
+                if fam == "lpda":
+                    return self._verify_message_lpda(result, design)
+                return self._verify_message(result, design, kind)
+
             # Retained so the pattern can be shown in the 3-D view; the message
-            # below is a read-out, not the only thing the run is good for.
-            self._verify_result = result
-            self.show3d_btn.setEnabled(getattr(result, "farfield", None) is not None)
-            if fam == "yagi":
-                msg = self._verify_message_yagi(result, design)
-            elif fam == "patch":
-                msg = self._verify_message_patch(result, design)
-            elif fam == "lpda":
-                msg = self._verify_message_lpda(result, design)
-            else:
-                msg = self._verify_message(result, design, kind)
-            self.verify_view.setPlainText(msg)
-            self.tabs.setCurrentWidget(self.verify_view)
+            # is a read-out, not the only thing the run is good for.
+            self._hold_verify(result, message, made_from)
 
         from emstudio.ui import run_gui
 
@@ -2281,7 +2570,7 @@ class ElementDesignerDialog(QtWidgets.QDialog):
 
     def _show_in_3d(self):
         """Load the verified element pattern into FreeCAD's 3-D view."""
-        result = getattr(self, "_verify_result", None)
+        result = self._verify_result
         ff = getattr(result, "farfield", None) if result is not None else None
         if ff is None:
             return

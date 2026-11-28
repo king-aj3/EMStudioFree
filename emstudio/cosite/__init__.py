@@ -9,9 +9,9 @@ package holds:
   product frequencies + levels via intercept points, receiver desensitization,
   broadband-noise coupling, and frequency-plan clash / D-U analysis). Pure-python,
   Qt-free, textbook-validated.
-* (future) ``isolation`` — the antenna-to-antenna coupling/isolation matrix
-  extracted from the multi-port field solvers (NEC2 mutual coupling; openEMS/
-  Palace port-to-port S-parameters).
+* ``isolation`` — the antenna-to-antenna coupling/isolation matrix from a
+  NEC2 multi-port solve (mutual coupling of the analysis' wire antennas);
+  openEMS/Palace port-to-port S-parameters are future work.
 
 Radio lists are generic and user-supplied — no specific sites are referenced.
 """

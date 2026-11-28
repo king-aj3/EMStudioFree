@@ -108,6 +108,13 @@ def resolved_references(obj, subobjects=False):
     de-duplicates; the other backends keep their behaviour byte for byte
     until they do the same.
     """
+    pre = getattr(obj, "_resolved", None)
+    if pre is not None:
+        # A run's copy (emstudio.model.snapshot): resolved once, by this
+        # function, when the run started.
+        for hit in pre[bool(subobjects)]:
+            yield hit
+        return
     for link_obj, subnames in getattr(obj, "References", []) or []:
         if not subnames or subnames == ("",):
             yield link_obj, getattr(link_obj, "Shape", None), ""
@@ -124,6 +131,24 @@ def resolved_references(obj, subobjects=False):
             if shape is None and subobjects:
                 shape = _subobject_shape(link_obj, sub)
             yield link_obj, shape, sub
+
+
+def link_element(obj, prop, sub):
+    """The sub-element ``sub`` (``"Face3"``) of a single-link property with
+    sub-elements (a coil's ``StartFace``/``EndFace``) — ``Shape.getElement``,
+    raising as it does: the Elmer writer reports a bad face name as the error
+    it is. A run's copy (emstudio.model.snapshot) resolved each sub-element
+    when it was taken and raises the very same error here, at the same point
+    of the run.
+    """
+    pre = getattr(obj, "_links", None)
+    if pre is not None:
+        shape = pre[prop][sub]
+        if isinstance(shape, BaseException):
+            raise shape
+        return shape
+    link_obj, _subs = getattr(obj, prop)
+    return link_obj.Shape.getElement(sub)
 
 
 # --------------------------------------------------------------------------
@@ -507,6 +532,15 @@ def reference_leaves(obj):
     FreeCAD-free like the rest of this module: only methods on the objects
     passed in are used.
     """
+    pre = getattr(obj, "_leaves", None)
+    if pre is not None:
+        # A run's copy (emstudio.model.snapshot): resolved once, by this
+        # function, on the live document when the run started. Fresh dicts:
+        # _bbox_of caches a box into each.
+        if isinstance(pre, BaseException):
+            raise pre
+        leaves, issues = pre
+        return [dict(r) for r in leaves], list(issues)
     leaves, issues = [], []
     picked, expansions, hidden_all = [], [], []
     for link_obj, subnames in getattr(obj, "References", []) or []:

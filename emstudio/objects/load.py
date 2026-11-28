@@ -103,7 +103,8 @@ import FreeCAD
 # ``load.circuit_impedance`` / ``load.NEC_LD_TYPE`` / ``load.LOAD_TYPES``
 # reads the SAME objects (lumped_load_nec2 pins the identity).
 from emstudio.objects.load_circuit import (  # noqa: F401
-    LOAD_TYPES, NEC_LD_TYPE, circuit_impedance, element_impedances)
+    LOAD_TYPES, NEC_LD_TYPE, circuit_impedance, element_impedances,
+    load_values)
 
 _GROUP = "EMStudio"
 
@@ -278,15 +279,6 @@ class ViewProviderLumpedLoad:
 
     __getstate__ = dumps
     __setstate__ = loads
-
-
-def load_values(obj):
-    """(LoadType, R_ohm, L_H, C_F, X_ohm) of a load, in SI units."""
-    return (str(obj.LoadType),
-            float(obj.Resistance.getValueAs("Ohm")),
-            float(obj.Inductance.getValueAs("H")),
-            float(obj.Capacitance.getValueAs("F")),
-            float(obj.Reactance.getValueAs("Ohm")))
 
 
 def makeLumpedLoad(doc=None, analysis=None, name="EMLoad", references=None,

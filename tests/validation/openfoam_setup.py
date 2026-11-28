@@ -177,6 +177,11 @@ def main():
           "Windows build; 'latest' is exactly what breaks)",
           "/source/latest/" not in of.WIN_NATIVE_URL
           and of.WIN_NATIVE_VERSION in of.WIN_NATIVE_URL)
+    check("the native installer is PINNED: a SHA-256 is recorded, so the one "
+          "guided install that RUNS what it downloads refuses a changed file "
+          "(empty from 2026-08-08 to 2026-11-26: said to the user, not checked)",
+          re.fullmatch(r"[0-9a-f]{64}", of.WIN_NATIVE_SHA256) is not None,
+          repr(of.WIN_NATIVE_SHA256))
     check("the bundled MSYS2 bash path is where the package puts it",
           of.WIN_NATIVE_BASH.replace("\\", "/")
           == "msys64/usr/bin/bash.exe", of.WIN_NATIVE_BASH)

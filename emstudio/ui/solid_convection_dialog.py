@@ -40,7 +40,10 @@ def describe_solid(triangles, label=""):
     return ("%s: %d surface triangles, wetted area %.1f cm%s, extent "
             "%.0f x %.0f x %.0f mm. Open-air box %.0f mm across — walls at "
             "ambient stand in for the far field; no enclosure geometry is "
-            "read (yet). Gravity is -z, the document's down. Laminar, "
+            "read (yet). Gravity is -z, the document's down. Laminar (the "
+            "kOmegaSST turbulence model instead when the Rayleigh number "
+            "estimated from the power entered exceeds 1e8 — the result "
+            "says so when it did), "
             "convection only — NO radiation (a high-emissivity surface "
             "sheds a comparable power by radiation, so the solved rise is "
             "an over-estimate) — constant-property air at a film "
@@ -70,7 +73,12 @@ def film_note(t_mean, t_amb, t_film_k=315.0):
 def build_dialog(triangles, label, doc=None, parent=None):  # pragma: no cover
     """The Qt dialog. Same worker + polling-timer + real-Cancel idiom as the
     bundle convection dialog — proven there the hard way (2026-08-17)."""
-    from PySide import QtCore, QtWidgets
+    try:
+        from PySide import QtCore, QtWidgets
+    except ImportError:
+        # ``PySide`` is FreeCAD's own wrapper module; outside FreeCAD the same
+        # names come from PySide6. Inside FreeCAD the try always succeeds.
+        from PySide6 import QtCore, QtWidgets
 
     from emstudio.solvers.openfoam import runner
 
@@ -137,6 +145,19 @@ def build_dialog(triangles, label, doc=None, parent=None):  # pragma: no cover
             self._timer = QtCore.QTimer(self)
             self._timer.timeout.connect(self._poll)
             self._run = None
+            # ⚠ Enter presses NO button here (found 11-20). With no default
+            # set, Qt makes the first auto-default push button the default
+            # when the dialog is shown — Solve convection… — and Enter typed
+            # in the power or ambient box, which pass it on to the dialog,
+            # pressed it: the estimate box, then a 3-D CFD solve of minutes,
+            # at once where that box is muted. Nothing here waits for Enter
+            # (both values are read when Solve is pressed); a button holding
+            # the focus answers Space. EVERY button, Close too: the role
+            # would pass to the next auto-default one (Cancel solve, live
+            # during a solve) — and a push button made after this line must
+            # set this itself, or it takes the role.
+            for b in self.findChildren(QtWidgets.QPushButton):
+                b.setAutoDefault(False)
 
         def _solve(self):
             import tempfile

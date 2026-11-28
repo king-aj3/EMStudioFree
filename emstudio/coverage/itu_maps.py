@@ -82,8 +82,22 @@ def find_npz(npz_name):
     return None
 
 
+#: How a program with NO Python console says the maps get installed. The text
+#: below tells a person to call ``install_p452_maps()`` — in FreeCAD's Python
+#: console; a program that has none, but its own way to run the installer,
+#: may hand this module a callable here, as it hands ``run_gui.Console`` a
+#: ``sink`` for the log: ``install_how(model)`` returns the whole "not
+#: installed" text for ``model``, exactly as ``missing_message`` was given it
+#: ("P452" / "P2001" from the engines, "p452" / "p2001" from the link-budget
+#: dialog), and ``missing_message`` returns it unchanged. None inside FreeCAD
+#: — nothing there sets it, and the text is exactly as before.
+install_how = None
+
+
 def missing_message(model):
     """The user-facing 'maps not installed' error text for a model name."""
+    if install_how is not None:
+        return install_how(model)
     url = {"P452": P452_ZIP_URL, "P2001": P2001_ZIP_URL}.get(model, "itu.int")
     return (
         "The ITU-R {0} digital maps ({0}.npz) are not installed — they are "

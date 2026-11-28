@@ -14,7 +14,13 @@ later phase. Transmitter locations are user-supplied; no specific sites referenc
 
 from __future__ import annotations
 
-from PySide import QtGui, QtWidgets
+try:
+    from PySide import QtGui, QtWidgets
+except ImportError:
+    # ``PySide`` is FreeCAD's own wrapper module; outside FreeCAD the same
+    # names come from PySide6. Inside FreeCAD the try always succeeds (0.21's
+    # wrapper over PySide2, 1.x's over PySide6), so nothing there changes.
+    from PySide6 import QtGui, QtWidgets
 
 import matplotlib
 

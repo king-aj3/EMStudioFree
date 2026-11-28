@@ -300,6 +300,37 @@ def layout(construction):
 DETAIL_LEVELS = ("auto", "full", "bundles", "envelope")
 
 
+def profile_curves(construction, detail="auto", max_strand_circles=5000):
+    """The profile ``export_to_freecad`` draws, as plain numbers in MILLIMETRES
+    at the XY origin: ``(detail_used, curves)``, each curve
+    ``("circle", r, x, y)`` or ``("polygon", [(x, y), ...])`` (a closed
+    rectangle: five points, the first again last), in the order they are
+    drawn. No FreeCAD: any host can write these with its own geometry kernel.
+    ``detail`` as in ``export_to_freecad``; 'auto' resolves to 'full' up to
+    ``max_strand_circles`` strands, else 'bundles' (``detail_used`` says)."""
+    if detail not in DETAIL_LEVELS:
+        raise ValueError("detail must be one of {0}".format(DETAIL_LEVELS))
+    if detail == "auto":
+        detail = "full" if construction.n_strands <= max_strand_circles else "bundles"
+    include = {
+        "full": {"strand", "wrap", "bundle", "core", "od", "jacket", "profile"},
+        "bundles": {"wrap", "bundle", "core", "od", "jacket", "profile"},
+        "envelope": {"od", "jacket", "profile"},
+    }[detail]
+    m_to_mm = 1e3
+    curves = []
+    for c in layout(construction):
+        if c.kind not in include:
+            continue
+        if c.kind == "profile":
+            hw, hh = c.x * m_to_mm, c.y * m_to_mm
+            curves.append(("polygon", [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh),
+                                       (-hw, -hh)]))
+        else:
+            curves.append(("circle", c.r * m_to_mm, c.x * m_to_mm, c.y * m_to_mm))
+    return detail, curves
+
+
 def export_to_freecad(construction, doc=None, detail="auto", max_strand_circles=5000):
     """Create a sweep/loft-ready profile object in FreeCAD.
 
@@ -325,42 +356,22 @@ def export_to_freecad(construction, doc=None, detail="auto", max_strand_circles=
         raise ValueError("detail must be one of {0}".format(DETAIL_LEVELS))
     if doc is None:
         doc = FreeCAD.ActiveDocument or FreeCAD.newDocument()
-
-    if detail == "auto":
-        detail = "full" if construction.n_strands <= max_strand_circles else "bundles"
-        if detail == "bundles":
-            FreeCAD.Console.PrintWarning(
-                "EMStudio: {0} strands — auto-simplified profile to bundle "
-                "outlines (choose detail='full' to force strands).\n".format(
-                    construction.n_strands
-                )
+    used, curves = profile_curves(construction, detail, max_strand_circles)
+    if detail == "auto" and used == "bundles":
+        FreeCAD.Console.PrintWarning(
+            "EMStudio: {0} strands — auto-simplified profile to bundle "
+            "outlines (choose detail='full' to force strands).\n".format(
+                construction.n_strands
             )
-
-    include = {
-        "full": {"strand", "wrap", "bundle", "core", "od", "jacket", "profile"},
-        "bundles": {"wrap", "bundle", "core", "od", "jacket", "profile"},
-        "envelope": {"od", "jacket", "profile"},
-    }[detail]
-
-    m_to_mm = 1e3
+        )
     edges = []
-    for c in layout(construction):
-        if c.kind not in include:
-            continue
-        if c.kind == "profile":
-            hw, hh = c.x * m_to_mm, c.y * m_to_mm
-            pts = [
-                FreeCAD.Vector(-hw, -hh, 0), FreeCAD.Vector(hw, -hh, 0),
-                FreeCAD.Vector(hw, hh, 0), FreeCAD.Vector(-hw, hh, 0),
-                FreeCAD.Vector(-hw, -hh, 0),
-            ]
-            edges.append(Part.makePolygon(pts))
+    for curve in curves:
+        if curve[0] == "polygon":
+            edges.append(Part.makePolygon(
+                [FreeCAD.Vector(x, y, 0) for x, y in curve[1]]))
         else:
-            edges.append(
-                Part.makeCircle(
-                    c.r * m_to_mm, FreeCAD.Vector(c.x * m_to_mm, c.y * m_to_mm, 0)
-                )
-            )
+            _kind, r, x, y = curve
+            edges.append(Part.makeCircle(r, FreeCAD.Vector(x, y, 0)))
 
     obj = doc.addObject("Part::Feature", "LitzProfile")
     obj.Shape = Part.makeCompound(edges)

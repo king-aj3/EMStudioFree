@@ -289,11 +289,13 @@ OPENEMS_SOLVER_TYPE = "EMStudio::SolverOpenEMS"
 def openems_preflight():
     """``emstudio.solvers.openems.preflight``, importable WITHOUT FreeCAD.
 
-    Through the package it is the normal module. Without FreeCAD the package
-    import fails (``openems/__init__`` -> runner -> writer -> ``import
-    FreeCAD``) even though preflight itself needs nothing but the stdlib, so
-    the file is loaded by path instead — which is what keeps this module, and
-    the FAST gate that tests it, runnable from plain python3.
+    Through the package it is the normal module. Until 2026-11-02 the
+    package import failed without FreeCAD (``openems/__init__`` -> runner ->
+    writer -> ``import FreeCAD``) even though preflight itself needs nothing
+    but the stdlib, so the file was loaded by path instead — which kept this
+    module, and the FAST gate that tests it, runnable from plain python3. The
+    package now imports without FreeCAD; the by-path load stays as the
+    fallback for an import that fails for any other reason.
     """
     try:
         from emstudio.solvers.openems import preflight
@@ -316,15 +318,16 @@ def openems_refined_grid(analysis, solver_obj=None):
 
     ``writer.grid_estimate``: the writer's own refinement plan and budget,
     counted without writing a file. None wherever the writer cannot be
-    imported (no FreeCAD — the FAST gates, a headless caller) or cannot read
-    the model; :func:`openems_work` then falls back to the bounding-box
-    floor. A module-level function on purpose, so a FreeCAD-free gate can
+    imported or cannot read the model — a gate's bare stand-ins: since
+    2026-11-02 the writer imports without FreeCAD, so under plain python it
+    is asked, and refuses them; :func:`openems_work` then falls back to the
+    bounding-box floor. A module-level function on purpose, so a FreeCAD-free gate can
     stand in for it and still prove that a refined grid is what gets priced.
     """
     try:
         from emstudio.solvers.openems import writer
     except ImportError:
-        return None                     # no FreeCAD: the floor below is all
+        return None                     # no writer: the floor below is all
     try:
         return writer.grid_estimate(analysis, solver_obj)
     except Exception:                                      # noqa: BLE001
