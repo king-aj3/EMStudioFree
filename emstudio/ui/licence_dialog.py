@@ -247,12 +247,13 @@ class LicenceDialog(QtWidgets.QDialog):
     def _check_then(self, licence, then):
         """``licence.check()`` OFF the GUI thread, then ``then(ok, why)`` on it.
 
-        A Gumroad activation is re-verified online when its last check is
-        old, and that request waits up to 8 s for an answer: run here on the
+        A Gumroad activation is re-verified online (since 2026-11-30 at every
+        start of the program, once per run; until then when its last check was
+        old), and that request waits some seconds for an answer: run here on the
         GUI thread (until 2026-11-25) it froze this dialog — and FreeCAD
         with it — for those 8 s on a computer that was offline, as the
-        dialog opened and again after every button. The usual answer needs
-        no network and is back within milliseconds, so it is waited for
+        dialog opened and again after every button. The usual answer (this
+        run's kept one) needs no network and is back within milliseconds, so it is waited for
         briefly and shown at once; only a slow one shows "checking…" and
         arrives later.
 

@@ -15,6 +15,31 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 > next entry was written straight under the heading). It is the release safety
 > net; put it back rather than letting it go.
 
+## [1.16.1] — 2026-11-30
+
+> ⛳ Renamed from `[Unreleased]` on release.
+
+> **One change, in EMStudio Pro's licence.** A purchased key is checked with
+> Gumroad each time the program starts, when a network is there, instead of
+> once in 14 days; with no network a verified key keeps working. The 14-day
+> trial remembers when it started. The free workbench is unchanged: no
+> account, no licence check, no telemetry.
+
+### Changed — EMStudio Pro: a licence key is checked with Gumroad at every start; a trial's start is remembered
+
+* A purchased key used to be asked of Gumroad once in 14 days, and the record
+  on disk was believed in between. It is now asked **each time the program
+  starts**, when a network is there (once per run: the checks within a session
+  reuse the answer). The key is all that is sent. With no network, a key that
+  has been verified keeps working, as before; a refund takes effect at the next
+  start instead of within two weeks. An offline (AJK1) key still contacts
+  nothing, and neither does the trial.
+* The 14-day trial's start is now also kept in a second place on the computer,
+  so removing the trial's record no longer starts the trial over. A trial that
+  is already running keeps its own start date.
+* The `pro_licence` gate holds both (and no longer reaches the network: the
+  first run after this change did, with a test key).
+
 ## [1.16.0] — 2026-11-28
 
 > ⛳ Renamed from `[Unreleased]` on release.
