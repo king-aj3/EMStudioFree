@@ -293,6 +293,7 @@ def main():
     # stand-in here (a transcript, as above); no OpenFOAM is run.
     print(" Solver Setup bashrc field:")
     _bashrc_field_checks(of, solvers)
+    _wsl_argv_checks(of)
 
     # --- live discovery self-consistency ------------------------------------
     # Environment-independent assertions: they hold on a box with no
@@ -329,6 +330,58 @@ def main():
         return 1
     print("OPENFOAM-SETUP GATE PASSED")
     return 0
+
+
+def _wsl_argv_checks(of):
+    """Every wsl.exe call that carries a bash script starts bash with --exec.
+
+    WHY this is pinned: with "--" the distro's default shell expands the
+    script's `$...` before bash reads it (measured on the Windows VM
+    2026-12-06, see ``of.WSL_EXEC``) — the probe then left a test case in
+    FreeCAD's start folder and scored its tests passed unread, and every run
+    step read rc=0. No WSL exists on the box CI runs on, so what is checked
+    is the argv the product builds, by calling it, plus the source of the two
+    modules for the form coming back at a call this check does not reach.
+    """
+    from emstudio.solvers.openfoam import runner
+    seen = []
+
+    class _Out(object):
+        stdout, stderr, returncode = b"", b"", 0
+
+    real_run = of.subprocess.run
+    of.subprocess.run = lambda cmd, *a, **k: (seen.append(list(cmd)), _Out())[1]
+    try:
+        of._run_probe("/usr/lib/openfoam/openfoam2512/etc/bashrc",
+                      wsl_distro="Some-Distro")
+        of._wsl_bashrc_version("Some-Distro", "/x/etc/bashrc")
+    finally:
+        of.subprocess.run = real_run
+
+    class _Info(object):
+        bashrc = "/usr/lib/openfoam/openfoam2512/etc/bashrc"
+        wsl_distro, native_root, native_bash = "Some-Distro", "", ""
+
+    seen.append(runner._command(_Info(), runner._step_script("blockMesh"),
+                                tempfile.gettempdir()))
+    check("the WSL probe, the version read and a run step each start bash "
+          "with --exec (3 argvs built by the product)",
+          len(seen) == 3 and all(
+              c[1:5] == ["-d", "Some-Distro", "--exec", "bash"] for c in seen),
+          repr([c[:6] for c in seen]))
+    step = seen[-1][-1] if seen else ""
+    check("...and the run step's script still carries the literal $? that "
+          "only bash may expand", "echo rc=$?" in step, repr(step[-12:]))
+    hits = []
+    for mod in (of, runner):
+        path = mod.__file__
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        for m in re.finditer(r'"--",\s*"bash"', text):
+            hits.append("%s:%d" % (os.path.basename(path),
+                                   text.count("\n", 0, m.start()) + 1))
+    check('no wsl.exe call in setup/openfoam.py or the OpenFOAM runner '
+          'hands a bash script over with "--"', not hits, ", ".join(hits))
 
 
 def _bashrc_field_checks(of, solvers):

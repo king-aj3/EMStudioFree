@@ -96,8 +96,10 @@ def _command(info, script, case_dir):
         # un-translated — the case would run in the wrong directory.
         full = full.replace(cd, "cd %s || exit 91\n"
                             % shlex.quote("/mnt" + posix_case), 1)
-        return [_setup._wsl_exe(), "-d", info.wsl_distro, "--", "bash", "-lc",
-                full]
+        # --exec, never "--": with "--" the distro's default shell expanded
+        # the step's `$?` first and every step read rc=0 (see WSL_EXEC).
+        return [_setup._wsl_exe(), "-d", info.wsl_distro, _setup.WSL_EXEC,
+                "bash", "-lc", full]
     return ["bash", "-lc", full]
 
 

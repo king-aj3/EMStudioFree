@@ -15,6 +15,19 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 > next entry was written straight under the heading). It is the release safety
 > net; put it back rather than letting it go.
 
+### Fixed — Windows, OpenFOAM in WSL: a failed step was read as passed, and detection left files behind
+
+* Where OpenFOAM is reached through WSL (EMStudio's own `EMStudio-OpenFOAM`
+  distro or another), every script EMStudio ran there passed through the
+  distro's default shell first, which emptied the script's own variables.
+  Two effects, both measured: a meshing or solver step that failed was
+  reported as exit code 0, and Solver Setup's check of the install left
+  `constant`, `system` and `pp.err` in the folder FreeCAD was started from
+  while scoring its tests as passed without reading them. Both are fixed;
+  the native Windows install and Linux/macOS were never affected. If a
+  WSL-route result looked wrong, run it again. The stray files are safe to
+  delete.
+
 ### Changed — FreeCAD 26.3 is tested, and is the project's default test target
 
 * EMStudio runs on **FreeCAD 26.3**, the release after 1.1 (Python 3.13,

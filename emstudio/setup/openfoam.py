@@ -498,7 +498,7 @@ def _run_probe(bashrc, wsl_distro="", bash_exe=""):
     if bash_exe:
         cmd = [bash_exe, "-lc", script]
     elif wsl_distro:
-        cmd = [_wsl_exe(), "-d", wsl_distro, "--", "bash", "-c", script]
+        cmd = [_wsl_exe(), "-d", wsl_distro, WSL_EXEC, "bash", "-c", script]
     else:
         cmd = ["bash", "-c", script]
     try:
@@ -658,6 +658,25 @@ def _wsl_exe():
     return os.path.join(root, "System32", "wsl.exe")
 
 
+#: How every ``wsl.exe -d <distro> ... bash -c <script>`` call hands its
+#: script over: ``--exec`` starts bash directly. ⚠ WHY not ``--``: with
+#: ``--`` wsl.exe gives the rest of the command line to the distro's DEFAULT
+#: shell first, and that shell expands every ``$...`` in the script before
+#: the bash we asked for reads it. Measured on the Windows VM 2026-12-06
+#: (inbox WSL, EMStudio-OpenFOAM distro, build-logs/freecad-26.3-2026-12-06/):
+#: the capability probe's ``d=$(mktemp -d)`` and ``$?`` arrived empty, so it
+#: built its test case in whatever folder FreeCAD was started from (stray
+#: constant/, system/, pp.err, never removed), printed an empty version and
+#: scored the mesh and function-object tests 0 whatever happened; and a run
+#: step's ``echo rc=$?`` printed rc=0 for a step that exited 2 or 3. With
+#: ``--exec`` the same calls printed v2512, left nothing, and rc=2 / rc=3.
+#: The two calls with no ``$`` in them (the bashrc listing, the version
+#: grep) read the same either way and use it too, so the next edit to one of
+#: them cannot bring the fault back. The ``pkill`` calls run no script and
+#: keep ``--``.
+WSL_EXEC = "--exec"
+
+
 def wsl_available():
     return os.name == "nt" and os.path.isfile(_wsl_exe())
 
@@ -743,7 +762,7 @@ def _windows_candidates():
     for distro in ordered:
         try:
             out = subprocess.run(
-                [_wsl_exe(), "-d", distro, "--", "bash", "-c", ls_cmd],
+                [_wsl_exe(), "-d", distro, WSL_EXEC, "bash", "-c", ls_cmd],
                 capture_output=True, timeout=60,
                 creationflags=procutil.CREATE_NO_WINDOW)
         except Exception:
@@ -767,7 +786,7 @@ def _windows_candidates():
 def _wsl_bashrc_version(distro, path):
     try:
         out = subprocess.run(
-            [_wsl_exe(), "-d", distro, "--", "bash", "-c",
+            [_wsl_exe(), "-d", distro, WSL_EXEC, "bash", "-c",
              "grep -m1 '^ *export *WM_PROJECT_VERSION' '{0}' "
              "2>/dev/null".format(path)],
             creationflags=procutil.CREATE_NO_WINDOW,
@@ -1260,8 +1279,8 @@ def run_windows_install(line_callback=None):
         "curl -s {0} | bash\n"
         "apt-get -o Acquire::Retries=3 install -y -q {1}\n".format(
             ESI_REPO_SCRIPT_URL, APT_PACKAGE))
-    job = SolverJobStream([_wsl_exe(), "-d", WSL_DISTRO, "--", "bash", "-c",
-                           in_distro], say)
+    job = SolverJobStream([_wsl_exe(), "-d", WSL_DISTRO, WSL_EXEC, "bash",
+                           "-c", in_distro], say)
     rc = job.run(timeout=3600)
     if rc != 0:
         raise SolverError(
