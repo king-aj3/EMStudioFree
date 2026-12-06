@@ -236,7 +236,9 @@ SOLVER_REQS = {
 
 
 def freecad_v11_mod_dir():
-    """FreeCAD 1.1's user ``Mod`` directory on THIS platform, or None.
+    """The customer FreeCAD's user ``Mod`` directory on THIS platform, or None:
+    26.3's (``v26-3``) where it exists, else 1.1's (``v1-1``). The name is
+    from when 1.1 was the only versioned folder; three callers import it.
 
     ⚠⚠ THREE branches, because ``os.name`` is ``"posix"`` on macOS AND Linux —
     the trap this project has already shipped once (Solver Setup told macOS
@@ -270,11 +272,22 @@ def freecad_v11_mod_dir():
                               "FreeCAD")]
     else:
         roots = [os.path.join(home, ".local", "share", "FreeCAD")]
-    for root in roots:
-        cand = os.path.join(root, "v1-1", "Mod")
-        if os.path.isdir(cand):
+    # The NEWEST versioned folder that exists wins: FreeCAD 26.3 (the tooling
+    # default since 2026-12-06) keeps its add-ons in v26-3 — on Linux it
+    # copied every 1.1 add-on there on its first start, and from then on the
+    # Add-on Manager updates THAT copy, so watching v1-1 alone would watch a
+    # copy nobody refreshes. A box with no 26.3 yet (no v26-3 folder) still
+    # reads v1-1, so its install is not dropped from the watch.
+    # ...and of those, one that HOLDS an EMStudio beats one that does not: a
+    # v26-3/Mod with no EMStudio in it (26.3 started once, nothing copied)
+    # beside the real install in v1-1 must not make the gate skip.
+    found = [os.path.join(root, ver, "Mod") for root in roots
+             for ver in ("v26-3", "v1-1")
+             if os.path.isdir(os.path.join(root, ver, "Mod"))]
+    for cand in found:
+        if os.path.isdir(os.path.join(cand, "EMStudio")):
             return cand
-    return None
+    return found[0] if found else None
 
 
 def _requirement_missing(req):
@@ -308,7 +321,7 @@ def _requirement_missing(req):
             sys.path.pop(0)
         return None
     if kind == "freecad_mod":
-        # A subdirectory of FreeCAD 1.1's user Mod dir, resolved PER PLATFORM
+        # A subdirectory of the customer FreeCAD's user Mod dir, resolved PER PLATFORM
         # (see freecad_v11_mod_dir). Replaces a hard-coded Linux `path:` that
         # made installed_copy skip silently on Windows and macOS — the reason
         # a ten-releases-stale install went unnoticed. The gate resolves
@@ -316,7 +329,7 @@ def _requirement_missing(req):
         # disagree about where the install is.
         mod = freecad_v11_mod_dir()
         if mod is None:
-            return ("no FreeCAD 1.1 user Mod directory for this platform "
+            return ("no FreeCAD 26.3 or 1.1 user Mod directory for this platform "
                     "({0}) — the split install is not set up on this box"
                     .format(sys.platform))
         target = os.path.join(mod, arg)

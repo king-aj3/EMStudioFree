@@ -2,7 +2,7 @@
 """Run a test script against the PRO working tree under a chosen FreeCAD.
 
     python tests/run_pro_freecad.py tests/smoke.py
-    python tests/run_pro_freecad.py tests/gui_smoke.py      # GUI: offscreen (Windows; Linux 0.21.2), live display (Linux 1.1.4 AppImage forces xcb), desktop session (macOS)
+    python tests/run_pro_freecad.py tests/gui_smoke.py      # GUI: offscreen (Windows; Linux 0.21.2), live display (the Linux AppImages, 26.3 and 1.1.4, force xcb), desktop session (macOS)
     python tests/run_pro_freecad.py tests/run_gate.py tests/validation/dipole_nec2.py   # one gate
     FREECAD_VER=1.0 python tests/run_pro_freecad.py tests/gui_smoke.py
 
@@ -84,7 +84,8 @@ def _find_freecad_windows(fcver, gui):
     """Locate FreeCAD's binaries. Returns a path or raises SystemExit.
 
     Windows installers use TWO-component versions ("FreeCAD 1.1"), unlike the
-    AppImage/DMG names the shell script matches ("FreeCAD_1.1.4-...").
+    AppImage/DMG names the shell script matches ("FreeCAD_1.1.4-..."); 26.3
+    is two components everywhere.
     """
     exe = "FreeCAD.exe" if gui else "freecadcmd.exe"
     roots = [
@@ -98,7 +99,8 @@ def _find_freecad_windows(fcver, gui):
         if os.path.isfile(cand):
             return cand
     raise SystemExit(
-        "run_pro_freecad: no FreeCAD {0} ({1}) found. Looked in:\n  {2}".format(
+        "run_pro_freecad: no FreeCAD {0} ({1}) found. Looked in:\n  {2}\n"
+        "(another build: set FREECAD_VER, e.g. FREECAD_VER=1.1)".format(
             fcver, exe, "\n  ".join(r for r in roots if r)
         )
     )
@@ -203,7 +205,10 @@ def _run_windows(argv, find_freecad=_find_freecad_windows):
     # the opposite: headless, so freecadcmd. (Windows freecadcmd is already
     # headless and takes no --console flag.)
     gui = "gui_smoke" in os.path.basename(script)
-    fcver = os.environ.get("FREECAD_VER", "1.1")
+    # 26.3 since 2026-12-06, with the shell runner's FCVER (its comment has
+    # the why). A box that has only FreeCAD 1.1 says so below and names the
+    # way out, rather than quietly testing an older FreeCAD than was asked.
+    fcver = os.environ.get("FREECAD_VER", "26.3")
     fcbin = find_freecad(fcver, gui)
 
     env = dict(os.environ)

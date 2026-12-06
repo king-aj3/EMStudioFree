@@ -35,7 +35,9 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          # match the FreeCAD 1.1.x AppImage's bundled python (3.11.14 in 1.1.4)
+          # match the FreeCAD 1.1.x AppImage's bundled python (3.11.14 in 1.1.4):
+          # the OLDEST bundled python still supported. FreeCAD 26.3 bundles
+          # 3.13.18; the FreeCAD-side smoke covers that one on the dev boxes.
           python-version: "3.11"
 
       - name: Install python deps

@@ -23,7 +23,7 @@
 #                                                      # forces xcb, so it draws on the LIVE display
 #                                                      # (keep the mouse still)
 #   tests/run_pro_freecad.sh tests/run_gate.py tests/validation/dipole_nec2.py   # one gate, output visible
-#   FREECAD_VER=1.1.1 tests/run_pro_freecad.sh tests/smoke.py   # an older build
+#   FREECAD_VER=1.1.4 tests/run_pro_freecad.sh tests/smoke.py   # an older build
 #
 # Exit code is the FreeCAD run's own, so this drops straight into a gate chain.
 # A script that is not a file in the tree, or arguments for anything but
@@ -34,8 +34,8 @@
 # ---------
 # Linux: the FreeCAD AppImage in ~/Downloads. One binary takes --console.
 # macOS: /Applications/FreeCAD-<ver>.app, installed by hand from the upstream
-#   arm64 DMG (the build host carries 0.21.2, 1.1.1, 1.1.3 and 1.1.4 side by
-#   side).
+#   arm64 DMG (the build host carries 0.21.2, 1.1.4 and 26.3 side by side;
+#   1.1.1 and 1.1.3 were removed 2026-12-06).
 #   Two things differ from Linux and both bite:
 #     * The real binaries are Contents/Resources/bin/{freecad,freecadcmd}.
 #       Contents/MacOS/FreeCAD is a wrapper script that `cat`s the bundle's
@@ -89,10 +89,17 @@ trap cleanup EXIT
 # gui_smoke on Linux, Windows and macOS (there in the desktop session -- macOS
 # OFFSCREEN crashes on every 1.1.x build, see PLATFORMS). Linux wants the AppImage in
 # ~/Downloads, macOS /Applications/FreeCAD-<ver>.app.
+# 2026-12-06 (AJ's call again): 26.3, the release after 1.1 (FreeCAD went to
+# year.month numbering; Python 3.13, Qt 6.11, OpenCASCADE 8). Moved only after
+# 26.3 failed nothing 1.1.4 passes: smoke on all three, the FreeCAD-routed
+# gates on Linux, gui_smoke check for check against 1.1.4 on all three
+# (~/PycharmProjects/build-logs/freecad-26.3-2026-12-06/, outside the repo). 1.1.4 stays installed and is one
+# FREECAD_VER=1.1.4 away -- it is the only place the unrounded spin-box step
+# three gui_smoke checks were built on still happens (Qt 6.11 rounds it).
 # This line is the SINGLE SOURCE of the default: the Pro repo's
 # tools/check_installed.py and tools/release.py read it, in exactly this
 # FCVER="${FREECAD_VER:-X}" form.
-FCVER="${FREECAD_VER:-1.1.4}"
+FCVER="${FREECAD_VER:-26.3}"
 
 # EMSTUDIO_TREE lets the same runner drive a BUILT FREE TREE under FreeCAD,
 # which is the only way to honour "verify every export under FreeCAD, not

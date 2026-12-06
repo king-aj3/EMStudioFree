@@ -8236,8 +8236,9 @@ def _element_designer_keeps_typed_length():
     re-synthesizes — the compare is at each box's decimals, never coarser —
     and so does f0 145000.0000 -> 145000.0001 kHz, 7e-10 apart, which a
     relative tolerance (math.isclose's default) takes for no change.
-    Each step must land off its figure, or this Qt rounds a step and that
-    part tests nothing. Each Enter must end
+    Each step must land off its figure — or EVERY one on it: a Qt that
+    rounds a step (6.11, FreeCAD 26.3) makes no hair, the result line says
+    so, and a mix of the two fails. Each Enter must end
     the box's editing (the box's own Enter ran — where Qt re-emits the
     value) and press Recommend family once (the key went on to the dialog),
     the box's value exactly as it was — or, the first Enter in a stepped
@@ -8271,6 +8272,7 @@ def _element_designer_keeps_typed_length():
 
     app = QtWidgets.QApplication.instance()
     clicked, outward, problems = [], [], []
+    rounded = []    # the steps that landed ON their figure (a rounding Qt)
     tally = {"enters": 0, "tracked": 0, "reemitted": 0, "changes": 0,
              "steps": 0, "reread": 0, "builds": 0}
     silent = []     # the Enters counted in the tally that sent nothing
@@ -8930,7 +8932,7 @@ def _element_designer_keeps_typed_length():
                  "tested".format(what, v, fig, dec))
             tally["steps"] += 1
             if v == round(v, dec):
-                problems.append("{0} landed ON its figure ({1!r}): this Qt "
+                rounded.append("{0} landed ON its figure ({1!r}): this Qt "
                                 "rounds a step, so nothing here tests the "
                                 "compare at the box's decimals — "
                                 "re-measure".format(what, v))
@@ -8938,7 +8940,7 @@ def _element_designer_keeps_typed_length():
                 what + ": a step is a real change")
             type_into(dlg.length, "0.5")
             kept(0.5)("0.5 typed after " + what)
-            enter(other, "{0} still off its figure".format(what), kept(0.5))
+            enter(other, "{0}, as the step left it".format(what), kept(0.5))
             befores = enter(box, "after " + what, kept(0.5),
                             to=round(v, dec),
                             keys=ENTERS if i % 2 == 0 else ENTERS[::-1])
@@ -8947,6 +8949,16 @@ def _element_designer_keeps_typed_length():
                  "{3!r} — the hair was gone before it, nothing is "
                  "tested".format(what, name(box), befores[:1], v))
             generate_builds("after " + what + " and the Enters", 0.5)
+        # A Qt that ROUNDS a step to the box's decimals (6.11, FreeCAD 26.3:
+        # 127.0003 + Up holds exactly 128.0003; Qt 5.15 and 6.8 hold
+        # 128.00029999999998) never makes the hair these steps exist to make,
+        # so the compare at the box's decimals has nothing to tell apart and
+        # the product is right by construction. That is reported, not failed
+        # (as the Co-site check does) — but only when EVERY step landed on its
+        # figure: a mix means some step still leaves a hair this check did not
+        # see through, and that fails, naming the steps that rounded.
+        if rounded and len(rounded) != len(cases):
+            problems.extend(rounded)
 
         # The compare's resolution: one unit in a box's last decimal, typed
         # over a stepped value, is still a change — the compare is at the
@@ -9045,9 +9057,7 @@ def _element_designer_keeps_typed_length():
                 "Length kept on the opening design, after {changes} real "
                 "changes, Reset and Length -> f0, on the Yagi page, and after "
                 "{steps} steps in f0 and Ø — the arrow keys, Page Up/Down, the "
-                "wheel, the box's arrows — each a hair off its figure (the "
-                "trigger, live), through an Enter in the other box and the "
-                "Enters that re-read the figure; Accept & Generate built it "
+                "wheel, the box's arrows — {hair}; Accept & Generate built it "
                 "{builds}x and Verify 1x (the untouched Length 1x, no "
                 "[user-edited]; its run captured, never started); the "
                 "untouched Length kept synthesized; Length -> f0 kept a typed "
@@ -9058,7 +9068,15 @@ def _element_designer_keeps_typed_length():
                 "retyped key by key (300 over 300 passed 3 and 30 MHz), a "
                 "one-digit nudge of f0 and of Ø after a step, and of f0 at "
                 "145000 kHz (7e-10 relative: no tolerance), while 4 typed "
-                "over Ø's 4 mm kept it".format(**tally))
+                "over Ø's 4 mm kept it".format(
+                    hair=("each landed ON its figure: this Qt rounds a step, "
+                          "the compare at the box's decimals has no hair to "
+                          "see through here; kept through an Enter in the "
+                          "other box and in the stepped one" if rounded else
+                          "each a hair off its figure (the trigger, live), "
+                          "through an Enter in the other box and the Enters "
+                          "that re-read the figure"),
+                    **tally))
     finally:
         watchdog.stop()
         if dlg is not None:
@@ -9107,6 +9125,7 @@ def _enter_keeps_held_results():
     ENTERS = (("Return", QtCore.Qt.Key_Return, QtCore.Qt.NoModifier),
               ("keypad Enter", QtCore.Qt.Key_Enter, QtCore.Qt.KeypadModifier))
     problems, silent, done = [], [], []
+    rounded = []    # the Up steps that landed ON their figure (a rounding Qt)
     tally = {"enters": 0, "sent": 0, "steps": 0, "hairs": 0, "changes": 0}
 
     def key(w, k, mods=QtCore.Qt.NoModifier):
@@ -9200,7 +9219,7 @@ def _enter_keeps_held_results():
         fig = round(v, box.decimals())
         tally["hairs"] += v != fig
         if v == fig:
-            problems.append("{0}: the Up step in {1} landed ON its figure "
+            rounded.append("{0}: the Up step in {1} landed ON its figure "
                             "({2!r}): this Qt rounds a step, so nothing here "
                             "tests the compare at the box's decimals — "
                             "re-measure".format(what, step_name, v))
@@ -9363,6 +9382,16 @@ def _enter_keeps_held_results():
     sdlg.deleteLater()
     app.processEvents()
 
+    # A Qt that ROUNDS a step to the box's decimals (6.11, FreeCAD 26.3:
+    # 127.0003 + Up holds exactly 128.0003; Qt 5.15 and 6.8 hold
+    # 128.00029999999998) never makes the hair these steps exist to make,
+    # so the compare at the box's decimals has nothing to tell apart and
+    # the product is right by construction. That is reported, not failed
+    # (as the Co-site check does) — but only when EVERY step landed on its
+    # figure: a mix means some step still leaves a hair this check did not
+    # see through, and that fails, naming the steps that rounded.
+    if rounded and tally["hairs"]:
+        problems.extend(rounded)
     if not tally["enters"]:
         problems.append("no Enter was typed — nothing is tested")
     elif not tally["sent"]:
@@ -9377,9 +9406,12 @@ def _enter_keeps_held_results():
     assert not problems, "Enter dropped a held result, or a guard failed " \
         "({0} problems): ".format(len(problems)) + " | ".join(problems)
     return ("{enters} Enters, every one re-sending its value (the trigger, "
-            "live), kept what was held; {steps} Up steps (each left a hair "
-            "off the figure, re-read by the next Enter) and {changes} "
-            "real changes dropped it at once — in ".format(**tally)
+            "live), kept what was held; {steps} Up steps ({hair}) and "
+            "{changes} real changes dropped it at once — in ".format(
+                hair=("each landed ON its figure: this Qt rounds a step, "
+                      "no hair for the next Enter to re-read" if rounded else
+                      "each left a hair off the figure, re-read by the next "
+                      "Enter"), **tally)
             + ", ".join(done))
 
 
@@ -9439,6 +9471,7 @@ def _element_designer_lets_go_of_stale_verify():
               "lpda": ("wire_dia", "band_top", "band_top_unit"),
               "patch": (), "ifa": (), "pifa": ()}
     problems, silent = [], []
+    rounded = []    # the Up steps that landed ON their figure (a rounding Qt)
     tally = {"enters": 0, "sent": 0, "changes": 0, "kept": 0, "hairs": 0}
 
     class _FF(object):
@@ -9688,7 +9721,7 @@ def _element_designer_lets_go_of_stale_verify():
         fig = round(v, dlg.freq.decimals())
         tally["hairs"] += v != fig
         if v == fig:
-            problems.append(
+            rounded.append(
                 "{0}: the Up step in f0 landed ON its figure ({1!r}): this "
                 "Qt rounds a step, so nothing here tests the compare at the "
                 "box's decimals — re-measure".format(fam, v))
@@ -9818,6 +9851,16 @@ def _element_designer_lets_go_of_stale_verify():
     dlg.deleteLater()
     app.processEvents()
 
+    # A Qt that ROUNDS a step to the box's decimals (6.11, FreeCAD 26.3:
+    # 127.0003 + Up holds exactly 128.0003; Qt 5.15 and 6.8 hold
+    # 128.00029999999998) never makes the hair these steps exist to make,
+    # so the compare at the box's decimals has nothing to tell apart and
+    # the product is right by construction. That is reported, not failed
+    # (as the Co-site check does) — but only when EVERY step landed on its
+    # figure: a mix means some step still leaves a hair this check did not
+    # see through, and that fails, naming the steps that rounded.
+    if rounded and tally["hairs"]:
+        problems.extend(rounded)
     if not tally["enters"]:
         problems.append("no Enter was typed — nothing is tested")
     elif not tally["sent"]:
@@ -9832,11 +9875,16 @@ def _element_designer_lets_go_of_stale_verify():
     assert not problems, "{0} problem(s): {1}".format(
         len(problems), " | ".join(problems))
     return ("{0} families: {1} Enters kept the held Verify (every one "
-            "re-sent its value; {2} re-read a stepped value as its figure), "
+            "re-sent its value; {2}), "
             "{3} real changes let go of it, {4} changes the design does not "
-            "read kept it".format(len(covered), tally["enters"],
-                                  tally["hairs"], tally["changes"],
-                                  tally["kept"] - tally["enters"]))
+            "read kept it".format(
+                len(covered), tally["enters"],
+                ("{0} followed an Up step that landed ON its figure: this Qt "
+                 "rounds a step, no hair to re-read".format(len(rounded))
+                 if rounded else
+                 "{0} re-read a stepped value as its figure".format(
+                     tally["hairs"])),
+                tally["changes"], tally["kept"] - tally["enters"]))
 
 
 def _cosite_keeps_adopted_matrix():

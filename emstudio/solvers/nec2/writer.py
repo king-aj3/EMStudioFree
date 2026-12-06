@@ -3525,7 +3525,8 @@ def _tl_cards(analysis, wires, feeds, ground_active):
 #     which no tiny-impedance rule can see (a high-impedance rule would cry
 #     wolf on every insulator modelled as a few pF);
 #   * every other unit system (US customary, Imperial, Building, CNC, FEM…:
-#     7 of 9 on 0.21.2, 8 of 10 on 1.1.4) shows the INTERNAL unit
+#     7 of 9 on 0.21.2, 8 of 10 on 1.1.4; 7 of 10 on 26.3, whose FEM
+#     system shows mH, C/mV and Ohm instead) shows the INTERNAL unit
 #     (mm^2*kg/(s^3*A^2) for ohms), so a bare number there is what a script
 #     makes of it. For R, X and C that is the millionfold slip, and it is
 #     caught (any C typed bare lands enormous). For L it is NOT: the internal

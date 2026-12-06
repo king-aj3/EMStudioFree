@@ -304,8 +304,8 @@ loads, NEC-2 or openEMS) is printed in the Report view.
 
 ## Troubleshooting
 
-- Workbench missing → check the Mod symlink; FreeCAD ≥ 1.1 reads
-  `~/.local/share/FreeCAD/v1-1/Mod/`.
+- Workbench missing → check the Mod symlink; FreeCAD 1.1 reads
+  `~/.local/share/FreeCAD/v1-1/Mod/`, FreeCAD 26.3 `…/v26-3/Mod/`.
 - Solver missing → **Detect / Install Solvers** prints exact install commands. Installed where
   EMStudio does not search? Use that row's **Browse…** and pick the program itself (v1.15.0).
 - Wrong resonance → raise `MeshResolution` / `DomainPaddingWavelengths` on the

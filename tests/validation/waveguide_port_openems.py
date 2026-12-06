@@ -141,8 +141,16 @@ def _run_rig(python, depth_mm, z_ref, mesh_res):
                                  f0=0.5 * (F1_HZ + F2_HZ),
                                  fc=0.5 * (F2_HZ - F1_HZ),
                                  f1=F1_HZ, f2=F2_HZ))
+        # FreeCAD's AppImage exports PYTHONHOME (and its own PYTHONPATH /
+        # LD_LIBRARY_PATH), which sends openEMS's SYSTEM python looking for
+        # its standard library inside the AppImage: the rig died at import
+        # under the 1.1.4 and 26.3 AppImages alike (measured 2026-12-06) and
+        # only ran under the system freecadcmd. The product's own runs strip
+        # it with foreign_python_env; so must this.
+        from emstudio.solvers.base import foreign_python_env
         proc = subprocess.run([python, deck], cwd=d, capture_output=True,
-                              text=True, timeout=900)
+                              text=True, timeout=900,
+                              env=foreign_python_env(dict(os.environ)))
         # ⚠ Read the rig's OWN exit status, never a pipeline's — a shell
         # pipeline reports the LAST command's, which has masked a failed build
         # in this project before.

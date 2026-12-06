@@ -15,6 +15,24 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 > next entry was written straight under the heading). It is the release safety
 > net; put it back rather than letting it go.
 
+### Changed — FreeCAD 26.3 is tested, and is the project's default test target
+
+* EMStudio runs on **FreeCAD 26.3**, the release after 1.1 (Python 3.13,
+  Qt 6.11, OpenCASCADE 8), on Linux, Windows and macOS. No change to the
+  workbench itself was needed. FreeCAD 0.21.2 and 1.1.4 stay supported and
+  tested.
+* FreeCAD 26.3 keeps add-ons in its own user folder (`v26-3` beside `v1-1`
+  on Linux); the install notes in the README, the manual and the quick help
+  name it.
+* Manual, lumped loads: from FreeCAD 26.3 the **FEM** unit system shows an
+  empty Inductance in mH, a Capacitance in C/mV and a Resistance in Ohm,
+  where it used to show FreeCAD's internal unit like the other non-default
+  unit systems. The run notes on a mistyped value are unchanged.
+* Tests: three GUI checks report, rather than fail on, a Qt that rounds a
+  spin-box step (Qt 6.11); the lumped-load gate accepts either FEM display
+  and prints which it saw; the waveguide-port gate's own rig no longer
+  inherits a FreeCAD AppImage's Python environment.
+
 ## [1.16.1] — 2026-11-30
 
 > ⛳ Renamed from `[Unreleased]` on release.

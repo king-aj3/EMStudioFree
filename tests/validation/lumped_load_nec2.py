@@ -2008,13 +2008,28 @@ def _unit_slips(nec, wd):
     finally:
         U.setSchema(was)
     internal = ("mm^2*kg/(s^2*A^2)", "s^4*A^2/(mm^2*kg)", "mm^2*kg/(s^3*A^2)")
+    # FreeCAD 26.3 gave ONE unit system electrical units of its own: FEM
+    # (mm, N, s) shows an empty Inductance in mH, Capacitance in C/mV and
+    # Resistance in Ohm (measured 2026-12-06 on 26.3; 0.21.2 and 1.1.4 show
+    # the internal unit there, and the other systems are unchanged on 26.3).
+    # Accepted as exactly that triple on exactly the FEM row — any other
+    # system, or any other unit on FEM, still fails and says the advice went
+    # stale. The check's NAME carries which FEM display this FreeCAD has, so
+    # the log shows which sentence of the manual it stands behind.
+    fem_own = ("mH", "C/mV", "Ohm")
+    fem = [i for i, n in enumerate(names) if n.startswith("FEM")]
+    own = [i for i in fem if shown[i] == fem_own]
+    others = [t for i, t in enumerate(shown) if i >= 2 and i not in own]
     check("unit systems: Standard and MKS show an empty Inductance in nH, "
-          "Capacitance in pF, Resistance in Ohm; all {0} others show "
-          "FreeCAD's internal unit".format(max(len(names) - 2, 0)),
+          "Capacitance in pF, Resistance in Ohm; {0} others show "
+          "FreeCAD's internal unit{1}".format(
+              len(others),
+              "; FEM shows mH, C/mV, Ohm (FreeCAD 26.3 on)" if own
+              else ", FEM among them (before FreeCAD 26.3)"),
           len(names) > 2 and names[0].startswith("Standard")
-          and names[1].startswith("MKS")
+          and names[1].startswith("MKS") and len(fem) == 1
           and shown[0] == shown[1] == ("nH", "pF", "Ohm")
-          and all(t == internal for t in shown[2:]),
+          and all(t == internal for t in others),
           repr(list(zip(names, shown)))[:400])
 
     # (f3) the unit string each note quotes for the editor's route ("typed
@@ -2027,11 +2042,13 @@ def _unit_slips(nec, wd):
     shown_tab = W._LOAD_FC_INTERNAL_SHOWN
     want = {"Inductance": 0, "Capacitance": 1, "Resistance": 2,
             "Reactance": 2}
+    # `others`, not shown[2:]: 26.3's FEM row shows no internal unit at
+    # all (f2), and the notes say "WHILE the field shows the internal unit".
     check("the internal unit each note says the editor shows a field in is "
-          "FreeCAD's own, for R, X, L and C under all {0} other unit "
-          "systems".format(max(len(names) - 2, 0)),
-          len(shown) > 2 and set(shown_tab) == set(want) and all(
-              shown_tab[f] == t[i] for t in shown[2:]
+          "FreeCAD's own, for R, X, L and C under the {0} unit systems "
+          "that show it".format(len(others)),
+          len(others) >= 7 and set(shown_tab) == set(want) and all(
+              shown_tab[f] == t[i] for t in others
               for f, i in want.items()),
           repr(shown_tab)[:300])
 

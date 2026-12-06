@@ -23,16 +23,21 @@ are real results from those tests, not illustrations.
 
 ## 1. Installation
 
-1. Install FreeCAD 0.21 or newer (1.x recommended).
+1. Install FreeCAD 0.21 or newer (1.1 or 26.3 recommended; 26.3 is the
+   release after 1.1 — FreeCAD now numbers releases by year and month).
 2. Install EMStudio through the FreeCAD **Add-on Manager** (Tools → Addon Manager →
    search "EMStudio" → Install). To install manually instead:
    ```bash
    git clone https://github.com/king-aj3/EMStudioFree.git \
      ~/.local/share/FreeCAD/Mod/EMStudio        # FreeCAD <= 1.0
    git clone https://github.com/king-aj3/EMStudioFree.git \
-     ~/.local/share/FreeCAD/v1-1/Mod/EMStudio   # FreeCAD 1.1+
+     ~/.local/share/FreeCAD/v1-1/Mod/EMStudio   # FreeCAD 1.1
+   git clone https://github.com/king-aj3/EMStudioFree.git \
+     ~/.local/share/FreeCAD/v26-3/Mod/EMStudio  # FreeCAD 26.3
    ```
-   (FreeCAD ≥ 1.1 uses version-suffixed directories — install into both if unsure.
+   (FreeCAD ≥ 1.1 uses version-suffixed directories — install into the one for
+   each FreeCAD you use. On Windows the folders are under `%APPDATA%\FreeCAD\`,
+   and FreeCAD 26.3 keeps using `v1-1` there until a `v26-3` folder exists.
    Install into **one** Mod directory per FreeCAD version: two copies both put a
    package named `emstudio` on `sys.path`, and which one loads is not the order
    you would guess.)
@@ -1972,7 +1977,9 @@ on where you type it:
     mm^2*kg/(s^3*A^2) — and a bare number is the same as in a script, below
     (measured on FreeCAD 0.21.2 under US customary). For an inductance that
     unit is a microhenry: a coil typed bare in µH is right, one typed bare in
-    mH is 1000 times too small.
+    mH is 1000 times too small. From FreeCAD 26.3 the **FEM** unit system
+    is the exception: there an empty Inductance shows mH, a Capacitance
+    C/mV (1000 farads) and a Resistance Ohm (display read on 26.3).
   * The Ω symbol is **refused**: "2.85 Ω" leaves the field as it was, which
     is 0 (no resistor at all) if it was empty. So is "47 μF" with the Greek
     mu.
@@ -2737,7 +2744,7 @@ platform-aware and shows Windows-specific guidance when run on native Windows.
 
 | Symptom | Cause / fix |
 |---|---|
-| EMStudio missing from workbench list | Symlink in the wrong Mod dir — FreeCAD ≥1.1 uses `~/.local/share/FreeCAD/v1-1/Mod/` |
+| EMStudio missing from workbench list | Symlink in the wrong Mod dir — FreeCAD 1.1 uses `~/.local/share/FreeCAD/v1-1/Mod/`, FreeCAD 26.3 `~/.local/share/FreeCAD/v26-3/Mod/` (on Linux 26.3 copies the 1.1 add-ons there on its first start) |
 | "solver not found", or a solver you installed shows MISSING | Run **Detect / Install Solvers** and follow its install hint. If the solver is installed where EMStudio does not search, use that row's **Browse…** and pick the program itself (v1.15.0); a refusal says why. If a row says "Your saved path … is not being used", the saved file moved or was deleted — **Clear** it or Browse… again |
 | "could not start …: [Errno 2] No such file or directory" for a solver Solver Setup shows as found | The solver was found through a relative path: an `EMSTUDIO_…` variable, an EMStudio path preference (FreeCAD's **Tools ▸ Edit parameters**, `BaseApp/Preferences/Mod/EMStudio`), or a `PATH` entry that does not start at the top of the disk. Fixed in v1.15.0 (every solver path except OpenFOAM's is now made absolute); update EMStudio, or on an older one give the full path |
 | Elmer stops with "ElmerGrid not found (needed to convert gmsh meshes)", or Solver Setup's Elmer row says "⚠ No ElmerGrid beside this ElmerSolver or on PATH" | ElmerGrid comes with Elmer and is looked for beside the ElmerSolver in use, then on `PATH`. If you saved an ElmerSolver with Browse…, Clear it or Browse… to one with ElmerGrid in the same folder; otherwise reinstall Elmer. A row saying "runs use …/ElmerGrid (on PATH)" names an ElmerGrid from another folder — make sure it is the same Elmer |
