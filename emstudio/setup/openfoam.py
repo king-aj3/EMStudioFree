@@ -79,14 +79,32 @@ APT_PACKAGE = "openfoam2512-default"
 
 #: Where the ESI packages land; confirmed by unpacking the actual .deb
 #: (openfoam2606-common carries ./usr/lib/openfoam/openfoam2606/etc/bashrc).
+_HOME_BASHRC_GLOB = os.path.join(os.path.expanduser("~"), "OpenFOAM",
+                                 "OpenFOAM-*", "etc", "bashrc")
 LINUX_BASHRC_GLOBS = (
     ("/usr/lib/openfoam/openfoam*/etc/bashrc", "apt-esi"),
     ("/opt/OpenFOAM-*/etc/bashrc", "source"),
-    (os.path.join(os.path.expanduser("~"), "OpenFOAM", "OpenFOAM-*",
-                  "etc", "bashrc"), "source"),
+    (_HOME_BASHRC_GLOB, "source"),
     ("/opt/openfoam*/etc/bashrc", "apt-foundation"),   # Foundation layout
     ("/usr/share/openfoam/etc/bashrc", "distro"),      # Ubuntu archive pkg
 )
+
+#: The same places as they are asked for INSIDE a WSL distro, in the distro's
+#: own bash: the home one is written with bash's ~ so it means the distro
+#: user's home. Until 2026-12-07 the listing reused LINUX_BASHRC_GLOBS, whose
+#: home entry is expanded by the Python that builds it — on Windows that put
+#: ``C:\Users\<name>\OpenFOAM\OpenFOAM-*\etc\bashrc`` into the Linux
+#: ``ls``: never a match (a source build in the distro's home could not be
+#: found), and a Windows user name holding a quote, an ampersand or a
+#: parenthesis was read by bash as syntax, which emptied the whole listing —
+#: no OpenFOAM found in any distro (measured on the Windows VM: the old
+#: listing, given a home whose user name held an apostrophe, parentheses
+#: and an ampersand, printed nothing; the new one printed the install, and
+#: a build planted in the distro's home was listed by the new form only;
+#: record wslmore-2026-12-07.txt in the WSL build log named at WSL_EXEC).
+WSL_BASHRC_GLOBS = tuple(
+    "~/OpenFOAM/OpenFOAM-*/etc/bashrc" if pattern == _HOME_BASHRC_GLOB
+    else pattern for pattern, _source in LINUX_BASHRC_GLOBS)
 
 #: macOS: the community "OpenFOAM for macOS" app (gerlero/openfoam-app) is
 #: the only realistic native route and packages the ESI fork EXCLUSIVELY
@@ -663,17 +681,23 @@ def _wsl_exe():
 #: ``--`` wsl.exe gives the rest of the command line to the distro's DEFAULT
 #: shell first, and that shell expands every ``$...`` in the script before
 #: the bash we asked for reads it. Measured on the Windows VM 2026-12-06
-#: (inbox WSL, EMStudio-OpenFOAM distro, build-logs/freecad-26.3-2026-12-06/):
+#: (inbox WSL, EMStudio-OpenFOAM distro; record in
+#: ~/PycharmProjects/build-logs/freecad-26.3-2026-12-06/wsl/):
 #: the capability probe's ``d=$(mktemp -d)`` and ``$?`` arrived empty, so it
 #: built its test case in whatever folder FreeCAD was started from (stray
 #: constant/, system/, pp.err, never removed), printed an empty version and
 #: scored the mesh and function-object tests 0 whatever happened; and a run
 #: step's ``echo rc=$?`` printed rc=0 for a step that exited 2 or 3. With
-#: ``--exec`` the same calls printed v2512, left nothing, and rc=2 / rc=3.
-#: The two calls with no ``$`` in them (the bashrc listing, the version
-#: grep) read the same either way and use it too, so the next edit to one of
-#: them cannot bring the fault back. The ``pkill`` calls run no script and
-#: keep ``--``.
+#: ``--exec`` the same calls printed v2512, left nothing, and rc=2 / rc=3;
+#: a whole cavity chain then ran through WSL to the native route's digits.
+#: foamToVTK reaches WSL through the runner's ``_command`` and follows it.
+#: The three calls with no ``$`` in them (the bashrc listing, the version
+#: grep, the install script) read the same either way and use it too, so
+#: the next edit to one of them cannot bring the fault back. So do the two
+#: stops by name (``pkill``, no script at all) since 2026-12-07: no call is
+#: left to the distro's default shell. Measured the same day through this
+#: form: a stop by name, foamToVTK on a solved case (the native route's
+#: three patches), a Cancel mid-solve, and a 2-rank parallel chain.
 WSL_EXEC = "--exec"
 
 
@@ -742,7 +766,7 @@ def _windows_candidates():
     instantly; WSL2 remains the fallback (and the only route for parallel
     runs and runtime-compiled code). Probes OUR distro first, then a
     pref-named one, then every other distro — each look is one
-    ``wsl -d <distro> bash -c 'ls ...'`` call and a cold distro can take
+    ``wsl -d <distro> --exec bash -c 'ls ...'`` call and a cold distro can take
     seconds to start, so order matters and results are cached by the
     session-level cache in :func:`find_openfoam`.
     """
@@ -756,8 +780,7 @@ def _windows_candidates():
     for name in ([WSL_DISTRO] + ([pref] if pref else []) + wsl_distros()):
         if name and name not in ordered:
             ordered.append(name)
-    ls_cmd = ("ls -d " + " ".join(p for p, _ in LINUX_BASHRC_GLOBS)
-              + " 2>/dev/null")
+    ls_cmd = "ls -d " + " ".join(WSL_BASHRC_GLOBS) + " 2>/dev/null"
     cands = []
     for distro in ordered:
         try:

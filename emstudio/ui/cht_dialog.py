@@ -29,8 +29,8 @@ describe.
 """
 
 from __future__ import annotations
-
 from emstudio.solvers.openfoam.cht import ChtCase, gap_nusselt
+from emstudio.ui import enter_keys
 
 #: Dialog default iterations. The anchor gate runs 20000 (~70 min at 40x60);
 #: the measured field was static to 8 figures from ~10000 on, so the dialog
@@ -181,6 +181,7 @@ def build_dialog(doc=None, parent=None):  # pragma: no cover
     class ChtDialog(QtWidgets.QDialog):
         def __init__(self):
             super(ChtDialog, self).__init__(parent)
+            enter_keys.guard(self)      # Enter never presses a merely focused button
             self.setWindowTitle("Conjugate Heat Transfer — slab + air gap")
             self.case_dir = ""
             lay = QtWidgets.QVBoxLayout(self)

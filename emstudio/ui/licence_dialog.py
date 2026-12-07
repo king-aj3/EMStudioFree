@@ -30,6 +30,7 @@ import zipfile
 
 import FreeCAD
 from PySide import QtCore, QtGui, QtWidgets
+from emstudio.ui import enter_keys
 
 #: The Mod subdirectory the paid module is installed into. A sibling of
 #: ``Mod/EMStudio`` — see the module docstring.
@@ -133,6 +134,7 @@ class LicenceDialog(QtWidgets.QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        enter_keys.guard(self)      # Enter never presses a merely focused button
         self.setWindowTitle("EMStudio Pro — install and activate")
         self.setMinimumWidth(640)
         #: True while ONE request to the paid module's licence is in flight

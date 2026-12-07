@@ -31,6 +31,7 @@ import FreeCAD
 import FreeCADGui
 from PySide import QtCore, QtGui, QtWidgets
 
+from emstudio.ui import enter_keys
 from emstudio import legal
 from emstudio.resources import icon_path
 
@@ -138,6 +139,7 @@ class ProTeaserDialog(QtWidgets.QDialog):
 
     def __init__(self, key, parent=None):
         super(ProTeaserDialog, self).__init__(parent)
+        enter_keys.guard(self)      # Enter never presses a merely focused button
         feat = FEATURES[key]
         self.setWindowTitle(feat["title"])
         self.setMinimumWidth(560)
@@ -193,6 +195,13 @@ class ProTeaserDialog(QtWidgets.QDialog):
         # default only once it sits under the dialog — called while the box
         # was not yet in it, it registered nothing (measured 11-21).
         close.setDefault(True)
+        # ...and Close HOLDS THE FOCUS as the teaser opens (2026-12-07). On
+        # macOS it opened with the focus on "See EMStudio Pro" all the same —
+        # a focused auto-default button IS the default while it has the
+        # focus — so there the stray Enter still opened the store page
+        # (measured on the Mac under FreeCAD 26.3 and 1.1.4; Linux and
+        # Windows gave Close the focus themselves).
+        close.setFocus()
 
     def _open_store(self):
         QtGui.QDesktopServices.openUrl(QtCore.QUrl(legal.PRO_URL))

@@ -5414,6 +5414,118 @@ def _gui_registration_contract():
                 setattr(FreeCADGui, k, v)
 
 
+def _every_dialog_guards_enter():
+    """Every QDialog in the product calls enter_keys.guard on itself as it is
+    made: each QDialog CLASS as a statement of its __init__, each QDialog
+    built in place (``dlg = QtWidgets.QDialog(...)``) in the function that
+    builds it.
+
+    WHY (2026-12-07): on a GNOME-family desktop under Qt 6, Return pressed
+    whichever button held the focus — Solve, Export, "+ level" — in every
+    dialog (emstudio/ui/enter_keys.py has the measurement). The guard is one
+    call per dialog, and a dialog written tomorrow without it would bring the
+    fault back where no check looks: gui_smoke only sees it under the
+    AppImages, and only in the dialogs it drives. Read from source, so it
+    holds in plain python, for a class built inside a function, and for
+    dialogs no FreeCAD run loads.
+
+    ⚠ What this cannot see: a dialog class whose base is not spelled
+    ``QDialog`` here (a subclass of one of ours inherits the call unless it
+    skips super().__init__), and Qt's own boxes (QMessageBox, QFileDialog,
+    QProgressDialog, QInputDialog), which are not ours to guard.
+    """
+    import ast
+
+    def is_guard(call, arg_dump):
+        return (isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Attribute)
+                and call.func.attr == "guard"
+                and isinstance(call.func.value, ast.Name)
+                and call.func.value.id == "enter_keys"
+                and len(call.args) == 1
+                and ast.dump(call.args[0]) in arg_dump)
+
+    def is_qdialog(node):
+        return (isinstance(node, ast.Attribute) and node.attr == "QDialog") \
+            or (isinstance(node, ast.Name) and node.id == "QDialog")
+
+    self_dump = {ast.dump(ast.Name(id="self", ctx=ast.Load()))}
+    classes, built, missing = 0, 0, []
+    root = os.path.join(_ROOT, "emstudio")
+    for folder, _dirs, names in os.walk(root):
+        for name in sorted(names):
+            if not name.endswith(".py"):
+                continue
+            path = os.path.join(folder, name)
+            rel = os.path.relpath(path, _ROOT).replace(os.sep, "/")
+            with open(path, encoding="utf-8") as fh:
+                tree = ast.parse(fh.read(), path)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ClassDef) and any(
+                        is_qdialog(b) for b in node.bases):
+                    classes += 1
+                    init = next((f for f in node.body
+                                 if isinstance(f, ast.FunctionDef)
+                                 and f.name == "__init__"), None)
+                    # a STATEMENT of __init__ itself: not under an if
+                    if init is None or not any(
+                            isinstance(s, ast.Expr)
+                            and is_guard(s.value, self_dump)
+                            for s in init.body):
+                        missing.append("{0}:{1} class {2}".format(
+                            rel, node.lineno, node.name))
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                for stmt in ast.walk(node):
+                    if not (isinstance(stmt, ast.Assign)
+                            and isinstance(stmt.value, ast.Call)
+                            and is_qdialog(stmt.value.func)):
+                        continue
+                    built += 1
+                    targets = set()
+                    for t in stmt.targets:
+                        load = ast.parse(ast.unparse(t), mode="eval").body
+                        targets.add(ast.dump(load))
+                    if not any(is_guard(c, targets) for c in ast.walk(node)):
+                        missing.append("{0}:{1} a QDialog built in {2}()".format(
+                            rel, stmt.lineno, node.name))
+    # A widget put into a table CELL reaches the dialog as no event, so the
+    # guard cannot pick it up by itself (review, 2026-12-07): every function
+    # under emstudio/ui that sets a cell widget calls guard(self) again.
+    cells = 0
+    ui = os.path.join(root, "ui")
+    for name in sorted(os.listdir(ui)):
+        if not name.endswith(".py"):
+            continue
+        with open(os.path.join(ui, name), encoding="utf-8") as fh:
+            tree = ast.parse(fh.read(), name)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            sets = [c for c in ast.walk(node) if isinstance(c, ast.Call)
+                    and isinstance(c.func, ast.Attribute)
+                    and c.func.attr == "setCellWidget" and len(c.args) == 3
+                    and not (isinstance(c.args[2], ast.Constant)
+                             and c.args[2].value is None)]
+            if not sets:
+                continue
+            cells += 1
+            if not any(is_guard(c, self_dump) for c in ast.walk(node)):
+                missing.append("ui/{0}:{1} {2}() sets a cell widget and does "
+                               "not call guard(self) again".format(
+                                   name, node.lineno, node.name))
+    assert cells >= 3, "only {0} functions setting a cell widget found " \
+        "under emstudio/ui (the Cable Designer has two, Solver Setup " \
+        "more)".format(cells)
+    # (the free tree has fewer than the Pro one: floors, not counts)
+    assert classes >= 15, "only {0} QDialog classes found under emstudio — " \
+        "the scan is reading the wrong place".format(classes)
+    assert built >= 1, "no QDialog built in place found — the scan no " \
+        "longer recognises one (about_dialog.py has one in every tree)"
+    assert not missing, "{0} dialog(s) without enter_keys.guard: {1}".format(
+        len(missing), ", ".join(sorted(set(missing))))
+
+
 def main():
     _log("EMStudio smoke test")
     _log("-------------------")
@@ -5421,6 +5533,9 @@ def main():
     check("version.py matches package.xml", _version_matches_package_xml)
     check("package.xml keeps <subdirectory>./</subdirectory>", _package_xml_subdirectory_guard)
     check("solver detection runs", _solver_detection_runs)
+    check("every dialog hands Enter on from a merely focused button "
+          "(enter_keys.guard in each QDialog class and each one built in place)",
+          _every_dialog_guards_enter)
     check("Elmer zip layout wires ELMER_Fortran_COMPILER (UDFs on Windows)",
           _elmer_env_fortran_compiler)
     check("gate runner delivers the transcript exactly once (a failing "

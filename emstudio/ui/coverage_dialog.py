@@ -29,11 +29,13 @@ matplotlib.use("QtAgg", force=False)
 import numpy as np  # noqa: E402
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas  # noqa: E402
 from matplotlib.figure import Figure  # noqa: E402
+from emstudio.ui import enter_keys  # noqa: E402
 
 
 class CoverageDialog(QtWidgets.QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
+        enter_keys.guard(self)      # Enter never presses a merely focused button
         self.setWindowTitle("EMStudio — Area Coverage Map")
         self.resize(1080, 720)
         self._result = None

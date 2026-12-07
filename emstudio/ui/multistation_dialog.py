@@ -31,6 +31,7 @@ import numpy as np  # noqa: E402
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas  # noqa: E402
 from matplotlib.colors import BoundaryNorm, ListedColormap, TwoSlopeNorm  # noqa: E402
 from matplotlib.figure import Figure  # noqa: E402
+from emstudio.ui import enter_keys  # noqa: E402
 
 _COLS = ["Label", "Lat (deg)", "Lon (deg)", "Height (m)", "Freq (MHz)",
          "Power (dBm)", "Gain (dBi)"]
@@ -47,6 +48,7 @@ _METRICS = ["Service (classified)", "D/U ratio (dB)", "Wanted field (dBuV/m)",
 class MultiStationDialog(QtWidgets.QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
+        enter_keys.guard(self)      # Enter never presses a merely focused button
         self.setWindowTitle("EMStudio — Multi-Station Service / Interference (D/U)")
         self.resize(1160, 760)
         self._result = None

@@ -15,6 +15,61 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 > next entry was written straight under the heading). It is the release safety
 > net; put it back rather than letting it go.
 
+### Fixed — Enter could press the button that only had the focus (Linux, GNOME-family desktops)
+
+* On GNOME, Cinnamon, MATE and similar Linux desktops, under FreeCAD 1.1 and
+  26.3, Return or keypad Enter pressed whichever button held the focus —
+  Solve…, Verify with NEC2, Sweep & ingest, Export → FreeCAD, "+ level",
+  Current Sharing… — where it should go to the dialog's default button. A
+  solve still stopped at its estimate box; an edit or an export did not.
+  Enter now goes to the default button (Update, Design, Analyze, …) or to
+  nothing, in every dialog, as it already did on Windows, on macOS and under
+  FreeCAD 0.21. Space and a click press a button as before.
+* The same desktops: Enter in a drop-down box opened its list, and under
+  FreeCAD 1.1 Enter typed in any field inside a framed group did nothing at
+  all — so a number finished with Enter left the read-outs stale. Both now
+  reach the default button. Space, F4 and Alt+Down still open a list.
+* macOS: Enter typed in a row of the Cable Designer's litz-level or bundle
+  table did nothing; it now presses Update. In a table whose cells are typed
+  in directly (Co-site's radio table) Return opens the cell, as it does in
+  every Mac table.
+* macOS: the EMStudio Pro notice opened with the focus on "See EMStudio
+  Pro", so a stray Enter opened the store page in the browser. It opens on
+  Close.
+
+### Fixed — Windows, OpenFOAM in WSL: a parallel run could not start; an install in the distro's home was not found
+
+* A parallel (MPI) OpenFOAM run through WSL failed at its first solver step:
+  EMStudio's own distro has one user, root, and Open MPI refuses to start as
+  root. The steps now allow it, inside the distro only. Measured: a 2-rank
+  cavity run completes and matches the serial result (Nu 2.25647 against
+  2.25648); Cancel stops both ranks. No dialog starts a parallel OpenFOAM run
+  yet — this is the path scripted runs use.
+* Detection inside a WSL distro looked for a source build under the Windows
+  home folder, which never matches. It now looks in the distro's own home;
+  and a Windows user name holding a quote, an ampersand or a parenthesis no
+  longer empties the whole search (it found no OpenFOAM in any distro).
+* A field conversion (foamToVTK) in WSL that something outside EMStudio
+  killed part-way — another FreeCAD's Cancel in the same distro, a manual
+  kill — could be taken as finished and its cut-short file shown. It is now
+  reported as stopped.
+* Also measured through WSL for the first time, with no change needed:
+  showing a solved field and Cancel on a running solve.
+
+### Changed — tests: the GUI check passes on every machine and FreeCAD version
+
+* `tests/gui_smoke.py` is green on Linux (0.21.2, 1.1.4, 26.3), macOS (1.1.4,
+  26.3) and Windows (1.1.4, 26.3); before, only Linux 0.21.2 was. Besides
+  the fixes above, four faults were in the check itself: the first dialog a
+  FreeCAD session shows could lose the activation to the main window; macOS
+  shows no message-box title, which one check read; a stand-in request could
+  finish before the check looked; and on Windows a stand-in process died
+  when its heartbeat file was read at the wrong instant.
+* New checks: the Enter rule on a stand-in for the theme that broke it
+  (GUI check, any platform); every dialog carries the rule (smoke); the WSL
+  listing, the parallel step and both stops by name (`openfoam_setup`); a
+  conversion whose WSL relay reports a kill (`foam_vtk_export`).
+
 ### Fixed — Windows, OpenFOAM in WSL: a failed step was read as passed, and detection left files behind
 
 * Where OpenFOAM is reached through WSL (EMStudio's own `EMStudio-OpenFOAM`

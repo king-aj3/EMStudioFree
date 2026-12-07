@@ -14,6 +14,7 @@ from __future__ import annotations
 import FreeCAD
 import FreeCADGui
 
+from emstudio.ui import enter_keys
 from emstudio.resources import icon_path
 
 CMD_ANALYSIS = "EMStudio_Analysis"
@@ -2139,6 +2140,7 @@ class _IsolationMatrix:
                 "EMStudio: isolation matrix ({0} antennas) in {1}\n".format(
                     len(result["labels"]), result.get("workdir", "?")))
             dlg = QtWidgets.QDialog(FreeCADGui.getMainWindow())
+            enter_keys.guard(dlg)        # Enter never presses a merely focused button
             dlg.setWindowTitle("EMStudio — Antenna Isolation")
             lay = QtWidgets.QVBoxLayout(dlg)
             view = QtWidgets.QPlainTextEdit()

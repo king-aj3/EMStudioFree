@@ -16,11 +16,13 @@ except ImportError:
     # ``PySide`` is FreeCAD's own wrapper module; outside FreeCAD the same
     # names come from PySide6. Inside FreeCAD the try always succeeds.
     from PySide6 import QtCore, QtGui, QtWidgets
+from emstudio.ui import enter_keys
 
 
 class MagneticsResultsDialog(QtWidgets.QDialog):
     def __init__(self, result, parent=None):
         super().__init__(parent)
+        enter_keys.guard(self)      # Enter never presses a merely focused button
         self.result = result
         self.setWindowTitle("EMStudio — Magnetics Results")
         self.resize(640, 480)

@@ -8,7 +8,8 @@ to know which it got:
   ships. ⚠ Always from a plain ``subprocess``; a parent MSYS shell (Git Bash)
   hands the child its own mount table and ``/home/ofuser`` stops resolving,
   which looks exactly like a broken install.
-* **WSL2 distro** — ``wsl -d <distro> -- bash -lc``.
+* **WSL2 distro** — ``wsl -d <distro> --exec bash -lc`` (never ``--``: see
+  ``setup.openfoam.WSL_EXEC``).
 * **POSIX** — the local shell.
 
 A LOGIN shell (``-l``) is required on the native route: without it MSYS2's own
@@ -69,6 +70,22 @@ def _to_posix(path):
     return "/" + drive[0].lower() + rest.replace("\\", "/")
 
 
+#: Put first in every step that runs inside a WSL distro. ⚠ WHY: EMStudio's
+#: own distro (and a stock imported rootfs) has ONE user, root, and Open MPI
+#: refuses to start as root — "mpirun has detected an attempt to run as
+#: root", exit 1 — unless BOTH of these are set. Measured on the Windows VM
+#: 2026-12-07: a 2-rank cavity chain through the distro got as far as
+#: decomposePar and failed at mpirun, so the one route Windows has to a
+#: parallel run (the native build has no MPI) had never run one. Open MPI's
+#: reason for refusing is the damage a slip can do to a machine's file
+#: system as root; here that machine is a distro that exists to run these
+#: steps and holds nothing else. Only for root, so a distro with a user of
+#: its own is asked nothing; only on this route, so Linux and macOS keep Open
+#: MPI's protection as it is.
+_WSL_ROOT_MPI = ('if [ "$(id -u)" = 0 ]; then export OMPI_ALLOW_RUN_AS_ROOT=1 '
+                 'OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1; fi\n')
+
+
 def _command(info, script, case_dir):
     """The argv that runs `script` with the OpenFOAM environment sourced.
 
@@ -94,8 +111,8 @@ def _command(info, script, case_dir):
         # replace searched for the hand-quoted form, so the moment quoting
         # changed it would have matched nothing and silently left the path
         # un-translated — the case would run in the wrong directory.
-        full = full.replace(cd, "cd %s || exit 91\n"
-                            % shlex.quote("/mnt" + posix_case), 1)
+        full = _WSL_ROOT_MPI + full.replace(
+            cd, "cd %s || exit 91\n" % shlex.quote("/mnt" + posix_case), 1)
         # --exec, never "--": with "--" the distro's default shell expanded
         # the step's `$?` first and every step read rc=0 (see WSL_EXEC).
         return [_setup._wsl_exe(), "-d", info.wsl_distro, _setup.WSL_EXEC,
@@ -417,8 +434,13 @@ def _kill_job(job, info=None, step=""):
     inside the distro, best-effort. For a parallel step that name is
     ``mpirun`` — and ``pkill -f`` matches whole command lines, so it also
     reaches the step's own bash (whose script names mpirun) and anything
-    else in the distro that mentions it. It sends SIGTERM only, so mpirun's
-    own clean-up should stop its ranks — not measured on WSL (2026-10-19).
+    else in the distro that mentions it. It sends SIGTERM only, and mpirun's
+    own clean-up stops its ranks. Measured on the Windows VM 2026-12-07
+    (EMStudio-OpenFOAM distro, a cavity solve cancelled mid-run): serial,
+    no solver process was left at the first look a second later; 2 ranks,
+    one process was still ending at the first look and none at the second,
+    and no mpirun was left; the chain returned "cancelled" in about a
+    second either way.
     """
     try:
         if os.name == "nt":
@@ -428,8 +450,8 @@ def _kill_job(job, info=None, step=""):
             if step and info is not None and getattr(info, "wsl_distro", ""):
                 try:
                     subprocess.run(
-                        [_setup._wsl_exe(), "-d", info.wsl_distro, "--",
-                         "pkill", "-f", step.split()[0]],
+                        [_setup._wsl_exe(), "-d", info.wsl_distro,
+                         _setup.WSL_EXEC, "pkill", "-f", step.split()[0]],
                         capture_output=True, timeout=15,
                         creationflags=procutil.CREATE_NO_WINDOW)
                 except (OSError, subprocess.SubprocessError):

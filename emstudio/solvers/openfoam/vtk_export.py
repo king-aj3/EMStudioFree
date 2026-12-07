@@ -32,8 +32,8 @@ document work and still runs on the GUI thread, after the conversion.
 one conversion from another. Until 2026-10-20 a conversion started while an
 earlier one's stop was still on its way (the progress dialog closes at the
 Cancel; the pkill lands later — in a Linux simulation it went in 0.4 s after
-the Cancel reached the job, before wsl.exe's own round trip, which is not
-measured) was killed by it, and its cut-short ``internal.vtu`` was then
+the Cancel reached the job, before wsl.exe's own round trip — 0.09 s on the
+Windows VM, 2026-12-07) was killed by it, and its cut-short ``internal.vtu`` was then
 returned as a success — reproduced with a simulated WSL route in 10 of 12
 timings (build-logs/foamtovtk-wsl-lock-2026-10-20/). Now, WITHIN THIS
 FREECAD, a stop and the next launch on that route do not overlap, and a run
@@ -41,12 +41,17 @@ during which one of this FreeCAD's stops by name went in is a failure
 (``_WslStops``). On Linux and macOS a converter ended by a stop signal from
 outside is a failure too (``_stopped_by_signal``).
 
-⚠ NOT covered, and still judged by what the converter wrote: a stop by name
-from OUTSIDE this FreeCAD (a second FreeCAD converting in the same distro,
-the user's own ``pkill``) when wsl.exe reports the killed converter's exit
-as a plain code (what it reports is not measured); and on Windows' native
-route a converter killed from outside, which exits with its killer's code
-(``taskkill /F``: 1), not a signal.
+A stop by name from OUTSIDE this FreeCAD (a second FreeCAD converting in the
+same distro, the user's own ``pkill``) is a failure too since 2026-12-07:
+wsl.exe was measured to exit with the bare signal number, 15 or 9, when the
+process it started is killed, and with bash's 143 / 137 when only the
+converter under it is (``_WSL_RELAY_STOP_CODES``).
+
+⚠ NOT covered, and still judged by what the converter wrote: on Windows'
+native route a converter killed from outside, which exits with its killer's
+code (``taskkill /F``: 1), not a signal; and on the WSL route one ended by
+SIGHUP or SIGINT at the relay (exit 1 or 2 — 1 is foamToVTK's own failure
+exit).
 """
 from __future__ import annotations
 
@@ -88,9 +93,10 @@ _WSL_STOP_WAIT_S = 30.0
 #: run later, and a conversion launched meanwhile would be killed by a stop
 #: that nothing counts against it (review, 2026-10-20: in the simulation a
 #: launch released at the timeout came back as a success on a cut-short
-#: file). As long again as the call's own bound: an ASSUMPTION, not measured
-#: (no WSL distro to measure on) — a pkill landing later than that can still
-#: cut a conversion short. (A module global: the gate shortens it.)
+#: file). As long again as the call's own bound: an ASSUMPTION — the call
+#: itself took 0.09 s on the Windows VM (2026-12-07), but one that timed out
+#: was not provoked — and a pkill landing later than that can still cut a
+#: conversion short. (A module global: the gate shortens it.)
 _WSL_LATE_STOP_HOLD_S = 15.0
 
 #: How often a waiting launch looks at its own Cancel. CancelScope.cancel()
@@ -107,7 +113,19 @@ _WAIT_POLL_S = 0.1
 _STOP_SIGNALS = {1: "SIGHUP", 2: "SIGINT", 9: "SIGKILL", 15: "SIGTERM"}
 
 
-def _stopped_by_signal(returncode):
+#: What ``wsl.exe`` exits with when the process IT started in the distro
+#: was ended by SIGKILL or SIGTERM: the bare signal number. Measured on the
+#: Windows VM 2026-12-07 (inbox WSL; record wslexit-2026-12-07.txt in the
+#: WSL build log named at ``setup.openfoam.WSL_EXEC``): a stop by name that
+#: reached the step's bash gave 15, with -9 gave 9; a child killed under a
+#: bash that lived gave bash's 143 / 137, passed on unchanged; an ordinary
+#: ``exit 7`` gave 7. ⚠ Only 9 and 15: 1 and 2 are SIGHUP's and SIGINT's
+#: numbers too, but 1 is also foamToVTK's own failure exit, so those two
+#: stay judged by the output.
+_WSL_RELAY_STOP_CODES = {9: "SIGKILL", 15: "SIGTERM"}
+
+
+def _stopped_by_signal(returncode, wsl=False):
     """The stop signal's name when ``returncode`` says one ended the
     converter, else ''.
 
@@ -116,17 +134,25 @@ def _stopped_by_signal(returncode):
     command is ``bash -lc … foamToVTK``) reported its child's. foamToVTK
     exits 0 or 1 and the command's own refusals are 90/91, so 129-143 is
     never an ordinary exit. Windows has no signals — a killed process exits
-    with its killer's code (``taskkill /F``: 1) — so there only a WSL relay
-    passing on the Linux code would be caught (not measured; ``pkill -f
-    foamToVTK`` also matches the ``bash -lc`` above the converter unless
-    that bash exec'd it — bash 5.2 did, on Linux, in the review's real
-    foamToVTK runs — so which death wsl.exe reports is open too). The WSL
-    route's own guard, ``_WslStops``, does not depend on it.
+    with its killer's code (``taskkill /F``: 1) — so on the native route
+    nothing is caught here.
+
+    ``wsl`` (the run went through a WSL distro) adds a third spelling, the
+    relay's: a bare 9 or 15 (``_WSL_RELAY_STOP_CODES``). That is what a stop
+    by name from OUTSIDE this FreeCAD produces — ``pkill -f foamToVTK``
+    matches the ``bash -lc`` above the converter as well, so the relay's own
+    process dies by the signal — and until 2026-12-07 it read as an ordinary
+    exit, the converter judged by a file it may not have finished. The
+    128 + N form reaches here through the relay unchanged. (This FreeCAD's
+    own stops are caught earlier and do not depend on any of it:
+    ``_WslStops``.)
     """
     try:
         rc = int(returncode)
     except (TypeError, ValueError):
         return ""                       # None: it never ran (raised before)
+    if wsl and rc in _WSL_RELAY_STOP_CODES:
+        return _WSL_RELAY_STOP_CODES[rc]
     return _STOP_SIGNALS.get(-rc if rc < 0 else rc - 128, "")
 
 
@@ -365,8 +391,8 @@ def convert(case_dir, info=None, timeout=900, line_callback=None,
     ``timeout`` stopped it. Also (2026-10-20), because what it left can be
     cut short: on the WSL route when one of this FreeCAD's stops by name
     went in while it ran, and on any route when its exit code says a stop
-    signal ended it (Linux and macOS report one; on the WSL route only if
-    wsl.exe passes the Linux code on, which is not measured).
+    signal ended it (Linux and macOS report one; so does the WSL relay,
+    as 128 + N or as a bare 9 / 15 — measured 2026-12-07).
     """
     from emstudio.setup import openfoam as of_setup
     from emstudio.solvers.openfoam import runner as of_runner
@@ -454,7 +480,8 @@ def convert(case_dir, info=None, timeout=900, line_callback=None,
         if wsl and _WSL_STOPS.sent_since(sent_at_launch):
             # Another conversion's stop by name went in while this one ran,
             # so this one may have been cut off, whatever its exit code says
-            # (what wsl.exe reports for a killed process is not measured).
+            # (a relay that reports the kill is caught below as well; this
+            # also covers a converter that had exited 0 a moment earlier).
             # Refused even if it finished first: a re-run costs seconds, a
             # cut-short field shown as the answer costs trust.
             raise SolverError(
@@ -470,16 +497,16 @@ def convert(case_dir, info=None, timeout=900, line_callback=None,
             # every later launch wait _WSL_STOP_WAIT_S and refuse.
             _WSL_STOPS.end(ticket)
 
-    stopped_by = _stopped_by_signal(job.returncode)
+    stopped_by = _stopped_by_signal(job.returncode, wsl=wsl)
     if stopped_by:
         # Not this run's own Cancel or limit (those raised above): something
         # else stopped it mid-conversion (the out-of-memory killer, a Ctrl-C
         # in FreeCAD's terminal, a pkill). The written-then-non-zero rule
         # below is for a converter that FINISHED writing and then failed.
         # ⚠ Only as good as the exit code: Linux and macOS report the
-        # signal; on Windows' native route a killed converter exits with its
-        # killer's code and is not caught here, and on the WSL route it
-        # rests on what wsl.exe passes on (not measured).
+        # signal; the WSL relay reports 128+N or the bare 9 / 15 (measured
+        # 2026-12-07); on Windows' native route a killed converter exits
+        # with its killer's code and is not caught here.
         raise SolverError(
             "foamToVTK was stopped by {0} (exit {1}) before it finished; "
             "whatever internal.vtu it left may be cut short and is not "
@@ -506,9 +533,11 @@ def stop_in_wsl(info, windows=None):
     invisible to the Windows process tree: stopping the ``wsl.exe`` relay
     (what SolverJob's ``taskkill /T`` reaches) orphans it, and it converts on.
     So, as the OpenFOAM runner does for its own steps (``runner._kill_job``),
-    it is also stopped by name inside the distro. Not measured on WSL
-    (2026-10-19: no OpenFOAM distro on the test VM). ``windows`` overrides
-    the platform test, for the gate. Returns the command run, or None.
+    it is also stopped by name inside the distro. Measured on the Windows VM
+    2026-12-07: a process named foamToVTK in the distro was gone after this
+    call (1 running before, 0 after; the call took 0.09 s and its relay
+    exited 15). ``windows`` overrides the platform test, for the gate.
+    Returns the command run, or None.
 
     ⚠ By name means EVERY converter in the distro: within this FreeCAD,
     convert() keeps this and the next launch apart, and fails a run during
@@ -519,8 +548,8 @@ def stop_in_wsl(info, windows=None):
 
     if not _wsl_route(info, windows):
         return None
-    argv = [of_setup._wsl_exe(), "-d", info.wsl_distro, "--", "pkill", "-f",
-            "foamToVTK"]
+    argv = [of_setup._wsl_exe(), "-d", info.wsl_distro, of_setup.WSL_EXEC,
+            "pkill", "-f", "foamToVTK"]
     # Counted BEFORE it is sent: a running conversion it kills can only see
     # its exit after this, so it always finds the count moved (sent_since).
     _WSL_STOPS.note_sent()

@@ -19,6 +19,7 @@ except ImportError:
     # names come from PySide6. Inside FreeCAD the try always succeeds.
     from PySide6 import QtCore, QtWidgets
 
+from emstudio.ui import enter_keys
 from emstudio.solvers.nec2 import pattern_band
 
 MHZ = 1e6
@@ -45,6 +46,7 @@ class PatternFrequenciesDialog(QtWidgets.QDialog):
     def __init__(self, analysis, solver, parent=None, prerun=False,
                  ask_on_run=True):
         super().__init__(parent)
+        enter_keys.guard(self)      # Enter never presses a merely focused button
         self.analysis = analysis
         self.solver = solver
         self.prerun = prerun

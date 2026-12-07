@@ -38,6 +38,7 @@ except ImportError:
     # names come from PySide6. Inside FreeCAD the try always succeeds.
     from PySide6 import QtCore, QtGui, QtWidgets
 
+from emstudio.ui import enter_keys
 from emstudio.setup import solvers
 
 #: preference flag so the first-run popup fires only once
@@ -119,6 +120,7 @@ class SolverInstallerDialog(QtWidgets.QDialog):
         if getattr(self, "_built", False):
             return          # the dialog a running build lives in, come back
         super().__init__(parent)
+        enter_keys.guard(self)      # Enter never presses a merely focused button
         self._built = True
         type(self)._with_a_build.append(self)
         self._is_win = os.name == "nt"
@@ -390,6 +392,7 @@ class SolverInstallerDialog(QtWidgets.QDialog):
             b = info.backend
             elmer_lead = ""
             self.table.setCellWidget(i, 4, self._path_cell(b.key))
+            enter_keys.guard(self)    # a cell widget reaches the dialog as no event: read again
             self.table.setItem(i, 0, QtWidgets.QTableWidgetItem(b.label))
             # WHERE a found path came from, on the Status cell: the
             # question a user with two installs (or a saved path being
@@ -482,6 +485,7 @@ class SolverInstallerDialog(QtWidgets.QDialog):
                                    "will not fail mid-compile.")
                 btn.clicked.connect(lambda _=False, key=b.key: self._build(key))
                 self.table.setCellWidget(i, 3, btn)
+                enter_keys.guard(self)    # a cell widget reaches the dialog as no event: read again
             elif not info.found and solvers.win_install_plan(b.key) is not None:
                 wplan = solvers.win_install_plan(b.key)
                 btn = QtWidgets.QPushButton("Install…", self.table)
@@ -493,6 +497,7 @@ class SolverInstallerDialog(QtWidgets.QDialog):
                 btn.clicked.connect(
                     lambda _=False, key=b.key: self._win_install(key))
                 self.table.setCellWidget(i, 3, btn)
+                enter_keys.guard(self)    # a cell widget reaches the dialog as no event: read again
             elif not info.found and solvers.win_source_build_plan(b.key) is not None:
                 # A backend with a Windows SOURCE-build recipe but no download
                 # plan. (FastHenry lived here until v1.13.0 — the vendor's own
@@ -511,6 +516,7 @@ class SolverInstallerDialog(QtWidgets.QDialog):
                 btn.clicked.connect(
                     lambda _=False, key=b.key: self._win_source_build(key))
                 self.table.setCellWidget(i, 3, btn)
+                enter_keys.guard(self)    # a cell widget reaches the dialog as no event: read again
             elif not info.found and b.key == "openfoam" and self._is_win:
                 # Not a WIN_INSTALL_PLANS zip: OpenFOAM's guided Windows
                 # path builds EMStudio's own WSL2 distro. The button stays
@@ -526,6 +532,7 @@ class SolverInstallerDialog(QtWidgets.QDialog):
                 btn.clicked.connect(
                     lambda _=False: self._openfoam_install())
                 self.table.setCellWidget(i, 3, btn)
+                enter_keys.guard(self)    # a cell widget reaches the dialog as no event: read again
 
         if "openems" in self._rows:
             self._python_row(self._rows.index("openems") + 1, py)
@@ -565,6 +572,7 @@ class SolverInstallerDialog(QtWidgets.QDialog):
         self.table.setItem(row, 2, item)
         self.table.setCellWidget(row, 3, None)
         self.table.setCellWidget(row, 4, self._path_cell(key))
+        enter_keys.guard(self)    # a cell widget reaches the dialog as no event: read again
 
     # -- the path field --------------------------------------------------------
 

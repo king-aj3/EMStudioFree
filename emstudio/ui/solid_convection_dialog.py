@@ -17,8 +17,8 @@ can check the prose against the geometry it claims to describe.
 """
 
 from __future__ import annotations
-
 from emstudio.solvers.openfoam.solid import SolidCase
+from emstudio.ui import enter_keys
 
 #: FreeCAD tessellation tolerance, DOCUMENT millimetres. 0.5 mm keeps a
 #: 100 mm coil smooth without exploding the STL; the dialog reports the
@@ -85,6 +85,7 @@ def build_dialog(triangles, label, doc=None, parent=None):  # pragma: no cover
     class SolidConvectionDialog(QtWidgets.QDialog):
         def __init__(self):
             super(SolidConvectionDialog, self).__init__(parent)
+            enter_keys.guard(self)      # Enter never presses a merely focused button
             self.setWindowTitle("Solid Convection — %s" % label)
             self.result_obj = None
             self.case_dir = ""

@@ -31,6 +31,7 @@ try:
 except ImportError:
     from PySide6 import QtCore, QtGui, QtWidgets
 
+from emstudio.ui import enter_keys
 from emstudio import legal
 
 #: preference flag; the INSTALLED VERSION is stored so the notice reappears
@@ -97,6 +98,7 @@ class LegalDialog(QtWidgets.QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        enter_keys.guard(self)      # Enter never presses a merely focused button
         self.setWindowTitle("EMStudio — Legal notice, disclaimer and terms")
         self.resize(720, 640)
 
@@ -179,6 +181,7 @@ def _open_repo_file(name):
             None, "EMStudio", "Could not read {0}: {1}".format(name, exc))
         return
     dlg = QtWidgets.QDialog()
+    enter_keys.guard(dlg)        # Enter never presses a merely focused button
     dlg.setWindowTitle("EMStudio — " + name)
     dlg.resize(760, 640)
     lay = QtWidgets.QVBoxLayout(dlg)
@@ -196,6 +199,7 @@ class AboutDialog(QtWidgets.QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        enter_keys.guard(self)      # Enter never presses a merely focused button
         ver = _version()
         self.setWindowTitle("About EMStudio")
         self.resize(700, 620)
@@ -343,6 +347,7 @@ class FirstRunNoticeDialog(QtWidgets.QDialog):
 
     def __init__(self, parent=None, version="unknown"):
         super().__init__(parent)
+        enter_keys.guard(self)      # Enter never presses a merely focused button
         self.setWindowTitle("EMStudio {0} — please read".format(version))
         self.resize(620, 460)
         layout = QtWidgets.QVBoxLayout(self)

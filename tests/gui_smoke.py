@@ -841,6 +841,50 @@ def _spin_until(cond, timeout_ms=5000, what="condition"):
         _time.sleep(0.01)
 
 
+def _spin_until_active(win, timeout_ms=5000, what="the window to become active"):
+    """Pump events until ``win`` is the active window, ASKING AGAIN meanwhile.
+
+    One ``activateWindow()`` is not enough for the first window a FreeCAD
+    session shows. Measured 2026-12-07 (Windows offscreen and the macOS
+    desktop, FreeCAD 26.3): of nine dialogs shown one after another by a
+    script FreeCAD ran at start-up, the FIRST never became active — the main
+    window, still finishing its own start-up, took the activation after the
+    dialog had asked — and every later one did, at once; asked a second time,
+    the first one did too. Which check owns "the first dialog" is an accident
+    of the order in ``main`` (it was the Filter Designer's, which failed for
+    it on those two boxes and nowhere else). So the request is repeated every
+    quarter second, as a user would click the window again. Being active is
+    these checks' PRECONDITION for sending keys — none of them asserts how a
+    window came to be active.
+
+    A timeout names the window that held the activation instead, since
+    "timed out" alone said nothing about why.
+    """
+    import time as _time
+
+    from PySide import QtCore as _QtC
+    from PySide import QtGui as _QtW  # noqa: N813
+    t_end = _time.time() + timeout_ms / 1000.0
+    t_ask = _time.time() + 0.25
+    while True:
+        _QtW.QApplication.processEvents()
+        _QtW.QApplication.sendPostedEvents(None, _QtC.QEvent.DeferredDelete)
+        if win.isActiveWindow():
+            return
+        now = _time.time()
+        if now >= t_end:
+            held = _QtW.QApplication.activeWindow()
+            raise AssertionError(
+                "timed out waiting for {0} (the active window is {1})".format(
+                    what, "none" if held is None else "{0} {1!r}".format(
+                        type(held).__name__, held.windowTitle())))
+        if now >= t_ask:
+            t_ask = now + 0.25
+            win.raise_()
+            win.activateWindow()
+        _time.sleep(0.01)
+
+
 def _freq_cursor_follows_the_mouse():
     """A click or a drag ON a sweep plot moves the shared frequency selection.
 
@@ -3622,6 +3666,22 @@ def _cable_designer_current_sharing():
             run = [b for b in box.buttons() if b.text() == "Run solver"]
             (run or box.buttons())[0].click()
 
+    # Which box is which is read from its TITLE — except on macOS, where a
+    # message box has none (Qt drops it there, as Apple's guidelines ask):
+    # measured 2026-12-07, both boxes came back titled '' on the Mac, so this
+    # check waited three minutes for a result box that had been on screen and
+    # answered all along. There the two are told apart by what they say: the
+    # estimate box asks "Run …?", the other one is the result.
+    no_titles = _sys.platform == "darwin"
+
+    def is_question(title, said):
+        return (not title and said.startswith("Run ")) if no_titles \
+            else title == "EMStudio"
+
+    def is_result(title, said):
+        return (not title and not said.startswith("Run ")) if no_titles \
+            else title.startswith("EMStudio —")
+
     real_hook, real_engine = _sys.excepthook, cs.analyze_construction
     real_make = fh_runner.make_workdir
 
@@ -3650,7 +3710,7 @@ def _cable_designer_current_sharing():
         fh_runner.make_workdir = make
         timer.start(50)
         dlg.sharing_btn.click()          # the estimate box is answered in it
-        _spin_until(lambda: raised or any(t.startswith("EMStudio —") for t, _x in boxes),
+        _spin_until(lambda: raised or any(is_result(t, x) for t, x in boxes),
                     180000, "the Current Sharing result box")
     finally:
         timer.stop()
@@ -3670,8 +3730,9 @@ def _cable_designer_current_sharing():
         for wd in set(workdirs):
             if wd and os.path.basename(wd).startswith("emstudio_fasthenry_"):
                 shutil.rmtree(wd, ignore_errors=True)
-    asked = [x for t, x in boxes if t == "EMStudio"]
-    shown = [x for t, x in boxes if t == "EMStudio — Current Sharing"]
+    asked = [x for t, x in boxes if is_question(t, x)]
+    shown = [x for t, x in boxes if is_result(t, x) and (
+        no_titles or t == "EMStudio — Current Sharing")]
     want = [] if muted else ["Run Current sharing ({0} members, FastHenry)?".format(n)]
     assert not raised and len(shown) == 1 and len(boxes) == len(want) + 1, \
         "no Current Sharing box: slot exceptions {0}, boxes {1}".format(raised, boxes)
@@ -4505,7 +4566,7 @@ def _filter_designer_dialog():
     dlg.raise_()
     dlg.activateWindow()
     _QtW.QApplication.instance().processEvents()
-    _spin_until(dlg.isActiveWindow, 5000, "the Filter Designer to become active")
+    _spin_until_active(dlg, 5000, "the Filter Designer to become active")
     dlg.table.setFocus()
     dlg.table.setCurrentCell(0, 3)
     for _k, _txt in ((_QtCore.Qt.Key_7, "7"), (_QtCore.Qt.Key_F2, "")):
@@ -6467,7 +6528,7 @@ def _enter_starts_no_solve():
         dlg.activateWindow()
         # Active, so the focus lands where a user's would and a button
         # taking the focus gets the focus events that hand it the role.
-        _spin_until(dlg.isActiveWindow, 5000, label + " to become active")
+        _spin_until_active(dlg, 5000, label + " to become active")
         first = app.focusWidget()
         assert first is not None and first.window() is dlg, \
             "no focus inside the dialog as it opened: {0!r}".format(first)
@@ -6566,7 +6627,7 @@ def _enter_starts_no_solve():
             # broken dialog's repeat press opens another document).
             if not btn.window().isActiveWindow():
                 btn.window().activateWindow()
-                _spin_until(btn.window().isActiveWindow, 5000,
+                _spin_until_active(btn.window(), 5000,
                             label + " to be active again")
             if how == "clicked":
                 if app.focusWidget() is not btn:
@@ -6844,6 +6905,215 @@ def _enter_starts_no_solve():
     return "; ".join(done) + "; Space still presses each solve button"
 
 
+def _enter_guard_on_any_theme():
+    """ui/enter_keys.guard, driven on a stand-in for the theme that needs it.
+
+    The fault it answers shows only where the desktop's theme lists Return
+    among the keys that press a button (the GNOME family under Qt 6, measured
+    2026-12-07): this run may be on any platform, and offscreen has no such
+    theme. So the theme is played by three widgets that do what Qt does
+    under it — a push button that clicks itself on Return / Enter, a
+    drop-down that opens its list, a group box that swallows the key (Qt
+    6.8's) — and the guard is read on those:
+
+    * unguarded, the stand-ins DO press and open (the proof they can);
+    * guarded, Return and keypad Enter on the button, in the drop-down and
+      in a spin box inside the group box click the dialog's default button,
+      once, and nothing else; Space still presses the button;
+    * a default and an auto-default button keep their own Enter, an editable
+      drop-down keeps its line's;
+    * a button added after the dialog is on screen is held as well — in
+      the dialog's own layout, and in a table's cell (which tells the
+      dialog nothing: the adding code calls guard() again).
+    """
+    from PySide import QtCore, QtGui, QtWidgets
+
+    from emstudio.ui import enter_keys
+
+    app = QtWidgets.QApplication.instance()
+    enters = (("Return", QtCore.Qt.Key_Return, QtCore.Qt.NoModifier),
+              ("keypad Enter", QtCore.Qt.Key_Enter, QtCore.Qt.KeypadModifier))
+
+    class ThemedButton(QtWidgets.QPushButton):
+        def keyPressEvent(self, e):
+            if e.key() in (QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter):
+                self.click()
+                return
+            super().keyPressEvent(e)
+
+    class ThemedGroup(QtWidgets.QGroupBox):
+        # Qt 6.8's group box under that theme: Return is "its check box
+        # pressed", swallowed, check box or none.
+        def event(self, e):
+            if e.type() in (QtCore.QEvent.KeyPress, QtCore.QEvent.KeyRelease) \
+                    and e.key() in (QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter):
+                return True
+            return super().event(e)
+
+    class ThemedCombo(QtWidgets.QComboBox):
+        opened = 0
+
+        def keyPressEvent(self, e):
+            if e.key() in (QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter) \
+                    and not self.isEditable():
+                type(self).opened += 1
+                return
+            super().keyPressEvent(e)
+
+    def key(w, k, mods=QtCore.Qt.NoModifier):
+        for t in (QtCore.QEvent.KeyPress, QtCore.QEvent.KeyRelease):
+            app.sendEvent(w, QtGui.QKeyEvent(t, k, mods))
+        app.processEvents()
+
+    def build(guarded):
+        dlg = QtWidgets.QDialog()
+        if guarded:
+            enter_keys.guard(dlg)          # first, as the dialogs call it
+        lay = QtWidgets.QVBoxLayout(dlg)
+        w = {"solve": ThemedButton("Solve"), "combo": ThemedCombo(),
+             "edit": ThemedCombo(), "default": QtWidgets.QPushButton("Update"),
+             "auto": QtWidgets.QPushButton("Close")}
+        w["combo"].addItems(["a", "b"])
+        w["edit"].addItems(["a", "b"])
+        w["edit"].setEditable(True)
+        for b in w.values():
+            lay.addWidget(b)
+        box = ThemedGroup("inputs")
+        w["spin"] = QtWidgets.QDoubleSpinBox()
+        QtWidgets.QVBoxLayout(box).addWidget(w["spin"])
+        lay.addWidget(box)
+        w["solve"].setAutoDefault(False)
+        w["auto"].setAutoDefault(True)
+        w["default"].setDefault(True)
+        clicks = []
+        for name in ("solve", "default", "auto"):
+            w[name].clicked.connect(lambda *_a, _n=name: clicks.append(_n))
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        _spin_until_active(dlg, 5000, "the Enter guard's dialog to become active")
+        return dlg, lay, w, clicks
+
+    def press(w, clicks):
+        out = []
+        for _n, k, mods in enters:
+            del clicks[:]
+            ThemedCombo.opened = 0
+            w.setFocus(QtCore.Qt.TabFocusReason)
+            app.processEvents()
+            key(w, k, mods)
+            out.append((list(clicks), ThemedCombo.opened))
+        return out
+
+    made, n = [], 0
+    try:
+        # --- the stand-ins alone: they press and open ----------------------
+        dlg, lay, w, clicks = build(False)
+        made.append(dlg)
+        got = press(w["solve"], clicks)
+        assert got == [(["solve"], 0)] * 2, \
+            "the stand-in button does not press on Enter: %r" % (got,)
+        got = press(w["combo"], clicks)
+        assert got == [([], 1)] * 2, \
+            "the stand-in drop-down does not open on Enter: %r" % (got,)
+        got = press(w["spin"], clicks)
+        assert got == [([], 0)] * 2, \
+            "the stand-in group box does not swallow its spin box's Enter: " \
+            "%r" % (got,)
+        dlg.close()
+
+        # --- guarded -------------------------------------------------------
+        dlg, lay, w, clicks = build(True)
+        made.append(dlg)
+        for name in ("solve", "combo", "spin"):
+            got = press(w[name], clicks)
+            n += 2
+            assert got == [(["default"], 0)] * 2, \
+                "guarded, Enter on %s did not go to the default button " \
+                "alone: %r" % (name, got)
+        del clicks[:]
+        w["solve"].setFocus(QtCore.Qt.TabFocusReason)
+        app.processEvents()
+        key(w["solve"], QtCore.Qt.Key_Space)
+        assert clicks == ["solve"], \
+            "Space no longer presses a guarded button: %r" % (clicks,)
+        got = press(w["auto"], clicks)
+        n += 2
+        assert got == [(["auto"], 0)] * 2, \
+            "an auto-default button lost its own Enter: %r" % (got,)
+        got = press(w["default"], clicks)
+        n += 2
+        assert got == [(["default"], 0)] * 2, \
+            "the default button lost its Enter: %r" % (got,)
+        # an editable drop-down: Enter is its line's (Qt may swallow it) —
+        # never handed on by the guard as a plain one's is
+        seen = []
+        w["edit"].lineEdit().returnPressed.connect(lambda: seen.append(1))
+        press(w["edit"], clicks)
+        n += 2
+        assert len(seen) == 2, \
+            "an editable drop-down's line did not get its Enter: %r" % (seen,)
+        # a button that arrives while the dialog is on screen
+        late = ThemedButton("+ level")
+        late.setAutoDefault(False)
+        late.clicked.connect(lambda *_a: clicks.append("late"))
+        lay.addWidget(late)
+        _spin_until(late.isVisible, 5000, "the late button to be laid out")
+        for _i in range(5):
+            app.processEvents()
+        got = press(late, clicks)
+        n += 2
+        assert got == [(["default"], 0)] * 2, \
+            "a button added after the dialog was shown is not held: %r" % (got,)
+        # ...and one put into a table's cell while the dialog is on screen:
+        # no layout event reaches the dialog for it (review, 2026-12-07), so
+        # the code that adds it calls guard() again — as the Cable Designer
+        # and Solver Setup do after each cell widget (smoke holds them to it)
+        table = QtWidgets.QTableWidget(1, 1)
+        lay.addWidget(table)
+        _spin_until(table.isVisible, 5000, "the table to be laid out")
+        for _i in range(5):
+            app.processEvents()            # the table's own layout settled
+        in_cell = ThemedButton("in a cell")
+        in_cell.setAutoDefault(False)
+        in_cell.clicked.connect(lambda *_a: clicks.append("cell"))
+        table.setCellWidget(0, 0, in_cell)
+        again = enter_keys.guard(dlg)
+        assert again is dlg._emstudio_enter_guard, \
+            "a second guard() made a second filter"
+        got = press(in_cell, clicks)
+        n += 2
+        assert got == [(["default"], 0)] * 2, \
+            "a button put into a table cell after the dialog was shown is " \
+            "not held: %r" % (got,)
+        # a drop-down's OPEN list is found under the dialog too, but it is a
+        # window of its own: Enter there picks the row, and goes no further
+        plain = QtWidgets.QComboBox()
+        plain.addItems(["a", "b"])
+        lay.addWidget(plain)
+        _spin_until(plain.isVisible, 5000, "the plain drop-down to be laid out")
+        plain.showPopup()
+        _spin_until(plain.view().isVisible, 5000, "the drop-down's list to open")
+        plain.view().setCurrentIndex(plain.model().index(1, 0))
+        del clicks[:]
+        key(plain.view(), QtCore.Qt.Key_Return)
+        n += 1
+        _spin_until(lambda: not plain.view().isVisible(), 5000,
+                    "the drop-down's list to close on Enter")
+        assert plain.currentIndex() == 1 and not clicks, \
+            "Enter in an open drop-down list picked row %d and clicked %r " \
+            "(row 1, nothing)" % (plain.currentIndex(), clicks)
+    finally:
+        for d in made:
+            d.close()
+            d.deleteLater()
+    return "{0} presses: a stand-in for the GNOME-family theme presses, " \
+           "opens and swallows unguarded; guarded, Enter goes to the default " \
+           "button only, " \
+           "Space still presses, default / auto-default / editable keep " \
+           "theirs, a late button is held, an open list still picks".format(n)
+
+
 def _enter_makes_no_edit():
     """Enter — Return, or the keypad's Enter — typed in an input makes no edit
     and opens no box or page (found 2026-11-21). With no default set,
@@ -6889,6 +7159,7 @@ def _enter_makes_no_edit():
 
     app = QtWidgets.QApplication.instance()
     clicked, outward, problems, done = [], [], [], []
+    mac_cells = []      # (macOS) an Enter that opened a table cell: enter_everywhere
     mbox, fdlg, idlg = QtWidgets.QMessageBox, QtWidgets.QFileDialog, \
         QtWidgets.QInputDialog
     saved = [(_rg, "confirm_solve_work"), (_rg, "run_generic_gui"),
@@ -6933,7 +7204,7 @@ def _enter_makes_no_edit():
         dlg.show()
         dlg.raise_()
         dlg.activateWindow()
-        _spin_until(dlg.isActiveWindow, 5000, label + " to become active")
+        _spin_until_active(dlg, 5000, label + " to become active")
         first = app.focusWidget()
         assert first is not None and first.window() is dlg, \
             "no focus inside the dialog as it opened: {0!r}".format(first)
@@ -6945,7 +7216,7 @@ def _enter_makes_no_edit():
         # hands the focus back to the dialog — so give it back here.
         if not dlg.isActiveWindow():
             dlg.activateWindow()
-            _spin_until(dlg.isActiveWindow, 5000, label + " to be active again")
+            _spin_until_active(dlg, 5000, label + " to be active again")
 
     def defaults(dlg):
         return [text(b) for b in dlg.findChildren(QtWidgets.QPushButton)
@@ -6986,11 +7257,77 @@ def _enter_makes_no_edit():
                 w.setFocus(QtCore.Qt.TabFocusReason)
                 app.processEvents()
             lenient = isinstance(w, QtWidgets.QComboBox) and w.isEditable()
+            # macOS only: Return is a table's own EDIT key there (F2 is, on
+            # Linux and Windows), so in a cell that can be typed in it opens
+            # the cell instead of travelling on to the default button —
+            # measured 2026-12-07 on the Co-site radio table. That is the
+            # Mac's convention and the dialogs leave it alone
+            # (ui/enter_keys.py); what is held here is that it opens the cell
+            # and NOTHING else, and that Escape closes it with the cell as it
+            # was. A table that would not open a cell is judged as anywhere.
+            cell = w.currentIndex() if isinstance(
+                w, QtWidgets.QAbstractItemView) else None
+            opens = bool(
+                sys.platform == "darwin" and cell is not None and cell.isValid()
+                and (w.editTriggers()
+                     & QtWidgets.QAbstractItemView.EditKeyPressed)
+                and (cell.flags() & QtCore.Qt.ItemIsEditable)
+                and w.indexWidget(cell) is None)
             for kname, k, mods in ENTERS:
                 del clicked[:], outward[:]
+                was = cell.data() if opens else None
                 key(w, k, mods)
                 n += 1
-                judge(label, "{0} in {1}".format(kname, where), expect, lenient)
+                if not opens:
+                    judge(label, "{0} in {1}".format(kname, where), expect,
+                          lenient)
+                    continue
+                editors = [e for e in w.findChildren(QtWidgets.QLineEdit)
+                           if e.isVisible()]
+                for e in editors:
+                    key(e, QtCore.Qt.Key_Escape)
+                left = [e for e in w.findChildren(QtWidgets.QLineEdit)
+                        if e.isVisible()]
+                # ...and the Return that ENDS an edit: opened again, the same
+                # text left in it, Return typed in the editor. The table is
+                # "editing" then and takes the key — the default button must
+                # not be pressed on a cell that is still committing (review,
+                # 2026-12-07: the first form of the guard handed it on).
+                ended = []
+                if len(editors) == 1 and not left:
+                    key(w, k, mods)
+                    again = [e for e in w.findChildren(QtWidgets.QLineEdit)
+                             if e.isVisible()]
+                    del clicked[:], outward[:]
+                    for e in again:
+                        key(e, k, mods)
+                    for _i in range(10):       # the commit is queued
+                        app.processEvents()
+                    n += 1
+                    still = [e for e in w.findChildren(QtWidgets.QLineEdit)
+                             if e.isVisible()]
+                    if len(again) != 1 or still or clicked or outward:
+                        ended.append(
+                            "{0} to end the edit: {1} editor(s) opened, {2} "
+                            "left open, clicked {3}, reached {4}".format(
+                                kname, len(again), len(still),
+                                clicked or "nothing", outward or "nothing"))
+                    for e in still:
+                        key(e, QtCore.Qt.Key_Escape)
+                if ended:
+                    problems.append("{0}: {1} (macOS): {2}".format(
+                        label, where, "; ".join(ended)))
+                if clicked or outward or len(editors) != 1 or left \
+                        or cell.data() != was:
+                    problems.append(
+                        "{0}: {1} in {2} (macOS, a cell that can be typed in) "
+                        "clicked {3}, reached {4}, opened {5} cell editor(s), "
+                        "{6} left open after Escape, the cell {7}".format(
+                            label, kname, where, clicked or "nothing",
+                            outward or "nothing", len(editors), len(left),
+                            "unchanged" if cell.data() == was else "CHANGED"))
+                else:
+                    mac_cells.append("{0} {1}".format(label, where))
         return n
 
     def bring_up(w):
@@ -7224,6 +7561,13 @@ def _enter_makes_no_edit():
                                    ("Optimize TX frequencies", None)):
                     n += clicked_then_enter(dlg, "Co-site", button(dlg, b),
                                             ["Analyze"], away, reaches)
+                if mac_cells:
+                    # Said, never silent: these presses did NOT click Analyze.
+                    return "Co-site: {0} presses each clicked Analyze, but " \
+                        "for {1} that opened a table cell (macOS: Return is " \
+                        "the table's edit key; closed with Escape, then " \
+                        "opened and ended with Return, the cell unchanged " \
+                        "and nothing pressed)".format(n, len(mac_cells))
                 return "Co-site: {0} presses each clicked Analyze".format(n)
             finally:
                 gone(dlg)
@@ -7846,7 +8190,7 @@ def _element_designer_keeps_preset_note():
     dlg.show()
     dlg.raise_()
     dlg.activateWindow()
-    _spin_until(dlg.isActiveWindow, 5000, "the Element Designer to become active")
+    _spin_until_active(dlg, 5000, "the Element Designer to become active")
 
     def pane():
         return dlg.rec_view.toPlainText()
@@ -7987,6 +8331,7 @@ def _assistant_settings_keeps_keyboard_focus():
     """
     if not _pro_file_present("emstudio/ui/assistant_dock.py"):
         return "skipped (Pro-only, absent)"
+    import threading
     import time as _time
 
     from PySide import QtCore, QtGui, QtWidgets
@@ -8009,10 +8354,20 @@ def _assistant_settings_keeps_keyboard_focus():
             else type(w).__name__
 
     mode, ended, boxes = {"now": "ok"}, [], []
+    # A stand-in request does not return before the check has read the
+    # greyed button: ``hold`` is cleared for a press whose "under way" state
+    # is asserted, and set once it has been read. A fixed 0.2 s was a race —
+    # lost every time on macOS (measured 2026-12-07: the progress box takes
+    # longer than that to come up there, so by the time the press returned
+    # the request was over, the button live and focused again, and the check
+    # said "Space did not grey it").
+    hold = threading.Event()
+    hold.set()
 
     def answer(kind, good):
         calls.append(kind)
         how = mode["now"]
+        hold.wait(30.0)                  # (bounded: a failed assert frees it too)
         _time.sleep(1.0 if how == "slow" else 0.2)
         ended.append(kind)
         if how == "fail":
@@ -8045,7 +8400,7 @@ def _assistant_settings_keeps_keyboard_focus():
                 dlg.show()
                 dlg.raise_()
                 dlg.activateWindow()
-                _spin_until(dlg.isActiveWindow, 5000,
+                _spin_until_active(dlg, 5000,
                             "Assistant settings to become active")
                 btn = getattr(dlg, attr)
                 label = btn.text()
@@ -8056,7 +8411,7 @@ def _assistant_settings_keeps_keyboard_focus():
                     # activation back, and an inactive window has no focus —
                     # to read, or for a button to see it has it as it greys.
                     dlg.activateWindow()
-                    _spin_until(dlg.isActiveWindow, 5000,
+                    _spin_until_active(dlg, 5000,
                                 "Assistant settings to become active again")
                     app.processEvents()
 
@@ -8064,21 +8419,29 @@ def _assistant_settings_keeps_keyboard_focus():
                     active()
                     assert btn.hasFocus(), "{0} does not have the focus " \
                         "before {1}".format(label, what_for)
+                    hold.clear()
                     key(btn, QtCore.Qt.Key_Space)
+
+                def under_way(btn=btn, dlg=dlg):
+                    # Read while the request is held, then let it go.
+                    try:
+                        return not btn.isEnabled() and dlg.focusWidget() is not btn
+                    finally:
+                        hold.set()
                 btn.setFocus(QtCore.Qt.TabFocusReason)
                 app.processEvents()
                 n = len(calls)
                 press("the first request")
                 # The request under way: the button is grey and the focus has
                 # been passed on — or this case would hold nothing.
-                assert not btn.isEnabled() and dlg.focusWidget() is not btn, \
+                assert under_way(), \
                     label + ": Space did not grey it and move the focus on"
                 _spin_until(lambda: btn.isEnabled() and len(calls) > n, 20000,
                             label + "'s request")
                 for _i in range(10):
                     app.processEvents()
                 dlg.activateWindow()
-                _spin_until(dlg.isActiveWindow, 5000,
+                _spin_until_active(dlg, 5000,
                             "Assistant settings to become active again")
                 fw = app.focusWidget()
                 if fw is not btn:
@@ -8103,7 +8466,7 @@ def _assistant_settings_keeps_keyboard_focus():
                 mode["now"] = "fail"
                 n, n_box = len(calls), len(boxes)
                 press("the failing request")
-                assert not btn.isEnabled() and dlg.focusWidget() is not btn, \
+                assert under_way(), \
                     label + ": Space did not grey it (the failing request)"
                 _spin_until(lambda: btn.isEnabled() and len(calls) > n, 20000,
                             label + "'s failing request")
@@ -8113,7 +8476,7 @@ def _assistant_settings_keeps_keyboard_focus():
                 # progress box closes: offscreen nothing hands it back, and
                 # an inactive window has no focus to read — or to press from)
                 dlg.activateWindow()
-                _spin_until(dlg.isActiveWindow, 5000,
+                _spin_until_active(dlg, 5000,
                             "Assistant settings active after the failure")
                 if len(boxes) != n_box + 1 or app.focusWidget() is not btn \
                         or "stand-in failure" not in dlg.result_label.text():
@@ -8130,7 +8493,7 @@ def _assistant_settings_keeps_keyboard_focus():
                 n = len(calls)
                 before = dlg.result_label.text()
                 press("the cancelled request")
-                assert not btn.isEnabled() and dlg.focusWidget() is not btn, \
+                assert under_way(), \
                     label + ": Space did not grey it (the cancelled request)"
                 boxes_p = [p for p in dlg.findChildren(QtWidgets.QProgressDialog)
                            if p.isVisible()]
@@ -8139,7 +8502,7 @@ def _assistant_settings_keeps_keyboard_focus():
                 boxes_p[0].cancel()
                 _spin_until(btn.isEnabled, 5000, label + " live after Cancel")
                 dlg.activateWindow()
-                _spin_until(dlg.isActiveWindow, 5000,
+                _spin_until_active(dlg, 5000,
                             "Assistant settings active after the Cancel")
                 at_cancel = app.focusWidget()
                 _spin_until(lambda: len(ended) > 0, 20000,
@@ -8328,7 +8691,7 @@ def _element_designer_keeps_typed_length():
         app.processEvents()
         if not dlg.isActiveWindow():
             dlg.activateWindow()
-            _spin_until(dlg.isActiveWindow, 5000,
+            _spin_until_active(dlg, 5000,
                         "the Element Designer to be active again")
         box.setFocus(QtCore.Qt.TabFocusReason)
         app.processEvents()
@@ -8557,7 +8920,7 @@ def _element_designer_keeps_typed_length():
         dlg.show()
         dlg.raise_()
         dlg.activateWindow()
-        _spin_until(dlg.isActiveWindow, 5000,
+        _spin_until_active(dlg, 5000,
                     "the Element Designer to become active")
         L300 = shown(we.design_dipole(300.0 * MHZ, 4.0 * 1e-3)["length_m"])    # 0.474671
 
@@ -9141,7 +9504,7 @@ def _enter_keeps_held_results():
         app.processEvents()
         if not dlg.isActiveWindow():
             dlg.activateWindow()
-            _spin_until(dlg.isActiveWindow, 5000, "the dialog to be active")
+            _spin_until_active(dlg, 5000, "the dialog to be active")
         box.setFocus(QtCore.Qt.TabFocusReason)
         app.processEvents()
         assert app.focusWidget() is box, (
@@ -9191,7 +9554,7 @@ def _enter_keeps_held_results():
         dlg.show()
         dlg.raise_()
         dlg.activateWindow()
-        _spin_until(dlg.isActiveWindow, 5000, what + " to become active")
+        _spin_until_active(dlg, 5000, what + " to become active")
         shown = boxes(dlg, names)
         for name, box in shown:
             enter(dlg, what, name, box, hold, lost)
@@ -9320,7 +9683,7 @@ def _enter_keeps_held_results():
         rdlg.show()
         rdlg.raise_()
         rdlg.activateWindow()
-        _spin_until(rdlg.isActiveWindow, 5000, "RF DF to become active")
+        _spin_until_active(rdlg, 5000, "RF DF to become active")
         r_hold()
         rdlg.tech.setCurrentIndex(2)
         app.processEvents()
@@ -9495,7 +9858,7 @@ def _element_designer_lets_go_of_stale_verify():
     dlg.show()
     dlg.raise_()
     dlg.activateWindow()
-    _spin_until(dlg.isActiveWindow, 5000, "the Element Designer to be active")
+    _spin_until_active(dlg, 5000, "the Element Designer to be active")
     held = [None]
 
     def hold(made_from=None):
@@ -9540,7 +9903,7 @@ def _element_designer_lets_go_of_stale_verify():
         app.processEvents()
         if not dlg.isActiveWindow():
             dlg.activateWindow()
-            _spin_until(dlg.isActiveWindow, 5000, "the dialog to be active")
+            _spin_until_active(dlg, 5000, "the dialog to be active")
         box.setFocus(QtCore.Qt.TabFocusReason)
         app.processEvents()
         assert app.focusWidget() is box, (
@@ -10055,7 +10418,7 @@ def _cosite_keeps_adopted_matrix():
         app.processEvents()
         if not dlg.isActiveWindow():
             dlg.activateWindow()
-            _spin_until(dlg.isActiveWindow, 5000,
+            _spin_until_active(dlg, 5000,
                         "the Co-site dialog to be active again")
         w.setFocus(QtCore.Qt.TabFocusReason)
         app.processEvents()
@@ -10342,7 +10705,7 @@ def _cosite_keeps_adopted_matrix():
         dlg.show()
         dlg.raise_()
         dlg.activateWindow()
-        _spin_until(dlg.isActiveWindow, 5000,
+        _spin_until_active(dlg, 5000,
                     "the Co-site dialog to become active")
         need(dlg.isolation.value() == 30.0 and not dlg._iso_pairs,
              "Co-site opened on {0!r} dB with a matrix {1!r}: not the "
@@ -11764,6 +12127,12 @@ def _loads_tab_reads_openems():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+# Windows refuses the replace while the check has the beat file open to read
+# it (PermissionError), and one refusal KILLED this stand-in until 2026-12-07:
+# a check then waited 20 s for a beat that could no longer come ("the
+# stand-in foamToVTK to start beating", 1 run in 4 on the VM; with a reader
+# that never pauses, 12 stand-ins of 12 died inside 0.3 s). The replace is
+# tried again, as solver_timeout's and foam_vtk_export's stand-ins already do.
 _CANCEL_STANDIN = r'''
 import os, sys, time
 beat, t0, n = sys.argv[1], time.time(), 0
@@ -11771,7 +12140,12 @@ while time.time() - t0 < 60:
     n += 1
     with open(beat + ".tmp", "w") as fh:
         fh.write(str(n))
-    os.replace(beat + ".tmp", beat)
+    for _ in range(50):
+        try:
+            os.replace(beat + ".tmp", beat)
+            break
+        except PermissionError:
+            time.sleep(0.005)
     time.sleep(0.05)
 '''
 
@@ -14099,6 +14473,10 @@ def main():
           _loads_tab_reads_openems)
     check("Wind Loading dialog chooses the method from the physics and "
           "refuses before the button (§8b)", _wind_loading_dialog)
+    check("the Enter guard on a stand-in for a theme whose Return presses "
+          "buttons: Enter goes to the dialog's default, never to the focused "
+          "button or a drop-down's list; Space, default and auto-default "
+          "buttons and editable boxes keep theirs", _enter_guard_on_any_theme)
     check("Enter starts no solve: the matching designer's default is Design; "
           "the Array, RF DF, CHT, Wind Loading, Convection and Solid "
           "Convection dialogs have none; a clicked Sweep & ingest or Element "

@@ -34,6 +34,7 @@ matplotlib.use("QtAgg", force=False)
 import numpy as np  # noqa: E402
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas  # noqa: E402
 from matplotlib.figure import Figure  # noqa: E402
+from emstudio.ui import enter_keys  # noqa: E402
 
 # Representative VLF/LF/MF band frequencies (kHz) — the electrically-small
 # broadcast/navigation region. Generic band anchors, not specific installations:
@@ -63,6 +64,7 @@ class SmallAntennaDialog(QtWidgets.QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        enter_keys.guard(self)      # Enter never presses a merely focused button
         self.setWindowTitle("EMStudio — Small-Antenna Designer (VLF / LF / MF)")
         self.resize(1040, 680)
         #: The main inputs the Top loading read-out was last computed from

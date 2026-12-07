@@ -47,11 +47,13 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas 
 from matplotlib.figure import Figure  # noqa: E402
 from matplotlib.patches import Circle as MplCircle  # noqa: E402
 from matplotlib.patches import Rectangle as MplRect  # noqa: E402
+from emstudio.ui import enter_keys  # noqa: E402
 
 
 class CableDesignerDialog(QtWidgets.QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
+        enter_keys.guard(self)      # Enter never presses a merely focused button
         self.setWindowTitle("EMStudio — Cable Designer (Litz · Coax · Single Wire)")
         self.resize(1120, 700)
 
@@ -839,6 +841,7 @@ class CableDesignerDialog(QtWidgets.QDialog):
         self.bundle_table.setCellWidget(r, 3, k)
         self.bundle_table.setCellWidget(r, 4, cd)
         self.bundle_table.setCellWidget(r, 5, cur)
+        enter_keys.guard(self)    # a cell widget reaches the dialog as no event: read again
 
     def _bundle_del_row(self):
         r = self.bundle_table.rowCount()
@@ -949,6 +952,7 @@ class CableDesignerDialog(QtWidgets.QDialog):
         self.ops_table.setCellWidget(r, 2, dcombo)
         self.ops_table.setCellWidget(r, 3, core_combo)
         self.ops_table.setCellWidget(r, 4, wrap_combo)
+        enter_keys.guard(self)    # a cell widget reaches the dialog as no event: read again
 
     def _del_level(self):
         r = self.ops_table.rowCount()

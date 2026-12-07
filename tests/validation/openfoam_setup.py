@@ -372,16 +372,125 @@ def _wsl_argv_checks(of):
     step = seen[-1][-1] if seen else ""
     check("...and the run step's script still carries the literal $? that "
           "only bash may expand", "echo rc=$?" in step, repr(step[-12:]))
-    hits = []
+    # The bashrc listing and the install script are not called above (one
+    # needs a WSL to list, the other installs), so every site is ALSO read
+    # from source: each argv that starts at _wsl_exe() and reaches a bash
+    # must name WSL_EXEC on the way — whatever the quoting, and counted, so
+    # a site that stops matching fails rather than drops out (review
+    # 2026-12-06: the first form of this looked only for '"--", "bash"').
+    good, bad = [], []
     for mod in (of, runner):
         path = mod.__file__
         with open(path, encoding="utf-8") as fh:
             text = fh.read()
-        for m in re.finditer(r'"--",\s*"bash"', text):
-            hits.append("%s:%d" % (os.path.basename(path),
-                                   text.count("\n", 0, m.start()) + 1))
-    check('no wsl.exe call in setup/openfoam.py or the OpenFOAM runner '
-          'hands a bash script over with "--"', not hits, ", ".join(hits))
+        for m in re.finditer(r'_wsl_exe\(\),[^\]]*?bash\b', text, re.S):
+            where = "%s:%d" % (os.path.basename(path),
+                               text.count("\n", 0, m.start()) + 1)
+            (good if "WSL_EXEC" in m.group(0) else bad).append(where)
+    check("all five wsl.exe argvs that reach a bash (4 in setup/openfoam.py, "
+          "1 in the OpenFOAM runner) name WSL_EXEC",
+          len(good) == 5 and not bad,
+          "with it: %s; without: %s" % (", ".join(good), ", ".join(bad) or "none"))
+
+    # The two stops by name (2026-12-07): no script, so "--" did no harm
+    # there, but one form everywhere means no call is left to the distro's
+    # default shell at all. The runner's is built here by calling it (the
+    # converter's is pinned by foam_vtk_export); both are read from source.
+    from emstudio.solvers.openfoam import vtk_export
+    ran = []
+
+    class _Job(object):
+        pid = 4242
+
+    real_name, real_sp = runner.os.name, runner.subprocess.run
+    runner.subprocess.run = lambda cmd, *a, **k: (ran.append(list(cmd)), _Out())[1]
+    try:
+        runner.os.name = "nt"
+        runner._kill_job(_Job(), _Info(), "mpirun -np 2 someFoam -parallel")
+    finally:
+        runner.os.name, runner.subprocess.run = real_name, real_sp
+    stops = [c for c in ran if "pkill" in c]
+    check("a cancelled WSL step is stopped by name with 'wsl -d <distro> "
+          "--exec pkill -f <its first word>' (built by the runner)",
+          len(stops) == 1 and stops[0][1:] == [
+              "-d", "Some-Distro", "--exec", "pkill", "-f", "mpirun"],
+          repr(ran))
+    good, bad = [], []
+    for mod in (runner, vtk_export):
+        path = mod.__file__
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        for m in re.finditer(r'_wsl_exe\(\),[^\]]*?pkill\b', text, re.S):
+            where = "%s:%d" % (os.path.basename(path),
+                               text.count("\n", 0, m.start()) + 1)
+            (good if "WSL_EXEC" in m.group(0) else bad).append(where)
+    check("both wsl.exe argvs that reach a pkill (the runner's, the "
+          "converter's) name WSL_EXEC",
+          len(good) == 2 and not bad,
+          "with it: %s; without: %s" % (", ".join(good), ", ".join(bad) or "none"))
+
+    # A parallel step inside the distro (2026-12-07): its one user is root,
+    # and Open MPI refuses root unless told twice — measured, the first
+    # 2-rank chain through WSL failed at mpirun. The WSL step opens with the
+    # two variables, for root only; no other route carries them.
+    wsl_step = seen[2][-1] if len(seen) == 3 else ""
+
+    class _Linux(object):
+        bashrc = _Info.bashrc
+        wsl_distro, native_root, native_bash = "", "", ""
+
+    class _Native(object):
+        bashrc = _Info.bashrc
+        wsl_distro, native_root, native_bash = "", "C:/of", "C:/of/bash.exe"
+
+    others = [runner._command(i, runner._step_script("blockMesh"),
+                              tempfile.gettempdir())[-1]
+              for i in (_Linux(), _Native())]
+    lead = wsl_step.split("\n")[0]
+    check("a WSL step opens by letting Open MPI run as root — both "
+          "variables, only when the user IS root — before OpenFOAM's "
+          "environment is read",
+          lead.startswith('if [ "$(id -u)" = 0 ]; then export ')
+          and "OMPI_ALLOW_RUN_AS_ROOT=1" in lead
+          and "OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1" in lead
+          and lead.endswith("; fi")
+          and wsl_step.split("\n")[1].startswith(". "), repr(lead))
+    check("...and the Linux/macOS and the native Windows steps carry "
+          "neither (Open MPI's own protection stays)",
+          len(others) == 2 and not any("OMPI_" in s for s in others),
+          repr([s[:60] for s in others]))
+
+    # The listing inside a distro asks in the DISTRO's terms (2026-12-07):
+    # the home entry is bash's ~, never this machine's home — on Windows
+    # that was C:\Users\<name>\..., which matched nothing and, with a quote
+    # or an ampersand in the name, emptied the whole listing.
+    listed = []
+    real_run, real_avail = of.subprocess.run, of.wsl_available
+    real_native, real_distros = of._windows_native_candidates, of.wsl_distros
+    real_pref = of._pref_string
+    of.subprocess.run = lambda cmd, *a, **k: (listed.append(list(cmd)), _Out())[1]
+    of.wsl_available = lambda: True
+    of._windows_native_candidates = lambda: []
+    of.wsl_distros = lambda: []
+    of._pref_string = lambda key: ""
+    try:
+        of._windows_candidates()
+    finally:
+        of.subprocess.run, of.wsl_available = real_run, real_avail
+        of._windows_native_candidates, of.wsl_distros = real_native, real_distros
+        of._pref_string = real_pref
+    home = os.path.expanduser("~")
+    ls = listed[0][-1] if listed else ""
+    check("the listing inside a distro is one --exec bash call whose home "
+          "entry is ~/OpenFOAM/OpenFOAM-*/etc/bashrc, with nothing of this "
+          "machine's home ({0}) or a backslash in it".format(home),
+          len(listed) == 1 and listed[0][1:6] == [
+              "-d", of.WSL_DISTRO, "--exec", "bash", "-c"]
+          and " ~/OpenFOAM/OpenFOAM-*/etc/bashrc " in ls
+          and home not in ls and "\\" not in ls
+          and len(of.WSL_BASHRC_GLOBS) == len(of.LINUX_BASHRC_GLOBS)
+          and sum(a != b for a, (b, _s) in zip(
+              of.WSL_BASHRC_GLOBS, of.LINUX_BASHRC_GLOBS)) == 1, repr(ls))
 
 
 def _bashrc_field_checks(of, solvers):

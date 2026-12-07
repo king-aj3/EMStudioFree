@@ -19,6 +19,7 @@ matplotlib.use("QtAgg", force=False)
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas  # noqa: E402
 from matplotlib.backends.backend_qtagg import NavigationToolbar2QT  # noqa: E402
 from matplotlib.figure import Figure  # noqa: E402
+from emstudio.ui import enter_keys  # noqa: E402
 
 
 class GapSweepDialog(QtWidgets.QDialog):
@@ -26,6 +27,7 @@ class GapSweepDialog(QtWidgets.QDialog):
 
     def __init__(self, curve, parent=None):
         super().__init__(parent)
+        enter_keys.guard(self)      # Enter never presses a merely focused button
         self.curve = list(curve)
         self.setWindowTitle("EMStudio — WPT Gap Sweep")
         self.resize(760, 560)

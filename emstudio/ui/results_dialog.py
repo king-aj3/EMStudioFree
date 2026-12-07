@@ -28,6 +28,7 @@ from matplotlib.patches import Circle  # noqa: E402  (Smith-chart grid)
 
 import numpy as np  # noqa: E402
 
+from emstudio.ui import enter_keys
 from emstudio.post.farfield import pattern_quantity  # noqa: E402
 
 #: Top of the familiar linear VSWR view. A curve that fits under this is drawn
@@ -586,6 +587,7 @@ class SweepResultsDialog(QtWidgets.QDialog):
 
     def __init__(self, result, parent=None):
         super().__init__(parent)
+        enter_keys.guard(self)      # Enter never presses a merely focused button
         self.result = result
         backend = result.meta.get("backend", "solver")
         self.setWindowTitle("EMStudio Results — {0}".format(backend))

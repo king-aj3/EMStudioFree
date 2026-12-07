@@ -36,6 +36,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from emstudio.ui import enter_keys
 from emstudio.solvers.openfoam.wind import (
     RAS_SQUARE_RADIUS_RATIO,
     RAS_SQUARE_RE_MAX,
@@ -234,6 +235,7 @@ def build_dialog(parent=None):  # pragma: no cover — exercised by gui_smoke
     class WindLoadingDialog(QtWidgets.QDialog):
         def __init__(self):
             super(WindLoadingDialog, self).__init__(parent)
+            enter_keys.guard(self)      # Enter never presses a merely focused button
             self.setWindowTitle("Wind Loading — cross-flow drag (§8b)")
             lay = QtWidgets.QVBoxLayout(self)
 

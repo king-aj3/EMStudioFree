@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import math
 
+from emstudio.ui import enter_keys
 from emstudio.wire import bundle_convection as bc
 from emstudio.wire.thermal import nu_churchill_chu
 
@@ -310,6 +311,7 @@ def build_dialog(geometry, d_cable, box_w, box_h, parent=None,
     class ConvectionDialog(QtWidgets.QDialog):
         def __init__(self):
             super(ConvectionDialog, self).__init__(parent)
+            enter_keys.guard(self)      # Enter never presses a merely focused button
             self.setWindowTitle("Convection Designer — bundle factor")
             self.result_obj = None
             lay = QtWidgets.QVBoxLayout(self)

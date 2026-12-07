@@ -131,8 +131,9 @@ if mode in ("slow-write", "slow-write-0"):
     # 1.0 s later. A SIGTERM (the simulated pkill) ends it with a PLAIN
     # exit -- 1, or 0 for "slow-write-0" (a relay that reports success) --
     # never the signal's own code. Windows' TerminateProcess gives 1 as
-    # well. What wsl.exe reports for a killed Linux process is not
-    # measured, and a plain code is the case no exit-code rule can catch.
+    # well. (wsl.exe reports 15 / 9 for a killed process, measured
+    # 2026-12-07 -- the "stopped-15" mode below; a plain code like these is
+    # the case no exit-code rule can catch.)
     if os.name != "nt":
         import signal
         code = 0 if mode == "slow-write-0" else 1
@@ -151,10 +152,13 @@ if mode in ("slow-write", "slow-write-0"):
     out.write("</VTKFile>\n")
     out.close()
     sys.exit(0)
-if mode in ("stopped-143", "sigkill"):
+if mode in ("stopped-143", "stopped-15", "sigkill"):
     # Cut off mid-write by a STOP signal: "stopped-143" exits with the
-    # shell's spelling of a SIGTERM death itself (every OS); "sigkill"
-    # (Linux/macOS only) is really killed, and the shell above it reports.
+    # shell's spelling of a SIGTERM death itself (every OS); "stopped-15"
+    # with wsl.exe's (the bare number: what the relay reported on the
+    # Windows VM, 2026-12-07, when the bash it started was killed);
+    # "sigkill" (Linux/macOS only) is really killed, and the shell above it
+    # reports.
     d = os.path.join(case, "VTK", "case_300")
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, "internal.vtu"), "w") as fh:
@@ -163,7 +167,7 @@ if mode in ("stopped-143", "sigkill"):
     if mode == "sigkill":
         import signal
         os.kill(os.getpid(), signal.SIGKILL)
-    sys.exit(143)
+    sys.exit(15 if mode == "stopped-15" else 143)
 if mode == "converting":
     print("Time = 300", flush=True)
 t0, n = time.time(), 1
@@ -1119,9 +1123,9 @@ def main():
                 kw)
             of_setup._wsl_exe = lambda: "wsl.exe"
             got = vtk_export.stop_in_wsl(_Wsl(), windows=True)
-            check("on the WSL route a stop runs `wsl -d <distro> -- pkill -f "
+            check("on the WSL route a stop runs `wsl -d <distro> --exec pkill -f "
                   "foamToVTK` inside the distro (the runner's own way)",
-                  ran == [["wsl.exe", "-d", "EMStudio-OpenFOAM", "--",
+                  ran == [["wsl.exe", "-d", "EMStudio-OpenFOAM", "--exec",
                            "pkill", "-f", "foamToVTK"]] and got == ran[0],
                   repr(ran))
             # The SHIPPED bounds (review, 2026-10-20: the race scenarios
@@ -1164,8 +1168,8 @@ def main():
                   table == [True, False, False, False], repr(table))
             ran[:] = []
             here = vtk_export.stop_in_wsl(_Wsl())
-            want = ([["wsl.exe", "-d", "EMStudio-OpenFOAM", "--", "pkill",
-                      "-f", "foamToVTK"]] if os.name == "nt" else [])
+            want = ([["wsl.exe", "-d", "EMStudio-OpenFOAM", "--exec",
+                      "pkill", "-f", "foamToVTK"]] if os.name == "nt" else [])
             check("  ...and left to the platform, this one ({0}) decides "
                   "right".format(os.name), ran == want
                   and here == (want[0] if want else None), repr(ran))
@@ -1180,8 +1184,8 @@ def main():
         # reproduced, simulated route, 10 of 12 timings (record below).
         print(" the WSL route: a stop by name never reaches the next "
               "conversion (simulated route, stand-ins):")
-        wsl_cmd = ["wsl.exe", "-d", "EMStudio-OpenFOAM", "--", "pkill", "-f",
-                   "foamToVTK"]
+        wsl_cmd = ["wsl.exe", "-d", "EMStudio-OpenFOAM", "--exec", "pkill",
+                   "-f", "foamToVTK"]
         stops_obj = getattr(vtk_export, "_WSL_STOPS", None)
 
         def _t(when, origin):
@@ -1333,8 +1337,9 @@ def main():
         # 3b. The stop-signal rule on the WSL route too (review, 2026-10-20:
         #     it ran only on the native route, so skipping it on this one
         #     passed). No stop of this process is sent: only the exit code
-        #     can tell. Whether real wsl.exe passes 143/137 on is NOT
-        #     measured; this pins that convert() reads it here as anywhere.
+        #     can tell. Real wsl.exe passes 143/137 on and reports a bare
+        #     15 / 9 when its own process is killed (measured 2026-12-07);
+        #     this pins that convert() reads all of them on this route.
         with _WslRace(vtk_export, py, script, wd) as race:
             s143 = race.start("wslsig_143", "stopped-143")
             s137 = (race.start("wslsig_137", "sigkill")
@@ -1353,6 +1358,32 @@ def main():
               and ok137, "{0!r} / {1!r}; {2} stop(s)".format(
                   (s143["error"] or "")[:50],
                   s137 and (s137["error"] or "")[:50], len(race.stops)))
+
+        # 3c. The relay's own spelling (2026-12-07): a stop by name from
+        #     OUTSIDE this FreeCAD kills the bash wsl.exe started, and
+        #     wsl.exe then exits with the bare signal number. On the WSL
+        #     route that is a stopped converter; on any other route 15 is an
+        #     ordinary exit, still judged by the output.
+        with _WslRace(vtk_export, py, script, wd) as race:
+            s15 = race.start("wslsig_15", "stopped-15")
+            race.finish()
+        race_runs.extend(race.runs)
+        check("on the WSL route a converter whose relay exits 15 after a "
+              "partial write (killed from outside this FreeCAD) fails "
+              "naming SIGTERM, with no stop of ours sent",
+              race.stops == [] and s15["vtu"] is None
+              and race.vtu_state(s15) == "CUT SHORT"
+              and "stopped by SIGTERM (exit 15)" in (s15["error"] or ""),
+              "{0!r}; {1} stop(s)".format((s15["error"] or "")[:60],
+                                          len(race.stops)))
+        wsl_rule = {rc: rule(rc, wsl=True) for rc in (
+            9, 15, 137, 143, 0, 1, 2, 7, 90, 91)} if rule else {}
+        check("  ...the rule on that route: 9 and 15 are SIGKILL and SIGTERM "
+              "beside 137 and 143; 0, 1 (foamToVTK's own failure), 2, 7, "
+              "90 and 91 are ordinary exits",
+              wsl_rule == {9: "SIGKILL", 15: "SIGTERM", 137: "SIGKILL",
+                           143: "SIGTERM", 0: "", 1: "", 2: "", 7: "",
+                           90: "", 91: ""}, repr(wsl_rule))
 
         # 4. A stop that never finishes (a bug, or a wsl.exe past its own
         #    15 s bound): the launch must refuse, never launch into it.

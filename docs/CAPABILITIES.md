@@ -129,7 +129,7 @@ change of them still re-synthesizes, a step included — all but the change
 Length → f₀ itself makes, which keeps a typed Length (f0 moves to it).
 Gates: picker scenario tier +
 template-override tier in `element_designer.py`;
-gui_smoke 63 checks / 51 commands (`_enter_starts_no_solve` holds the Verify,
+gui_smoke 64 checks / 51 commands (`_enter_starts_no_solve` holds the Verify,
 `_enter_makes_no_edit` Accept & Generate, `_element_designer_keeps_typed_length`
 the typed Length, `_element_designer_lets_go_of_stale_verify` a Verify once its
 design has changed). (Check counts throughout this file are STATIC `check(` call sites in the named gate file — the derivable basis — gated by `capability_counts`. A helper that wraps `check(` — `table_check`, `pp_refused`, … — counts once, however many places call it. Where a row also quotes what a RUN does — "N executed, R nec2c runs; on nec2++ …" — those are the gate's own EXPECTED_* constants, which every run of the gate checks against itself and `capability_counts` holds this file to; they are the Pro tree's (in the free tree three Array Designer checks of the junction and connection gates are skipped, with that reason).)

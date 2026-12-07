@@ -28,6 +28,7 @@ import matplotlib
 matplotlib.use("QtAgg", force=False)
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas  # noqa: E402
 from matplotlib.figure import Figure  # noqa: E402
+from emstudio.ui import enter_keys  # noqa: E402
 
 # columns: label, tx MHz, tx dBm, rx MHz, rx BW kHz, rx sens dBm, rx block dBm
 _COLS = ["Label", "TX f (MHz)", "TX P (dBm)", "RX f (MHz)", "RX BW (kHz)",
@@ -60,6 +61,7 @@ analysis_words = None
 class CositeDialog(QtWidgets.QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
+        enter_keys.guard(self)      # Enter never presses a merely focused button
         self.setWindowTitle("EMStudio — Co-site Interference Calculator")
         self.resize(1040, 680)
 
