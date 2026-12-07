@@ -15,6 +15,19 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 > next entry was written straight under the heading). It is the release safety
 > net; put it back rather than letting it go.
 
+## [1.16.2] — 2026-12-07
+
+> ⛳ Renamed from `[Unreleased]` on release.
+
+> **Fixes, and FreeCAD 26.3.** On Linux desktops of the GNOME family (GNOME,
+> Cinnamon, MATE, …) under FreeCAD 1.1 and 26.3, Enter could press whichever
+> button had the focus — a solve, an export, an edit — where it should press
+> the dialog's default button; it now does that everywhere. Two macOS faults
+> of the same kind are fixed. OpenFOAM through WSL on Windows: a failed step
+> is no longer read as passed, detection leaves no files behind, and a
+> parallel run can start. EMStudio is tested on FreeCAD 26.3. Nothing else
+> in the workbench changed.
+
 ### Fixed — Enter could press the button that only had the focus (Linux, GNOME-family desktops)
 
 * On GNOME, Cinnamon, MATE and similar Linux desktops, under FreeCAD 1.1 and
