@@ -15,6 +15,14 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 > next entry was written straight under the heading). It is the release safety
 > net; put it back rather than letting it go.
 
+### Docs — openEMS build on Devuan and other derived systems
+
+- `docs/USER_MANUAL.md` §8 Troubleshooting has a new row: "Unsupported
+  distribution: devuan" in the openEMS Build… output is harmless. It is
+  openEMS's own package check not recognising a derived system; the build
+  goes on. Raised by a Devuan user on the FreeCAD forum, and reported to the
+  openEMS project. No code changed.
+
 ## [1.16.2] — 2026-12-07
 
 > ⛳ Renamed from `[Unreleased]` on release.
