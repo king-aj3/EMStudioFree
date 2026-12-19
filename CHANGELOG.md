@@ -31,7 +31,9 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   tutorials file, so the text a reader pastes is the text that was solved.
   Six deliberate faults (three in the drawing, a broken junction, two in
   the segmentation; listed in the gate's header) each fail it. Reference run: nec2c 1.3.1 on Linux,
-  FreeCAD 0.21.2 and 26.3; not yet run on Windows or macOS.
+  FreeCAD 0.21.2 and 26.3. Also passes, all 61 checks, on macOS (nec2c,
+  FreeCAD 26.3, identical numbers) and on Windows (nec2++, FreeCAD 26.3:
+  868.72 MHz, 48.46 Ω).
 - No product code changed. No template or example file is added.
 
 ### Docs — openEMS build on Devuan and other derived systems

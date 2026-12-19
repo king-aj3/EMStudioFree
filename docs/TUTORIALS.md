@@ -1583,10 +1583,10 @@ and the first must say **1**.
 * **The wires are perfect conductors in free space.** Brass or copper loses
   very little at this size; a wall, a mast or a metal enclosure within a
   wavelength (35 cm) changes more than that.
-* **Windows.** The numbers above are from nec2c on Linux. On Windows
-  EMStudio's one-click engine is nec2++; the gate's windows leave about 2 %
-  in frequency and 10 % in resistance for it, but this antenna has not been
-  run there yet.
+* **Windows.** The numbers above are from nec2c on Linux (the same on
+  macOS). On Windows EMStudio's one-click engine is nec2++, and it agrees:
+  868.72 MHz and 48.46 Ω for this antenna, 792.07 MHz for the first cut,
+  913.96 MHz for the 915 MHz length. The gate passes there unchanged.
 
 **Prove it** — `tests/validation/groundplane_868_nec2.py` (SOLVER tier; run
 it through the gate runner:
