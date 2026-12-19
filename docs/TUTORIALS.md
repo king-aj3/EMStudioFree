@@ -1434,6 +1434,174 @@ drawn in the same place.
 
 ---
 
+## 40. An 868 MHz LoRa ground-plane antenna, drawn and tuned
+
+**Needs:** **NEC2** (`nec2c`; on Debian-family Linux `sudo apt install nec2c`,
+on Windows the one-click install in **Setup ▸ Detect / Install Solvers**).
+
+⛳ **Why this one.** The quarter-wave ground plane is the antenna most people
+build first for a LoRa gateway or node: one upright wire and four radials on a
+panel connector, no matching network, a pattern aimed at the horizon. It is
+also the shortest complete lesson in this file — draw wires, tell EMStudio
+which are metal and where the feed is, solve, read the resonance, trim — and
+the steps are the same for any wire antenna. The dimensions below are for
+the European 863–870 MHz band; *Moving it* says what changes elsewhere.
+
+**Do**
+1. **File ▸ New**, and switch to the **EMStudio** workbench.
+2. Draw the five wires. Open **View ▸ Panels ▸ Python console** and paste:
+
+<!-- tutorial-40-geometry -->
+```python
+import FreeCAD as App, Part
+doc = App.ActiveDocument or App.newDocument("GroundPlane868")
+V = App.Vector
+L = 78.5            # radiator and radial length, mm
+FEED = L / int(L / 8)   # the feed edge: one NEC-2 segment long (see below)
+D = L * 0.70711     # a radial runs this far out AND this far down: 45 degrees
+Part.show(Part.makePolygon([V(0, 0, 0), V(0, 0, FEED), V(0, 0, L)]), "Radiator")
+Part.show(Part.makeLine(V(0, 0, 0), V(D, 0, -D)), "Radial1")
+Part.show(Part.makeLine(V(0, 0, 0), V(0, D, -D)), "Radial2")
+Part.show(Part.makeLine(V(0, 0, 0), V(-D, 0, -D)), "Radial3")
+Part.show(Part.makeLine(V(0, 0, 0), V(0, -D, -D)), "Radial4")
+doc.recompute()
+```
+<!-- /tutorial-40-geometry -->
+
+   Then **View ▸ Standard views ▸ Fit all**. You should see an upright wire on four legs. (By hand instead:
+   a Draft **Polyline** through (0, 0, 0), (0, 0, 8.722) and (0, 0, 78.5) mm
+   for the radiator, and four Part **Lines** from (0, 0, 0) to
+   (±55.508, 0, −55.508) and (0, ±55.508, −55.508) mm.)
+3. Make them metal. Select all five objects **in the tree** (click
+   **Radiator**, Shift-click **Radial4**), then **Analysis ▸ EM Material**.
+   That creates the analysis as well, and a PEC wire material on all five
+   with the default **1 mm** wire radius — a 2 mm rod, which is about what a
+   panel-connector ground plane is made of. Select in the tree, not the 3-D
+   view: a click in the view picks one edge, and the radiator has two.
+4. Place the feed. Click the **short bottom edge of the radiator** in the 3-D
+   view — the 8.7 mm piece between the radials and the rest of the upright,
+   zoom in to pick it — then **Analysis ▸ Lumped Port**. Its defaults, 50 Ω
+   and excited, are what a LoRa radio expects.
+5. Set the sweep. Select the analysis object in the tree (the one the
+   material and port now sit under) and, in the
+   property editor, set `FrequencyStart` **780 MHz**, `FrequencyStop`
+   **960 MHz**, `FrequencyPoints` **181** — one point per MHz.
+6. **Analysis ▸ Add NEC2 Solver**, then **Run Solver** (and **Run Solver**
+   again in the Pattern Frequencies pop-up). It takes a few seconds.
+
+**You should see**, in the results window:
+
+| quantity | gate window | reference run |
+|---|---|---|
+| resonance (reactance crosses zero) | 858–878 MHz | 868.73 MHz |
+| feed-point R at resonance | 44–54 Ω | 48.46 Ω |
+| S11 at 868 MHz, against 50 Ω | better than −20 dB | −35.2 dB |
+| S11 across the whole 863–870 MHz band | better than −20 dB | −28.3 dB at the worst edge |
+| peak gain | 1.9–2.6 dBi, at the horizon | 2.27 dBi |
+| round the horizon | the same in every direction, within 0.2 dB | 0.01 dB |
+| notes under the summary | none | none |
+
+−20 dB means 99 % of the power goes into the antenna, so this one needs no
+matching network at all: a 50 Ω cable straight onto the feed.
+
+⛳ **Why the radials point down.** Start a new document (**File ▸ New**),
+paste the block with each radial ending `L` out and `0` down — `V(L, 0, 0)`,
+`V(0, L, 0)` and so on — and repeat steps 3 to 6. (Pasting into the same
+document would draw a second antenna on top of the first, outside the
+material and the port.) The same wires with flat radials give **24.8 Ω** at
+resonance (gate: 20–29 Ω), a best match of only **−9.8 dB** (gate: no better
+than −12 dB), and a resonance **7.7 %** higher (gate: 5–11 %). A quarter-wave
+upright over a perfect, endless ground is 36.5 Ω, half a dipole's 73 Ω; four
+flat radials are a poorer ground than that and leave it lower still. Bend
+them down and the antenna moves toward a vertical half-wave dipole, 73 Ω with
+the radials hanging straight down. Near 45° it passes through 50 Ω, which is
+the whole reason the classic ground plane is built with drooping radials:
+here the bend multiplies the resistance by **1.95** (gate: 1.7–2.3).
+
+⛳ **Where 78.5 mm came from — the tuning rule.** A quarter wavelength at
+868 MHz is **86.3 mm**. Draw the antenna at that length (a new document
+again, `L = 86.3`) and it resonates at **792.08 MHz** (gate: 782–802 MHz) —
+low, as a first cut always is, because a real wire with real thickness and a
+junction at its foot is electrically longer than its length. Resonance moves
+in inverse proportion to length, so multiply the length by *measured ÷
+wanted*: 86.3 × 792.08 / 868 = **78.75 mm** (gate: within 2 % of 78.5), and
+78.5 mm is that, rounded to what you can cut. One correction was enough. Do
+the same with your own build: if the dip on the analyser sits 2 % low, take
+2 % off the radiator and the radials.
+
+⛳ **Why the radiator is drawn in two pieces.** NEC-2 puts a feed in the
+middle of a segment and joins wires only where segment ends meet (tutorial
+39). So the feed needs a segment of its own whose lower END is the point
+where the radials meet — drawn here as the radiator's first edge. Its length
+is chosen so that every segment in the model comes out the same, because a
+source segment unlike its neighbours moves the answer by itself. EMStudio
+does not cut a wire into segments shorter than **8 wire radii** — 8 mm at
+the default 1 mm radius — and at these frequencies that floor, not the
+solver's `SegmentsPerWavelength`, sets the count: a wire `L` long gets
+`int(L / 8)` segments. A feed edge of `L / int(L / 8)` therefore leaves the
+rest of the radiator one segment fewer, all the same length: 8.72 mm each at
+78.5 mm, 8.63 mm at 86.3 mm.
+
+⚠ **That rule is for this wire and this band.** It holds at 1 mm radius while
+the sweep's top frequency is above about 940 MHz (a 40th of a wavelength
+under 8 mm). With a thinner wire, or a lower band, `SegmentsPerWavelength`
+sets the count instead, and a feed edge of the wrong length is cut into
+three, which moves the source one short segment up from the junction with
+nothing said. The check is the `GW` lines of `case.nec` in the run's working
+folder (the Report view prints its path): each gives a wire's segment count,
+and the first must say **1**.
+
+**Moving it**
+
+* **To the US 915 MHz band:** every length scales with wavelength, so
+  `L = 74.5` (78.5 × 868 / 915). With the same sweep that resonates at
+  **913.98 MHz** (gate: 905–925 MHz) and holds **−23.5 dB** or better across
+  the whole 902–928 MHz band (gate: better than −15 dB).
+* **In thinner wire:** 78.5 mm is for a 2 mm rod. The same drawing in 1 mm
+  wire (set the material's `WireRadius` to **0.5 mm**, and `FEED = L / 11` in
+  the block: at that radius eleven segments is what the solver settings give)
+  resonates **1.66 %** higher, at 883.15 MHz (gate: 1–2.5 % higher), which is
+  enough to lose the −20 dB match at the 863 MHz band edge (**−17.8 dB**
+  there). Lengthen it by the tuning rule.
+* **To a lower band** (433 MHz, 2 m): the lengths scale the same way, but the
+  feed edge has to be chosen again by the check above. Not pinned here.
+* **Tools ▸ Element Designer** has service presets for LoRa 868 and 915, the
+  433 MHz ISM band and the amateur bands if you want the band edges filled in
+  for you.
+
+**What does not work yet, and what this model leaves out**
+
+* **No template or shipped example builds this antenna.** The pasted block is
+  the drawing; there is no **Templates ▸ Ground plane** entry.
+* **Nothing picks the feed edge's length for you**, and nothing warns when a
+  feed edge has been cut into three.
+* **The connector, the cable and the mast are not in the model.** A real
+  ground plane sits on a coaxial connector with a cable hanging from it, and
+  current on the outside of that cable shifts the match and tilts the pattern.
+  Tutorial 39 shows how a feed line is drawn so that NEC-2 really joins it,
+  and the User Manual's §6k² how a choke on it is modelled.
+* **The wires are perfect conductors in free space.** Brass or copper loses
+  very little at this size; a wall, a mast or a metal enclosure within a
+  wavelength (35 cm) changes more than that.
+* **Windows.** The numbers above are from nec2c on Linux. On Windows
+  EMStudio's one-click engine is nec2++; the gate's windows leave about 2 %
+  in frequency and 10 % in resistance for it, but this antenna has not been
+  run there yet.
+
+**Prove it** — `tests/validation/groundplane_868_nec2.py` (SOLVER tier; run
+it through the gate runner:
+`freecadcmd tests/run_gate.py tests/validation/groundplane_868_nec2.py`).
+Part 1 executes **the block above, read out of this file**, makes the material
+and port the way steps 3 and 4 do, leaves the solver at its defaults and
+asserts every row of the table, plus the deck facts the last ⛳ states: the
+feed edge is one segment standing on the junction, the source is on it, every
+segment is 8.72 mm, and the run carries no junction note. Part 2 is the
+flat-radial run and the ratio; part 3 the 86.3 mm first cut and the tuning
+rule's arithmetic; part 4 the 915 MHz scaling and the 1 mm wire. Every
+comparison run is held to the same deck facts as the first.
+
+---
+
 ## 10. Thermal CFD on a shape you drew yourself
 
 **Needs:** **OpenFOAM** (ESI). ⚠ This is the longest-running thing in EMStudio —

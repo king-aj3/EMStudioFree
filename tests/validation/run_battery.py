@@ -117,6 +117,7 @@ SOLVER = [
     "coax_palace", "coil_inductance_elmer", "curved_wire_nec2",
     "cylcavity_palace", "dipole_nec2",
     "fastsweep_palace",
+    "groundplane_868_nec2",
     "heat_ktemp_elmer", "heat_radiation_elmer", "heat_sigma_elmer",
     "induction_elmer", "isolation_nec2", "isolation_openems",
     "horn_openems",
@@ -417,6 +418,10 @@ NEEDS_FREECAD = {
     # the NEC-2 engine (nec2c or nec2++) on the product's decks and on hand
     # decks written here.
     "wire_junction_nec2",
+    # Executes tutorial 40's own drawing block out of docs/TUTORIALS.md in a
+    # FreeCAD document and runs the NEC-2 engine on it (and on two
+    # comparison drawings).
+    "groundplane_868_nec2",
     # Builds documents (near-miss wires, whips a hair off the ground, a 40 m
     # vertical) and runs the NEC-2 engine (nec2c or nec2++) — under a
     # timeout, and a memory cap on POSIX only (Windows has none: see the

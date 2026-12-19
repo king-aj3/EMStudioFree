@@ -15,6 +15,25 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 > next entry was written straight under the heading). It is the release safety
 > net; put it back rather than letting it go.
 
+### Added — tutorial 40: an 868 MHz LoRa ground-plane antenna, drawn and tuned
+
+- `docs/TUTORIALS.md` #40, written for a forum user building LoRa 868 MHz
+  antennas: five wires pasted into the Python console (a quarter-wave
+  radiator and four radials bent down 45°), made metal and fed through the
+  menus, solved in NEC-2. 78.5 mm wires resonate at 868.73 MHz with
+  48.46 Ω at the feed and S11 better than −28 dB across 863–870 MHz; the same
+  wires with flat radials give 24.8 Ω; a first cut at a full quarter wave
+  (86.3 mm) lands at 792.08 MHz and one length correction brings it in.
+  Scaled to 915 MHz (74.5 mm) it resonates at 913.98 MHz; in 1 mm wire it
+  sits 1.66 % higher.
+- New SOLVER-tier gate `tests/validation/groundplane_868_nec2.py` (61
+  checks). It executes the tutorial's own drawing block, read out of the
+  tutorials file, so the text a reader pastes is the text that was solved.
+  Six deliberate faults (three in the drawing, a broken junction, two in
+  the segmentation; listed in the gate's header) each fail it. Reference run: nec2c 1.3.1 on Linux,
+  FreeCAD 0.21.2 and 26.3; not yet run on Windows or macOS.
+- No product code changed. No template or example file is added.
+
 ### Docs — openEMS build on Devuan and other derived systems
 
 - `docs/USER_MANUAL.md` §8 Troubleshooting has a new row: "Unsupported
