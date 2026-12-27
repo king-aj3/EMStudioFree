@@ -214,12 +214,20 @@ def parse_farfield(farfield_csv, freq_hz=None, excitation=None):
     # rows == Nt*Np would reject Palace's correct output as malformed -- which
     # is exactly what the first version of this function did. Broadcast the
     # single pole sample across its row instead.
+    # The same three CARTESIAN components on the same grid, for polarisation.
+    # Cartesian on purpose: at a pole the one sample Palace gives is one
+    # physical vector, and it can be broadcast across the row unchanged —
+    # its theta/phi resolution cannot (those unit vectors turn with phi).
+    cart = np.full((3, thetas.size, phis.size), np.nan, dtype=complex)
+    cart[0][ti, pi_], cart[1][ti, pi_], cart[2][ti, pi_] = ex, ey, ez
     for i, t_deg in enumerate(thetas):
         if abs(np.sin(np.radians(t_deg))) < 1e-9:
             row = grid[i]
             known = row[~np.isnan(row)]
             if known.size:
                 grid[i] = known[0]
+                j0 = int(np.flatnonzero(~np.isnan(cart[0][i].real))[0])
+                cart[:, i, :] = cart[:, i, j0][:, None]
 
     if np.isnan(grid).any():
         # Refuse rather than interpolate. A scattered spiral sample is a fine
@@ -249,7 +257,7 @@ def parse_farfield(farfield_csv, freq_hz=None, excitation=None):
     with np.errstate(divide="ignore"):
         d_dbi = 10.0 * np.log10(np.maximum(d_lin, 1e-30))
 
-    return FarFieldResult(
+    ff = FarFieldResult(
         f_sel * 1e9, thetas, phis, d_dbi,
         meta={"backend": "palace",
               # ⚠ Read by anything that quotes this number. It is NOT gain.
@@ -257,6 +265,27 @@ def parse_farfield(farfield_csv, freq_hz=None, excitation=None):
               "source": os.path.basename(farfield_csv),
               "excitation": int(e_sel),
               "n_samples": int(th.size)})
+    # POLARISATION. r*E resolved onto theta-hat and phi-hat, on the SAME scale
+    # as the directivity above (one division by the sphere average), so the
+    # two components' power is the directivity minus whatever radial part the
+    # solver left in r*E — which a far field should not have, and which
+    # ``meta["radial_fraction"]`` reports instead of hiding.
+    # ⚠ THE HAND RESTS ON PALACE'S DOCUMENTED e^{+i w t} CONVENTION. There is
+    # no live circularly polarised Palace solve behind it (the one radiating
+    # domain our mesher builds is a linear dipole, and it takes half an hour);
+    # tests/validation/palace_farfield.py holds the projection against files
+    # written in closed form under that convention.
+    T = np.radians(thetas)[:, None]
+    P = np.radians(phis)[None, :]
+    e_theta = (cart[0] * np.cos(T) * np.cos(P) + cart[1] * np.cos(T) * np.sin(P)
+               - cart[2] * np.sin(T))
+    e_phi = -cart[0] * np.sin(P) + cart[1] * np.cos(P)
+    norm = 1.0 / np.sqrt(denom / float(w.sum()))
+    trans = np.abs(e_theta) ** 2 + np.abs(e_phi) ** 2
+    ff.meta["radial_fraction"] = float(
+        max(0.0, 1.0 - float((trans * w).sum()) / denom))
+    ff.set_polarization(e_theta * norm, e_phi * norm)
+    return ff
 
 
 def farfield_directivity_scattered(farfield_csv, freq_hz=None,

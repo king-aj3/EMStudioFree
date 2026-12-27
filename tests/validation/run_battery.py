@@ -133,6 +133,7 @@ SOLVER = [
     "patch_n78_openems",
     "patch_openems",
     "patch_stl_openems",
+    "polarization_nec2",
     "polarization_openems",
     "preflight_live_openems", "solenoid3d_elmer",
     "stl_mesh_openems", "n_port_live_palace",
@@ -426,6 +427,9 @@ NEEDS_FREECAD = {
     # FreeCAD document and runs the NEC-2 engine on it (and on two
     # comparison drawings).
     "groundplane_868_nec2",
+    # Draws a turnstile (twice, opposite phases) and one dipole; three NEC-2
+    # solves through the product.
+    "polarization_nec2",
     # Builds documents (near-miss wires, whips a hair off the ground, a 40 m
     # vertical) and runs the NEC-2 engine (nec2c or nec2++) — under a
     # timeout, and a memory cap on POSIX only (Windows has none: see the

@@ -2078,8 +2078,8 @@ class SweepResultsDialog(QtWidgets.QDialog):
             # A swept run can have a frequency with no finite far field (the
             # deck says so in its log). Say it here too, where the user looks.
             note = QtWidgets.QLabel(
-                "No polarisation data at {0:.4g} MHz: the solver produced no "
-                "finite far field at this frequency.".format(ff.freq / 1e6))
+                "No polarisation data at {0:.4g} MHz: this run has no usable "
+                "field components at this frequency.".format(ff.freq / 1e6))
             note.setWordWrap(True)
             note.setAlignment(QtCore.Qt.AlignCenter)
             return note

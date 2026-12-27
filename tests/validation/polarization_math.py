@@ -177,6 +177,12 @@ def main():
         check("the component file round-trips exactly",
               float(np.max(np.abs(back.e_theta - ell.e_theta))) < 1e-12
               and float(np.max(np.abs(back.e_phi - ell.e_phi))) < 1e-12)
+        saved = os.path.join(tmp, "saved.csv")
+        ell.save_polarization_csv(saved)
+        with open(good) as fa, open(saved) as fb:
+            same = fa.read() == fb.read()
+        check("...and what the container saves is byte for byte the file a "
+              "deck writes (NEC-2 runs save theirs this way)", same)
 
         other_f = os.path.join(tmp, "f.csv")
         write(other_f, 2.5e9, ell.e_theta, ell.e_phi)

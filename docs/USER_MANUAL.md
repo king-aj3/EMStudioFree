@@ -104,6 +104,67 @@ You can start with only NEC2 installed — the dipole tutorial needs nothing els
 
 ---
 
+### openEMS on macOS
+
+There is no Homebrew formula for openEMS, so it is a source build. These are
+the commands that worked on an Apple-silicon Mac (macOS 26, openEMS
+v0.37.0-137, 2026-12-27; an Intel Mac is untested): no `sudo`, everything
+under `~/opt/openEMS`, which is where EMStudio looks.
+
+```bash
+xcode-select --install          # once, if the command-line tools are missing
+brew install cmake hdf5 boost python@3.12
+P=$HOME/opt/openEMS; mkdir -p $P/lib $P/include ~/opt/src-dl/tinyxml
+cd ~/opt/src-dl/tinyxml
+
+# TinyXML v1 is not in homebrew-core (only version 2, a different API)
+curl -sSL -o tinyxml_2_6_2.tar.gz \
+  https://downloads.sourceforge.net/project/tinyxml/tinyxml/2.6.2/tinyxml_2_6_2.tar.gz
+shasum -a 256 tinyxml_2_6_2.tar.gz
+#   15bdfdcec58a7da30adc87ac2b078e4417dbe5392f3afb719f9ba6d062645593
+tar -xzf tinyxml_2_6_2.tar.gz && cd tinyxml
+clang++ -O2 -fPIC -DTIXML_USE_STL -dynamiclib \
+  -install_name $P/lib/libtinyxml.dylib \
+  -current_version 2.6.2 -compatibility_version 2.6.0 \
+  -o $P/lib/libtinyxml.dylib tinyxml.cpp tinyxmlparser.cpp tinyxmlerror.cpp
+(echo "#ifndef TIXML_USE_STL"; echo "#define TIXML_USE_STL"; echo "#endif"; \
+  cat tinyxml.h) > $P/include/tinyxml.h
+
+# the Python that will hold openEMS's modules, beside the program
+"$(brew --prefix)/bin/python3.12" -m venv $P/venv
+$P/venv/bin/pip install --upgrade pip
+$P/venv/bin/pip install cython numpy h5py setuptools matplotlib
+
+git clone --recursive https://github.com/thliebig/openEMS-Project.git ~/opt/openEMS-Project
+source $P/venv/bin/activate
+mkdir -p ~/opt/openEMS-build && cd ~/opt/openEMS-build
+cmake ~/opt/openEMS-Project -DBUILD_APPCSXCAD=NO -DCMAKE_INSTALL_PREFIX=$P && make -j8
+cd ~/opt/openEMS-Project && ./scripts/build_python.sh --cpp-install-dir $P
+```
+
+Then **Setup ▸ Detect / Install Solvers**: openEMS and its Python are found
+with no further setting. The C++ build took under a minute and the Python
+build about ninety seconds.
+
+- `-DBUILD_APPCSXCAD=NO` leaves out the geometry viewer, which needs Qt. The
+  finished libraries and programs link only HDF5, Boost, TinyXML and fparser
+  (read off them with `otool -L`): no VTK, no CGAL, which is why neither is in
+  the `brew install` line (VTK alone brings about 3.5 GB of dependencies).
+  ⚠ Both happened to be installed on the Mac this was measured on, so a build
+  on a Mac that has never had them is the one step not yet proven. If CMake
+  stops asking for either, `brew install vtk cgal` and run it again.
+- ⚠ **Solver Setup's own Build… button and brew line on macOS still describe
+  the older, never-tested recipe** (with `update_openEMS.sh`, VTK and CGAL).
+  Use the commands above instead.
+- The project's own `update_openEMS.sh` is not used: on macOS it builds
+  TinyXML itself from patches it downloads from other sites. The two commands
+  above are the steps it would run.
+- ⚠ This TinyXML is the unpatched 2.6.2 release. EMStudio only gives it files
+  EMStudio wrote itself.
+- Checked there with `tests/validation/polarization_openems.py` and
+  `patch_openems.py`, which pass. The rest of the openEMS gates have not been
+  run on a Mac.
+
 ## 2. Tutorial: your first antenna in 2 minutes (wire dipole)
 
 1. **EMStudio → Template: Wire Dipole.** A complete, ready-to-run analysis appears:
@@ -671,12 +732,12 @@ pattern for antennas; r–z cross-section, |B| field map, and powers/L/M/k for
 magnetics), and a BOM / construction schedule. Hand it to a wire manufacturer or
 fab shop to have your design built.
 
-## 6c-2. Polarisation: co/cross-polar, RHCP/LHCP and axial ratio (openEMS)
+## 6c-2. Polarisation: co/cross-polar, RHCP/LHCP and axial ratio
 
 The **Pattern** tab draws the total gain, which cannot tell a circular antenna
 from a linear one, or a clean linear one from one radiating a third of its
-power cross-polarised. When an **openEMS** run has a far field, the results
-window therefore also has a **Polarisation** tab. It shows three panels, each
+power cross-polarised. When a run has a far field — **NEC-2**, **openEMS** or
+**Palace** — the results window therefore also has a **Polarisation** tab. It shows three panels, each
 in the two principal cuts (φ = 0° solid, φ = 90° dashed), and follows the
 frequency picker and slider like the pattern tabs do:
 
@@ -699,22 +760,42 @@ The title line gives the numbers at the peak: cross-polar level, RHCP and LHCP
 gain, axial ratio and the hand. **Right-hand** is the IEEE sense: the field
 turns clockwise for an observer looking along the direction of travel.
 
-The run folder gains one file per pattern, `farfield_pol_port_<n>.csv` (with a
-`_<k>` suffix per frequency on a swept pattern): the complex E_theta and E_phi
-over the same θ/φ grid, scaled so that |E_theta|² + |E_phi|² is the linear gain
-in `farfield_port_<n>.csv`. A component's squared magnitude is its partial
-gain.
+Where the numbers come from, per engine:
 
-⚠ **openEMS only, for now.** NEC-2 and Palace patterns have no Polarisation
-tab yet. A run folder solved before this version has no component file, so
-its results open without the tab; solve again to get it.
+| engine | source of the two field components | the dB values are |
+|---|---|---|
+| **NEC-2** | the E(THETA) and E(PHI) columns of the radiation-pattern block, put on one scale for the whole pattern | gain |
+| **openEMS** | the far-field transform's own E_theta and E_phi | gain (directivity where the Pattern tab says so) |
+| **Palace** | `farfield-rE.csv`: the r·E vector resolved onto θ-hat and φ-hat | directivity, as on its Pattern tab |
 
-**Validated** by `tests/validation/polarization_openems.py`: a single-feed
-crossed dipole whose hand follows from which arm is the longer one (right-hand
-toward +Z, left-hand toward −Z, axial ratio 0.85 dB on both axes), and the
-tutorial patch (linear: equal hands, cross-polar 37 dB down within 30° of
-boresight). The arithmetic and the file format are held by
-`polarization_math.py`, which needs no solver.
+NEC-2 and openEMS runs also leave `farfield_pol_port_<n>.csv` in the run
+folder (openEMS adds a `_<k>` suffix per frequency on a swept pattern): the
+complex E_theta and E_phi over the same θ/φ grid, scaled so that
+|E_theta|² + |E_phi|² is the linear gain in `farfield_port_<n>.csv`. A
+component's squared magnitude is its partial gain.
+
+⚠ A run folder solved before this version opens without the tab on openEMS
+(it has no component file); solve again to get it.
+
+**Validated.** The hand is pinned by a live solve whose answer is known in
+advance, on two engines:
+
+- **NEC-2**, `polarization_nec2.py`: a turnstile with the Y dipole driven a
+  quarter cycle late is right-hand toward +Z and left-hand toward −Z
+  (36.1 dB between the hands, axial ratio 0.27 dB); reversing the phase swaps
+  them; one dipole alone reads linear. Tutorial 41 walks through it.
+- **openEMS**, `polarization_openems.py`: a single-feed crossed dipole whose
+  hand follows from which arm is the longer one (26 dB between the hands,
+  axial ratio 0.85 dB), and the tutorial patch (linear, cross-polar 37 dB
+  down within 30° of boresight).
+- **Palace**, `palace_farfield.py`: a real Palace run of a Z dipole reads
+  E-theta with E-phi 34 dB down, and closed-form files written in Palace's
+  format read the hand they were written with. ⚠ There is no live circularly
+  polarised Palace solve behind the hand: it rests on Palace's documented
+  phasor convention.
+
+The arithmetic and the file format are held by `polarization_math.py`, which
+needs no solver.
 
 ## 6d. Interactive 3-D visualization
 

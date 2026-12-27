@@ -1602,6 +1602,131 @@ comparison run is held to the same deck facts as the first.
 
 ---
 
+## 41. Circular or linear? A turnstile, read on the Polarisation tab
+
+**Needs:** **NEC2** (`nec2c` or `nec2++`; **Setup ▸ Detect / Install Solvers**
+tells you whether one is present).
+
+⛳ **Why this one.** The Pattern tab draws total gain, and total gain cannot
+tell a circular antenna from a linear one. A satellite link cares about little
+else: send right-hand circular to a left-hand antenna and most of the signal is
+gone. The **Polarisation** tab splits the pattern into right-hand and
+left-hand circular gain, co-polar and cross-polar gain, and axial ratio. This
+tutorial uses the one antenna whose answer you can work out in your head — a
+turnstile — so that you learn to read the tab on a case where you already know
+what it must say.
+
+Two identical half-wave dipoles at right angles, each with its own feed. Drive
+the one along Y a quarter cycle *late*. Identical dipoles at right angles do
+not couple, so their currents stand in the same quadrature as their voltages,
+and the field toward +Z turns from +X round to +Y: a right-hand screw along
++Z. **Right-hand circular upward, left-hand circular downward.**
+
+**Do**
+1. **File ▸ New**, and switch to the **EMStudio** workbench.
+2. Build it. Open **View ▸ Panels ▸ Python console** and paste:
+
+<!-- tutorial-41-turnstile -->
+```python
+import FreeCAD as App, Part
+from emstudio.objects import analysis, material, ports, solver_objs
+doc = App.ActiveDocument or App.newDocument("Turnstile300")
+V = App.Vector
+H = 238.7           # half the length of each dipole, mm: resonant at 300 MHz
+Z = 2.5             # the dipoles sit this far either side of z = 0, mm
+PHASE_Y = -90.0     # the Y dipole's drive, degrees: -90 is a quarter cycle late
+wx = doc.addObject("Part::Feature", "DipoleX")
+wx.Shape = Part.makeLine(V(-H, 0, Z), V(H, 0, Z))
+wy = doc.addObject("Part::Feature", "DipoleY")
+wy.Shape = Part.makeLine(V(0, -H, -Z), V(0, H, -Z))
+ana = analysis.makeAnalysis(doc)
+ana.FrequencyStart = "300 MHz"
+ana.FrequencyStop = "300 MHz"
+ana.FrequencyPoints = 1
+metal = material.makeMaterial(doc, ana, name="Wires", category="Metal (PEC)")
+metal.References = [(wx, "Edge1"), (wy, "Edge1")]
+metal.WireRadius = "0.5 mm"
+px = ports.makeLumpedPort(doc, ana, name="FeedX", direction="+X")
+px.References = [(wx, "Edge1")]
+py = ports.makeLumpedPort(doc, ana, name="FeedY", direction="+Y")
+py.References = [(wy, "Edge1")]
+py.PhaseDeg = PHASE_Y
+solver = solver_objs.makeSolverNEC2(doc, ana)
+doc.recompute()
+```
+<!-- /tutorial-41-turnstile -->
+
+   The two wires cannot share a point (their feeds would become one junction),
+   so they sit 5 mm apart in Z: a two-hundredth of a wavelength. The last
+   note below shows what that costs.
+3. **Run Solver**. It takes a second or two. (No Pattern Frequencies pop-up
+   here: the analysis has a single frequency.)
+4. Open the **Polarisation** tab of the results window.
+5. Now reverse it. Select **FeedY** in the tree, set `PhaseDeg` to **90** in
+   the property editor, and **Run Solver** again.
+
+**You should see**
+
+| quantity | gate window | reference run |
+|---|---|---|
+| toward +Z (θ = 0), Y a quarter cycle late | right-hand; RHCP more than 20 dB above LHCP | RHCP 2.13 dBic, LHCP −33.95 dBic |
+| toward −Z (θ = 180), the same run | left-hand; LHCP more than 20 dB above RHCP | LHCP 2.13 dBic, RHCP −33.95 dBic |
+| axial ratio on both axes | at most 1 dB | 0.27 dB |
+| RHCP gain toward +Z | 1.88–2.38 dBic | 2.13 dBic |
+| axial ratio in the plane of the wires | at least 20 dB (linear) | 40 dB, the top of the scale |
+| step 5, phase reversed, toward +Z | left-hand, the mirror image | LHCP 2.13 dBic, axial ratio 0.27 dB |
+
+**Reading the three panels.**
+- **Circular (dBic).** The blue RHCP trace fills the upper half and the red
+  LHCP trace the lower half: the antenna is right-hand upward and left-hand
+  downward, as worked out above. After step 5 the two colours change places.
+- **Axial ratio.** Near 0 dB along the axis, climbing to the top of the scale
+  at θ = ±90°. Edge-on you see the wires as one line, and a line radiates
+  linear polarisation. A circular antenna is circular only near its axis; the
+  3 dB dotted line shows how far off axis this one stays usable.
+- **Co / cross-polar.** The title says *co-polar = LHCP* or *RHCP*: the tab
+  takes the stronger hand at the pattern's peak as the wanted polarisation,
+  and here the two axes are equal peaks. Read this panel on an antenna that
+  has one main beam (the patch of tutorial 3 says *co-polar = linear,
+  Ludwig-3*, along its feed axis X, with the cross-polar trace far below).
+
+⚠ **The peak gain is a dipole's, not twice it.** Two dipoles radiate twice the
+power of one for twice the input, so the gain is unchanged at 2.13 dB; what
+changed is that all of it is in one hand. The X dipole on its own (the gate
+solves that case as well) gives the same 2.13 dBi in total, but RHCP and LHCP
+are equal at −0.88 dBic each, 3.01 dB under the total, and the axial ratio
+sits at the top of the scale. That is what *linear* looks like on this tab.
+
+⚠ **Which way each wire is drawn matters.** A feed drives its wire in the
+direction the wire was drawn, so the block draws both dipoles from their
+negative end to their positive end. Draw one of them the other way round and
+that dipole is inverted: the hands swap, exactly as they do in step 5.
+
+⚠ **The 0.27 dB is the 5 mm gap, and you can watch it go.** One dipole is
+5 mm nearer to you than the other, 1.8° of path at this wavelength, so the two
+fields arrive that far from a true quarter cycle. Measured: at 0.5 mm apart
+(`Z = 0.25`) the axial ratio is 0.03 dB; at 20 mm (`Z = 10`) it is 1.09 dB.
+That is the general rule for any circular antenna built from two linear
+parts: the axial ratio is set by how exactly the two are equal and 90° apart.
+
+**Where else the tab appears.** After an **openEMS** run with a far field
+(tutorials 3, 33, 34, 35, 36) and after a **Palace** run that has one. NEC-2
+and openEMS report gain there; Palace reports directivity, as its Pattern tab
+does. The hand is checked against a live solve on NEC-2 (this tutorial) and on
+openEMS (a single-feed crossed dipole). ⚠ On Palace it rests on Palace's
+documented phasor convention and closed-form files written to it: there is no
+live circularly polarised Palace solve behind it yet.
+
+**Prove it** — `tests/validation/polarization_nec2.py` executes the block
+above, read out of this file, and holds it to the first four rows of the
+table. The last two rows and the single dipole are asserted on the same
+antenna drawn by the gate itself, which it first shows to be the block's
+antenna (RHCP within 0.02 dB). `polarization_openems.py` is the same proof for
+openEMS, `palace_farfield.py` holds Palace's, and `polarization_math.py`
+checks the arithmetic with no solver at all.
+
+---
+
 ## 10. Thermal CFD on a shape you drew yourself
 
 **Needs:** **OpenFOAM** (ESI). ⚠ This is the longest-running thing in EMStudio —

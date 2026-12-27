@@ -11494,8 +11494,10 @@ def _openems_gap_load(doc, warnings):
 #: list, frozen (measured on the snapshot before the Loads tab existed:
 #: build-logs/load-current-power-2026-10-20/build/linux/). A load-free run
 #: must not gain a tab, and a loaded one gains exactly "Loads".
+#: "Polarisation" joined the list on 2026-12-27, when NEC-2 patterns began
+#: to carry the field components their RP block always printed.
 _NEC2_TABS_NO_LOAD = ["S-Parameters", "VSWR", "Impedance", "Smith",
-                      "Pattern", "Pattern 3D", "Currents"]
+                      "Pattern", "Pattern 3D", "Polarisation", "Currents"]
 
 
 def _loads_tab_reads_the_run():

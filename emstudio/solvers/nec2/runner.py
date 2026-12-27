@@ -289,6 +289,16 @@ def run(analysis, solver, workdir=None, line_callback=None):
             result.farfield = parser.parse_radiation_patterns(ff_out, f_ff)
             result.farfields = [result.farfield]
         result.farfield.save_csv(os.path.join(workdir, "farfield_port_1.csv"))
+        # The field components beside it, under the name openEMS uses, so a
+        # run folder reads the same whichever engine filled it.
+        # ⚠ REMOVED when this run has none: a work folder is reused, and a
+        # component file left from an earlier solve beside a new pattern is
+        # two files that say they belong together and do not.
+        pol_csv = os.path.join(workdir, "farfield_pol_port_1.csv")
+        if result.farfield.has_polarization:
+            result.farfield.save_polarization_csv(pol_csv)
+        elif os.path.isfile(pol_csv):
+            os.remove(pol_csv)
         # the same single-frequency output carries the current distribution
         result.currents = parser.parse_currents(ff_out, f_ff)
         # Per-frequency currents ride the same one-run output as the

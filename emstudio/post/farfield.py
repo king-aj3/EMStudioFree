@@ -219,6 +219,19 @@ class FarFieldResult:
     POL_CSV_HEADER = ("freq_hz,theta_deg,phi_deg,re_e_theta,im_e_theta,"
                       "re_e_phi,im_e_phi")
 
+    def save_polarization_csv(self, path):
+        """Write the components in the layout :meth:`load_polarization_csv`
+        reads — the same file an openEMS deck writes beside its pattern."""
+        self._need_pol()
+        rows = []
+        for i, th in enumerate(self.theta):
+            for j, ph in enumerate(self.phi):
+                rows.append((self.freq, th, ph,
+                             self.e_theta[i, j].real, self.e_theta[i, j].imag,
+                             self.e_phi[i, j].real, self.e_phi[i, j].imag))
+        np.savetxt(path, np.asarray(rows), delimiter=",",
+                   header=self.POL_CSV_HEADER, comments="")
+
     def load_polarization_csv(self, path):
         """Attach the components an openEMS deck wrote beside this pattern.
 

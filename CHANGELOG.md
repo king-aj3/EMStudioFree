@@ -15,6 +15,65 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 > next entry was written straight under the heading). It is the release safety
 > net; put it back rather than letting it go.
 
+### Added — the Polarisation tab on NEC-2 and Palace runs; tutorial 41
+
+- **NEC-2.** The radiation-pattern block prints E(THETA) and E(PHI),
+  magnitude and phase, on every row; the pattern parsers kept the total-gain
+  column only. Both now attach the two components (on ONE scale for the whole
+  pattern, so "the components reproduce the gain" is a real check: worst
+  0.005 dB over 2,664 directions), and the run folder gains
+  `farfield_pol_port_1.csv` in the same layout openEMS writes. No change to
+  any NEC-2 deck.
+- **Palace.** `farfield-rE.csv` is the complex r·E vector; the parser now
+  resolves it onto θ-hat and φ-hat on the directivity's own scale. The single
+  sample Palace gives at each pole is broadcast as a Cartesian vector, then
+  resolved per φ. `meta["radial_fraction"]` reports any radial part instead
+  of hiding it. No change to any Palace config.
+- The results window's Polarisation tab therefore appears on all three
+  engines' runs with a far field.
+- New SOLVER-tier gate `tests/validation/polarization_nec2.py` (23 checks,
+  four NEC-2 solves, a few seconds). A turnstile with the Y dipole a quarter
+  cycle late must be right-hand toward +Z and left-hand toward −Z: 36.1 dB
+  between the hands, axial ratio 0.27 dB, RHCP 2.13 dBic. Reversing the phase
+  must swap the hands. One dipole must read linear (hands equal at
+  −0.88 dBic, 3.01 dB under its 2.13 dBi). The gate also executes tutorial
+  41's own pasted block out of `docs/TUTORIALS.md` and holds it to the same
+  numbers.
+- `tests/validation/palace_farfield.py` gains 11 checks (26 in all): the
+  shipped real Palace run of a Z dipole reads E-theta with E-phi 34.1 dB
+  down and an axial ratio of 38.4 dB or more round broadside; closed-form
+  files in Palace's format (x − jy, and x) read right-hand toward +Z,
+  left-hand toward −Z, linear in the XY plane, and Ludwig-3 at 0° with no
+  cross-polar in the principal planes.
+- ⚠ **Palace's hand has no live circular solve behind it.** It rests on
+  Palace's documented phasor convention. The one radiating Palace domain our
+  mesher builds is a linear dipole and takes half an hour.
+- Mutants: both NEC-2 components conjugated (5 checks fail), θ and φ
+  magnitudes swapped (1), the scale applied unrooted (5); Palace's φ
+  projection sign (2), its E_z term dropped (4), the pole not broadcast (2).
+  One mutant, the φ phase alone negated in NEC-2, passed — and is not a hole:
+  on this antenna the φ phase is 0° or 180°, so negating it changes nothing.
+- **Tutorial 41**, *Circular or linear? A turnstile, read on the Polarisation
+  tab*: one pasted block, one solve, and how to read each of the three
+  panels. It measures what the 5 mm gap between the two dipoles costs (axial
+  ratio 0.03 dB at 0.5 mm, 0.27 dB at 5 mm, 1.09 dB at 20 mm).
+- `gui_smoke`'s list of the tabs a NEC-2 run shows gains "Polarisation".
+- **openEMS on macOS, measured for the first time.** USER_MANUAL gains
+  *openEMS on macOS*: the exact commands that built openEMS v0.37 on an
+  Apple-silicon Mac (TinyXML v1 from its 2.6.2 release, SHA-256 quoted; the
+  CMake superbuild with the viewer off; `scripts/build_python.sh`), with
+  `polarization_openems` and `patch_openems` passing there. The Solver Setup
+  hint and the README now point at it. ⚠ Solver Setup's own macOS Build…
+  plan and brew line still carry the older recipe, which has never been run
+  on a Mac; changing them is left for a decision.
+- The one review round: no fault found in the NEC-2 or Palace maths. Fixed
+  from it: the NEC-2 pattern parse made a second pass over every row (a
+  201-frequency sweep parsed 80 % slower), now one pass; a component file
+  left by an earlier solve is removed when the new run has none; the manual's
+  macOS recipe named a Python it had not installed; four statements in
+  tutorial 41 that the gate did not support.
+- Gate files 128 → 129 (FAST 60 / SOLVER 69); the free tree 110 → 111.
+
 ### Added — polarisation of the openEMS far field: co/cross-polar, RHCP/LHCP, axial ratio
 
 - Asked for by a forum user comparing a circular patch against CST: the
@@ -44,7 +103,7 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   Four mutants (hands swapped, the efficiency dropped from the component
   scale, theta and phi swapped in the script, one component conjugated) each
   fail it.
-- New FAST-tier gate `tests/validation/polarization_math.py` (20 checks, no
+- New FAST-tier gate `tests/validation/polarization_math.py` (21 checks, no
   solver, runs in CI): closed-form circular, elliptical (2:1 → 6.02 dB),
   linear and tilted-linear fields facing up and facing down, a horizon beam,
   an exact null, and the
@@ -58,7 +117,7 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   cross-polarised there); fixed before it shipped, with the three
   facing-down checks above. A component file that does not match its pattern
   now stops the run with a message naming the file.
-- ⚠ openEMS only. NEC-2 and Palace patterns have no polarisation views yet.
+- (openEMS only at this point; NEC-2 and Palace follow in the entry above.)
 - Gate files 126 → 128 (FAST 60 / SOLVER 68); the free tree 108 → 110.
 
 ### Fixed — the TEAM-7 gate failed on a healthy solve under FreeCAD 26.3 on Windows

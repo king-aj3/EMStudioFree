@@ -2205,12 +2205,23 @@ VERIFIED_APT_PACKAGES = {
 # formula at all, and inventing one is how a user ends up with a command that
 # fails and guidance they stop believing.
 MACOS_HINTS = {
+    # ⚠ The recipe in this hint (and the one the Build… button and the
+    # prerequisite rows above still carry) is the Linux recipe with brew
+    # swapped in and HAS NEVER BEEN RUN ON A MAC. A different route was
+    # measured to work on Apple silicon on 2026-12-27 and is written out in
+    # USER_MANUAL.md (*openEMS on macOS*); this text now points there.
+    # Moving the Build… plan and the prerequisites to that route is a change
+    # to what Solver Setup DOES on a Mac, and waits on the owner's decision.
     "openems": "No Homebrew formula. Build from source: xcode-select --install, then "
                "brew install cmake hdf5 vtk boost cgal gmp  (TinyXML v1 is NOT in "
                "homebrew-core — only tinyxml2, a different API — so build it from "
                "source or use a tap), then git clone "
                "--recursive https://github.com/thliebig/openEMS-Project.git && "
-               "./update_openEMS.sh ~/opt/openEMS --python",
+               "./update_openEMS.sh ~/opt/openEMS --python  — NOT yet run on a "
+               "Mac by this project. A route that WAS measured to work on "
+               "Apple silicon (no update_openEMS.sh, no vtk or cgal) is "
+               "written out command by command in USER_MANUAL.md, section "
+               "'openEMS on macOS'.",
     "nec2": "No Homebrew formula in homebrew-core for ANY NEC engine (checked: "
             "nec2c, necpp, opennec, xnec2c — none exist). Two engines work, and "
             "EMStudio reads both. nec2++ (necpp) is the better-maintained one and "

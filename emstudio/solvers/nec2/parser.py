@@ -879,6 +879,69 @@ def parse_radiation_complex(path, freq_hz):
             "phi": np.asarray(phis, dtype=float), "e_theta": e_th,
             "e_phi": e_ph}
 
+def _attach_polarization(ff, rows):
+    """Give ``ff`` the complex E(theta) / E(phi) its own block printed.
+
+    The RP block prints both field components (magnitude and phase) at the end
+    of every row; the pattern parsers kept the TOTAL gain column only, so a
+    turnstile and a dipole drew the same plot.
+
+    ⛳ ONE scale for the whole pattern, taken where the pattern is strong (the
+    median of gain / |E|^2 over directions within 20 dB of the peak). The
+    printed fields are volts per metre at the engine's reference distance for
+    the drive it was given; the gain column is already normalised. A
+    per-direction scale would make "the components reproduce the gain" true
+    by construction, and hide a block whose field columns were misread.
+
+    ⚠ Attaches NOTHING unless every row that has a real gain also has its four
+    field numbers. A null row prints no fields (and -999.99 dB): that is a
+    zero. A row WITH gain and WITHOUT fields is a format this parser does not
+    know, and half a pattern is worse than none.
+
+    Phasors are e^{+jwt} in NEC-2, the convention FarFieldResult states; the
+    hand is pinned against a live turnstile by
+    tests/validation/polarization_nec2.py.
+    """
+    import numpy as np
+
+    # ``rows`` are the callers' already-split number lists: a second regex
+    # pass over a 201-frequency sweep cost as much as the parse itself
+    # (review, 2026-12-27), and the Element Designer, the array chain and
+    # direction finding all come through here without ever opening the tab.
+    t_idx = {v: i for i, v in enumerate(ff.theta)}
+    p_idx = {v: i for i, v in enumerate(ff.phi)}
+    ii, jj, vals = [], [], []
+    for nums in rows:
+        if len(nums) < 11:
+            if float(nums[4]) > -900.0:
+                return False             # gain without fields: unknown format
+            continue                     # a null row: no field, by definition
+        ii.append(t_idx[float(nums[0])])
+        jj.append(p_idx[float(nums[1])])
+        vals.append(nums[-4:])
+    if not vals:
+        return False
+    try:
+        v = np.asarray(vals, dtype=float)
+    except ValueError:
+        return False                     # a field column that is not a number
+    e_th = np.zeros((ff.theta.size, ff.phi.size), dtype=complex)
+    e_ph = np.zeros((ff.theta.size, ff.phi.size), dtype=complex)
+    e_th[ii, jj] = v[:, 0] * np.exp(1j * np.radians(v[:, 1]))
+    e_ph[ii, jj] = v[:, 2] * np.exp(1j * np.radians(v[:, 3]))
+    if not (np.all(np.isfinite(e_th)) and np.all(np.isfinite(e_ph))):
+        return False
+    power = np.abs(e_th) ** 2 + np.abs(e_ph) ** 2
+    strong = (ff.gain > ff.gain.max() - 20.0) & (power > 0.0)
+    if not strong.any():
+        return False
+    scale = float(np.median(10.0 ** (ff.gain[strong] / 10.0) / power[strong]))
+    if not (scale > 0.0 and np.isfinite(scale)):
+        return False
+    ff.set_polarization(e_th * np.sqrt(scale), e_ph * np.sqrt(scale))
+    return True
+
+
 def parse_radiation_patterns_all(path):
     """EVERY radiation-pattern block in the file, one FarFieldResult each.
 
@@ -907,8 +970,10 @@ def parse_radiation_patterns_all(path):
         if not lines:
             continue
         samples = []
+        rows = []
         for line in lines:
             nums = _FLOAT_RE.findall(line)
+            rows.append(nums)
             th, ph, _v, _h, tot = (float(n) for n in nums[:5])
             samples.append((th, ph, tot))
         thetas = sorted(set(s[0] for s in samples))
@@ -918,8 +983,10 @@ def parse_radiation_patterns_all(path):
         p_idx = {v: i for i, v in enumerate(phis)}
         for th, ph, tot in samples:
             gain[t_idx[th], p_idx[ph]] = tot
-        out.append(FarFieldResult(freq_hz or 0.0, thetas, phis, gain,
-                                  meta={"backend": "nec2c"}))
+        ff = FarFieldResult(freq_hz or 0.0, thetas, phis, gain,
+                            meta={"backend": "nec2c"})
+        _attach_polarization(ff, rows)
+        out.append(ff)
     out.sort(key=lambda f: f.freq)
     return out
 
@@ -949,8 +1016,10 @@ def parse_radiation_patterns(path, freq_hz):
         [(f, r) for f, r in blocks if r], freq_hz)
 
     samples = []  # (theta, phi, total_gain_db)
+    rows = []
     for line in lines:
         nums = _FLOAT_RE.findall(line)
+        rows.append(nums)
         th, ph, _v, _h, tot = (float(n) for n in nums[:5])
         samples.append((th, ph, tot))
 
@@ -963,4 +1032,6 @@ def parse_radiation_patterns(path, freq_hz):
     p_idx = {v: i for i, v in enumerate(phis)}
     for th, ph, tot in samples:
         gain[t_idx[th], p_idx[ph]] = tot
-    return FarFieldResult(freq_hz, thetas, phis, gain, meta={"backend": "nec2c"})
+    ff = FarFieldResult(freq_hz, thetas, phis, gain, meta={"backend": "nec2c"})
+    _attach_polarization(ff, rows)
+    return ff
