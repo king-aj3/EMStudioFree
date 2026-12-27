@@ -72,6 +72,9 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   left by an earlier solve is removed when the new run has none; the manual's
   macOS recipe named a Python it had not installed; four statements in
   tutorial 41 that the gate did not support.
+- Also passes on macOS (nec2c: the same 2.13 dBic and 0.27 dB) and on Windows
+  under FreeCAD 26.3 and 1.1 (nec2++: the same figures from a different
+  engine).
 - Gate files 128 → 129 (FAST 60 / SOLVER 69); the free tree 110 → 111.
 
 ### Added — polarisation of the openEMS far field: co/cross-polar, RHCP/LHCP, axial ratio
