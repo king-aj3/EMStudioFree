@@ -77,7 +77,8 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   mesher moves the mgdynamics norm +0.562 % on that healthy solve; 1 % is the
   same 1.8× margin over the largest drift seen that the old figure used.
 - Test code only. No product change; Linux is unmoved (2.83 %, both norms
-  bit-for-bit on their pins).
+  bit-for-bit on their pins). On Windows the gate now passes under FreeCAD
+  26.3 (2.42 %) and 1.1 (2.29 %); on macOS 2.38 %.
 
 ### Added — tutorial 40: an 868 MHz LoRa ground-plane antenna, drawn and tuned
 
