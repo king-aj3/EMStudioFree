@@ -62,6 +62,7 @@ FAST = {
     "p2001": "itu_maps:P2001.npz",
     "p452": "itu_maps:P452.npz",
     "pattern_vtu": None,
+    "polarization_math": None,
     "pattern_sweep": None,
     # Real nec2c + nec2++ NaN output must be refused, never read as 0 + j0.
     # Fixture files only — no solver, so CI runs it on every push.
@@ -131,7 +132,9 @@ SOLVER = [
     "patch_auto_openems",
     "patch_n78_openems",
     "patch_openems",
-    "patch_stl_openems", "preflight_live_openems", "solenoid3d_elmer",
+    "patch_stl_openems",
+    "polarization_openems",
+    "preflight_live_openems", "solenoid3d_elmer",
     "stl_mesh_openems", "n_port_live_palace",
     "team7_elmer", "two_port_openems", "two_port_palace", "waveguide_palace",
     "waveguide_port_openems",
@@ -212,6 +215,7 @@ SOLVER_REQS = {
     "patch_auto_openems": "openems_python",
     "patch_n78_openems": "openems_python",
     "patch_stl_openems": "openems_python",
+    "polarization_openems": "openems_python",
     "two_port_openems": "openems_python",
     "waveguide_port_openems": "openems_python",
     # ⚠ These five were tiered SOLVER but never declared a backend, so on a box
@@ -430,6 +434,8 @@ NEEDS_FREECAD = {
     "nec2_connection_check",
     "msl_notch_openems", "patch_auto_openems", "patch_n78_openems",
     "patch_openems",
+    # Draws a crossed dipole and the tutorial patch, two live FDTD runs.
+    "polarization_openems",
     "patch_stl_openems", "two_port_openems", "waveguide_port_openems",
     "n_port_live_palace",
     # ⚠ These eight SELF-SKIP under python3 with exit 0 — `--all` printed

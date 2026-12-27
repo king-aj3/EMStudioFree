@@ -91,8 +91,15 @@ BZ_PEAK = max(abs(b) for b in BZ_MEAS)  # 7.811 mT
 #: If a future drift exceeds this, do NOT just widen it again: check
 #: `gmsh --version` against GMSH_PINNED_ON first, because that is the cheap
 #: explanation and it has now been the right one twice.
+#:
+#: WIDENED 2e-3 -> 1e-2 ON 2026-12-27 (AJ's call), and it WAS the mesher a
+#: third time. The gmsh 4.15.2 bundled with FreeCAD 26.3 on Windows meshes this
+#: deck at 22,064 nodes (FreeCAD 1.1's 4.15.0: 22,066) and moves mgdynamics
+#: +0.562 %, coilsolver +0.068 %, on a solve whose measured RMS is 2.42 % — as
+#: healthy as any other box. 1e-2 is ~1.8x that drift, the same margin rule as
+#: above, and still 10x tighter than the measured gate beside it.
 NORM_PINS = {"coilsolver": 0.58412768, "mgdynamics": 1.7526977e-06}
-NORM_TOL = 2e-3
+NORM_TOL = 1e-2
 #: The mesher that produced NORM_PINS. Reported on drift so the next person
 #: does not have to rediscover the correlation.
 GMSH_PINNED_ON = "4.12.1"
@@ -221,7 +228,29 @@ def gate_live():
     xs = [p[0] for p in pts]
     bs = [p[1] for p in pts]
 
+    # The line must COVER the measured span before anything is read off it.
+    # 1 nm of slack: the end nodes come back as 0 +/- 1e-19 m, not exactly 0,
+    # and which side of zero they land on depends on the mesher build.
+    check("SaveLine spans the 17 measured positions (x = 0 .. {0:.3f} m)".format(
+              X_MEAS[-1]),
+          bool(xs) and xs[0] <= X_MEAS[0] + 1e-9 and xs[-1] >= X_MEAS[-1] - 1e-9,
+          "line x = {0:.6g} .. {1:.6g} m, {2} points".format(
+              xs[0], xs[-1], len(xs)) if xs else "no points")
+    if not xs:
+        return None
+
     def interp(x):
+        # ⚠ BOTH ENDS CLAMP TO THEIR OWN END. Until 2026-12-27 anything outside
+        # the data fell through to ``bs[-1]`` — the FAR end. Under FreeCAD
+        # 26.3's gmsh on Windows the first node came back at x = +1.6e-19, so
+        # x = 0 was "outside" and read the field 0.288 m away: +2.89 mT against
+        # a measured -0.49 mT. That one point turned a 2.42 % run into 10.78 %
+        # and failed two checks on a healthy solve. The span check above is
+        # what makes clamping safe: a line that really stops short fails THERE.
+        if x <= xs[0]:
+            return bs[0]
+        if x >= xs[-1]:
+            return bs[-1]
         for i in range(len(xs) - 1):
             if xs[i] <= x <= xs[i + 1]:
                 f = (x - xs[i]) / (xs[i + 1] - xs[i]) if xs[i + 1] > xs[i] else 0.0

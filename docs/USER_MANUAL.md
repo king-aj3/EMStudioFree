@@ -671,6 +671,51 @@ pattern for antennas; r–z cross-section, |B| field map, and powers/L/M/k for
 magnetics), and a BOM / construction schedule. Hand it to a wire manufacturer or
 fab shop to have your design built.
 
+## 6c-2. Polarisation: co/cross-polar, RHCP/LHCP and axial ratio (openEMS)
+
+The **Pattern** tab draws the total gain, which cannot tell a circular antenna
+from a linear one, or a clean linear one from one radiating a third of its
+power cross-polarised. When an **openEMS** run has a far field, the results
+window therefore also has a **Polarisation** tab. It shows three panels, each
+in the two principal cuts (φ = 0° solid, φ = 90° dashed), and follows the
+frequency picker and slider like the pattern tabs do:
+
+- **Co / cross-polar (dBi).** The pattern split into the polarisation the
+  antenna is *for* and the one orthogonal to it. The reference is taken from
+  the field at the pattern peak, and the title says which rule fired:
+  - *co-polar = RHCP* or *LHCP* when the peak is nearly circular (axial ratio
+    6 dB or better);
+  - *co-polar = linear, Ludwig-3, N deg from +X* for a beam within 60° of ±Z
+    (*Ludwig-3 about -Z* for one facing down). This is what a range measures
+    with a linear probe turned to the antenna's own tilt;
+  - *co-polar = E-theta* or *E-phi* for a pattern that peaks near the horizon
+    (a vertical dipole), where a Ludwig-3 reference about Z means nothing.
+- **Circular (dBic).** Right-hand and left-hand circular gain. A linear
+  antenna shows the two equal, each 3.01 dB under its total gain.
+- **Axial ratio (dB)** against θ. 0 dB is perfectly circular, the dotted line
+  is the usual 3 dB limit, and the scale stops at 40 dB (a linear field).
+
+The title line gives the numbers at the peak: cross-polar level, RHCP and LHCP
+gain, axial ratio and the hand. **Right-hand** is the IEEE sense: the field
+turns clockwise for an observer looking along the direction of travel.
+
+The run folder gains one file per pattern, `farfield_pol_port_<n>.csv` (with a
+`_<k>` suffix per frequency on a swept pattern): the complex E_theta and E_phi
+over the same θ/φ grid, scaled so that |E_theta|² + |E_phi|² is the linear gain
+in `farfield_port_<n>.csv`. A component's squared magnitude is its partial
+gain.
+
+⚠ **openEMS only, for now.** NEC-2 and Palace patterns have no Polarisation
+tab yet. A run folder solved before this version has no component file, so
+its results open without the tab; solve again to get it.
+
+**Validated** by `tests/validation/polarization_openems.py`: a single-feed
+crossed dipole whose hand follows from which arm is the longer one (right-hand
+toward +Z, left-hand toward −Z, axial ratio 0.85 dB on both axes), and the
+tutorial patch (linear: equal hands, cross-polar 37 dB down within 30° of
+boresight). The arithmetic and the file format are held by
+`polarization_math.py`, which needs no solver.
+
 ## 6d. Interactive 3-D visualization
 
 Every results window offers two levels of 3-D:

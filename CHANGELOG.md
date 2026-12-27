@@ -15,6 +15,70 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 > next entry was written straight under the heading). It is the release safety
 > net; put it back rather than letting it go.
 
+### Added — polarisation of the openEMS far field: co/cross-polar, RHCP/LHCP, axial ratio
+
+- Asked for by a forum user comparing a circular patch against CST: the
+  Pattern tab drew only the total gain, so axial ratio and the cross-polar
+  level could not be seen at all. openEMS's far-field transform has always
+  returned the two complex field components; the solver script kept only
+  their combined magnitude.
+- The openEMS script now also writes `farfield_pol_port_<n>.csv` beside each
+  pattern (complex E_theta and E_phi on the same grid, scaled so their
+  combined power IS the gain in `farfield_port_<n>.csv`). No extra solve.
+  The four-column pattern file is unchanged. Every openEMS script with a far
+  field gains the same 18 lines and loses none (12 of the 42 shipped cases,
+  compared before and after under FreeCAD 26.3; NEC-2, Elmer and Palace
+  scripts are byte-identical).
+- `FarFieldResult` (the pattern container every backend shares) can carry the
+  components and derives right/left-hand gain, axial ratio, the hand, and a
+  co/cross-polar split whose reference is taken from the field at the peak.
+- Results window: a new **Polarisation** tab (three panels: co/cross-polar,
+  RHCP/LHCP, axial ratio against θ; follows the frequency picker).
+  USER_MANUAL §6c-2, a HELP row and a CAPABILITIES row describe it.
+- New SOLVER-tier gate `tests/validation/polarization_openems.py` (16
+  checks, two live FDTD runs, about 15 s). A single-feed crossed dipole,
+  short arm on X and long arm on Y, must radiate right-hand toward +Z and
+  left-hand toward −Z: measured 26.3 dB between the hands and 0.85 dB axial
+  ratio on both axes. The tutorial patch must read linear: equal hands, each
+  3.010 dB under the total, cross-polar 37.3 dB down within 30° of boresight.
+  Four mutants (hands swapped, the efficiency dropped from the component
+  scale, theta and phi swapped in the script, one component conjugated) each
+  fail it.
+- New FAST-tier gate `tests/validation/polarization_math.py` (20 checks, no
+  solver, runs in CI): closed-form circular, elliptical (2:1 → 6.02 dB),
+  linear and tilted-linear fields facing up and facing down, a horizon beam,
+  an exact null, and the
+  component file's refusals (wrong frequency, wrong grid, a missing
+  direction, a wrong shape).
+- `tests/gui_smoke.py` builds the tab from a closed-form circular field and
+  counts what it drew (three panels, the traces, the title's numbers), and
+  checks a pattern without components gets no tab.
+- The one review round found the linear co/cross-polar split wrong for a
+  beam facing −Z (the +Z definition makes a clean linear antenna look
+  cross-polarised there); fixed before it shipped, with the three
+  facing-down checks above. A component file that does not match its pattern
+  now stops the run with a message naming the file.
+- ⚠ openEMS only. NEC-2 and Palace patterns have no polarisation views yet.
+- Gate files 126 → 128 (FAST 60 / SOLVER 68); the free tree 108 → 110.
+
+### Fixed — the TEAM-7 gate failed on a healthy solve under FreeCAD 26.3 on Windows
+
+- `tests/validation/team7_elmer.py` interpolates the solved field at the 17
+  measured positions, the first of which is x = 0. A position outside the
+  line's data fell through to the value at the FAR end of the line. Under the
+  gmsh bundled with FreeCAD 26.3 on Windows the first node comes back at
+  x = +1.6e-19 m, so x = 0 read the field 0.288 m away (+2.89 mT against a
+  measured −0.49 mT). That one point turned a 2.42 % result into 10.78 % and
+  failed two checks. The solve was never wrong.
+- Both ends now clamp to their own end, and a new check requires the line to
+  span the measured positions, so a line that really stops short fails there
+  instead of being papered over. 11 checks (was 10).
+- The solver-norm allowance is widened from 0.2 % to 1 % (AJ's call). The same
+  mesher moves the mgdynamics norm +0.562 % on that healthy solve; 1 % is the
+  same 1.8× margin over the largest drift seen that the old figure used.
+- Test code only. No product change; Linux is unmoved (2.83 %, both norms
+  bit-for-bit on their pins).
+
 ### Added — tutorial 40: an 868 MHz LoRa ground-plane antenna, drawn and tuned
 
 - `docs/TUTORIALS.md` #40, written for a forum user building LoRa 868 MHz

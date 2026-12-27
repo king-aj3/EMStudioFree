@@ -2243,6 +2243,75 @@ def _smith_tab_builds():
         len(circles), len(xs), rad.max())
 
 
+def _polarisation_tab_builds():
+    """The Polarisation tab is BUILT and DREW, for a pattern with components,
+    and is ABSENT for one without.
+
+    Same reasoning as the Smith check above: count what matplotlib holds. The
+    field is a closed-form right-hand circular beam, so the title's numbers
+    are known: axial ratio 0.0 dB, right-hand, co-polar = RHCP.
+    """
+    import numpy as np
+
+    from emstudio.post.farfield import FarFieldResult
+    from emstudio.post.sparams import SweepResult
+    from emstudio.ui.results_dialog import SweepResultsDialog
+    from PySide import QtGui as QtWidgets  # noqa: N813
+
+    def titles_of(dlg):
+        tabs = dlg.findChildren(QtWidgets.QTabWidget)
+        return [tabs[0].tabText(i) for i in range(tabs[0].count())] if tabs else []
+
+    freq = np.linspace(2.0e9, 3.0e9, 21)
+    theta = np.arange(0.0, 180.1, 5.0)
+    phi = np.arange(0.0, 360.0, 5.0)
+    T, P = np.meshgrid(np.deg2rad(theta), np.deg2rad(phi), indexing="ij")
+    amp = 2.0 * np.cos(T / 2.0) ** 2
+    gain = 10.0 * np.log10(np.maximum(amp ** 2, 1e-30))
+
+    plain = SweepResult(freq, np.full(21, 50.0 + 0j), z0=50.0)
+    plain.farfield = FarFieldResult(2.4e9, theta, phi, gain)
+    plain.farfields = [plain.farfield]
+    dlg = SweepResultsDialog(plain)
+    assert "Polarisation" not in titles_of(dlg), \
+        "a pattern with no field components must not get a Polarisation tab"
+    dlg.close()
+
+    result = SweepResult(freq, np.full(21, 50.0 + 0j), z0=50.0)
+    ff = FarFieldResult(2.4e9, theta, phi, gain)
+    spin = np.exp(-1j * P)
+    ff.set_polarization(amp / np.sqrt(2) * spin, -1j * amp / np.sqrt(2) * spin)
+    result.farfield = ff
+    result.farfields = [ff]
+    dlg = SweepResultsDialog(result)
+    assert "Polarisation" in titles_of(dlg), \
+        "no Polarisation tab among %r" % (titles_of(dlg),)
+    holder = dlg._plot_polarization(ff)
+    fig = holder._canvas.figure
+    assert len(fig.axes) == 3, "expected 3 panels, got %d" % len(fig.axes)
+    # two cuts x two traces on each gain panel; two cuts + the 3 dB line on
+    # the axial-ratio panel
+    counts = [len(ax.get_lines()) for ax in fig.axes]
+    assert counts == [4, 4, 3], "traces per panel %r" % (counts,)
+    title = fig._suptitle.get_text()
+    for want in ("co-polar = RHCP", "axial ratio 0.0 dB (right-hand)",
+                 "2.400 GHz"):
+        assert want in title, "title lacks %r: %r" % (want, title)
+    # The RHCP trace of the phi = 0 cut carries the whole 6.02 dBi peak.
+    rh_line = fig.axes[1].get_lines()[0]
+    assert abs(float(np.max(rh_line.get_ydata())) - 6.0206) < 1e-3, \
+        "RHCP trace peaks at %r" % (float(np.max(rh_line.get_ydata())),)
+    ar_line = fig.axes[2].get_lines()[0]
+    assert float(np.max(np.abs(ar_line.get_ydata()))) < 1e-6, \
+        "a circular field must draw a flat 0 dB axial ratio"
+
+    # A frequency with no components inside a swept run says so in words.
+    note = dlg._plot_polarization(FarFieldResult(2.5e9, theta, phi, gain))
+    assert isinstance(note, QtWidgets.QLabel) and "No polarisation data" in note.text()
+    dlg.close()
+    return "3 panels, traces %r, title ok" % (counts,)
+
+
 def _dialogs_construct():
     """Every results dialog must import + construct under the GUI (not exec).
 
@@ -14451,6 +14520,8 @@ def main():
           _pattern_frequencies_dialog)
     check("results dialog builds a Smith tab from a real sweep",
           _smith_tab_builds)
+    check("results dialog builds a Polarisation tab that drew its three panels",
+          _polarisation_tab_builds)
     check("results dialogs construct", _dialogs_construct)
     check("About + Legal notice dialogs (intended use / liability / brand)",
           _about_and_legal_dialogs)

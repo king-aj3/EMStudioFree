@@ -1164,9 +1164,29 @@ def run(analysis, solver, workdir=None, line_callback=None, full_smatrix=False):
         # ⚠ Sorted by FREQUENCY, not by filename: '_10' sorts before '_2'.
         numbered = _glob.glob(os.path.join(
             workdir, "farfield_port_{0}_*.csv".format(port_nr)))
+        def _attach_pol(ff, pattern_path):
+            # The deck writes the complex E_theta / E_phi beside each pattern
+            # (farfield_pol_port_<n>[_<k>].csv). Absent = an older run folder,
+            # or a frequency with no finite far field: the pattern simply has
+            # no polarisation views. PRESENT BUT WRONG must not pass as
+            # absent — load_polarization_csv raises on a grid or frequency
+            # that is not this pattern's, and that is a deck bug to see.
+            d, name = os.path.split(pattern_path)
+            pol = os.path.join(d, name.replace("farfield_port_",
+                                               "farfield_pol_port_", 1))
+            if os.path.isfile(pol):
+                try:
+                    ff.load_polarization_csv(pol)
+                except ValueError as exc:
+                    raise SolverError(
+                        "The far field's polarisation file does not belong to "
+                        "its pattern, so the run's results cannot be trusted:"
+                        "\n  {0}".format(exc))
+
         for path in numbered:
             ff = FarFieldResult.load_csv(path)
             ff.meta = _meta_for(ff.freq)
+            _attach_pol(ff, path)
             result.farfields.append(ff)
         result.farfields.sort(key=lambda ff: ff.freq)
 
@@ -1182,6 +1202,7 @@ def run(analysis, solver, workdir=None, line_callback=None, full_smatrix=False):
             result.farfield = min(result.farfields,
                                   key=lambda ff: abs(ff.freq - default_ff.freq))
         else:
+            _attach_pol(default_ff, ff_path)
             result.farfield = default_ff
             result.farfields = [default_ff]
         _note_directivity(result, solver)

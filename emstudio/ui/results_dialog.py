@@ -29,7 +29,7 @@ from matplotlib.patches import Circle  # noqa: E402  (Smith-chart grid)
 import numpy as np  # noqa: E402
 
 from emstudio.ui import enter_keys
-from emstudio.post.farfield import pattern_quantity  # noqa: E402
+from emstudio.post.farfield import AXIAL_RATIO_CAP_DB, pattern_quantity  # noqa: E402
 
 #: Top of the familiar linear VSWR view. A curve that fits under this is drawn
 #: exactly as it always was; one that does not gets a log axis instead of being
@@ -633,6 +633,10 @@ class SweepResultsDialog(QtWidgets.QDialog):
             if farfield.phi.size > 4:  # full-sphere data -> 3-D balloon
                 tabs.addTab(self._pattern_tab(self._plot_pattern3d),
                             "Pattern 3D")
+            if any(getattr(ff, "has_polarization", False)
+                   for ff in self._farfields):
+                tabs.addTab(self._pattern_tab(self._plot_polarization),
+                            "Polarisation")
             if len(self._farfields) >= 2:
                 # Land every cursor on the starting selection so the plots
                 # open already annotated, not waiting for a first drag.
@@ -2060,6 +2064,93 @@ class SweepResultsDialog(QtWidgets.QDialog):
         )
         ax.set_rmin(max(ff.gain.min(), g - 40.0))
         ax.legend(loc="lower left", fontsize=8)
+        return canvas
+
+    def _plot_polarization(self, ff):
+        """Co/cross-polar, RHCP/LHCP and axial ratio, in the two principal cuts.
+
+        One figure, three panels, no mode switch: the three views answer one
+        question between them (is this antenna radiating the polarisation it
+        was built for, and how cleanly?), and a switch would hide two of the
+        three answers behind a control.
+        """
+        if not getattr(ff, "has_polarization", False):
+            # A swept run can have a frequency with no finite far field (the
+            # deck says so in its log). Say it here too, where the user looks.
+            note = QtWidgets.QLabel(
+                "No polarisation data at {0:.4g} MHz: the solver produced no "
+                "finite far field at this frequency.".format(ff.freq / 1e6))
+            note.setWordWrap(True)
+            note.setAlignment(QtCore.Qt.AlignCenter)
+            return note
+        fig, canvas = self._canvas()
+        # _canvas turns tight_layout on; three panels with legends BELOW the
+        # polar axes need the hand-set margins at the end of this method.
+        fig.set_tight_layout(False)
+        co, cross, ref = ff.co_cross()
+        rh, lh = ff.component_gain("rhcp"), ff.component_gain("lhcp")
+        ar = ff.axial_ratio_db()
+        g_pk, th_pk, ph_pk = ff.peak()
+        i, j = np.unravel_index(int(np.argmax(ff.gain)), ff.gain.shape)
+        # 40 dB under the peak, NOT the total pattern's own minimum: a crossed
+        # dipole's total never drops 3 dB, and a floor taken from it would
+        # clip the cross-polar trace this tab exists to show.
+        floor = g_pk - 40.0
+
+        def cut(arr, phi_deg):
+            # The full circle through the pole: theta 0..180 at phi, then back
+            # up the far side at phi + 180, plotted at negative angles.
+            jj = int(np.argmin(np.abs(ff.phi - phi_deg)))
+            off = np.abs((ff.phi - (phi_deg + 180.0) + 180.0) % 360.0 - 180.0)
+            jo = int(np.argmin(off))
+            if off[jo] > 1.0:
+                # A grid with no column opposite this one (a two-cut pattern):
+                # draw the half that exists rather than borrow a neighbour.
+                return ff.theta, arr[:, jj]
+            ang = np.concatenate([-ff.theta[::-1], ff.theta])
+            return ang, np.concatenate([arr[::-1, jo], arr[:, jj]])
+
+        cuts = ((0.0, "-", "φ=0°"), (90.0, "--", "φ=90°"))
+        for k, (a, b, la, lb, title) in enumerate((
+                (co, cross, "co", "cross", "Co / cross-polar (dBi)"),
+                (rh, lh, "RHCP", "LHCP", "Circular (dBic)"))):
+            ax = fig.add_subplot(1, 3, k + 1, projection="polar")
+            for phi_deg, style, tag in cuts:
+                ang, va = cut(np.maximum(a, floor), phi_deg)
+                _, vb = cut(np.maximum(b, floor), phi_deg)
+                ax.plot(np.deg2rad(ang), va, style, color="C0", linewidth=2,
+                        label="{0}, {1}".format(la, tag))
+                ax.plot(np.deg2rad(ang), vb, style, color="C3", linewidth=1.5,
+                        label="{0}, {1}".format(lb, tag))
+            ax.set_theta_zero_location("N")
+            ax.set_rmin(floor)
+            ax.set_title(title, fontsize=9)
+            ax.tick_params(labelsize=7)
+            ax.legend(loc="lower center", bbox_to_anchor=(0.5, -0.32),
+                      ncol=2, fontsize=7)
+        ax = fig.add_subplot(1, 3, 3)
+        for phi_deg, style, tag in cuts:
+            ang, va = cut(ar, phi_deg)
+            ax.plot(ang, va, style, color="C2", linewidth=2, label=tag)
+        ax.axhline(3.0, color="#888888", linewidth=0.8, linestyle=":")
+        ax.set_xlim(-180.0, 180.0)
+        ax.set_ylim(0.0, 40.0)
+        ax.set_xlabel("θ (deg)", fontsize=8)
+        ax.set_title("Axial ratio (dB) — 0 = circular", fontsize=9)
+        ax.tick_params(labelsize=7)
+        ax.grid(True, alpha=0.3)
+        ax.legend(loc="upper center", ncol=2, fontsize=7)
+        capped = ar[i, j] >= AXIAL_RATIO_CAP_DB
+        fig.suptitle(
+            "{0:.3f} GHz — at the peak (θ={1:.0f}° φ={2:.0f}°): {3}\n"
+            "cross-polar {4:.1f} dB below  ·  RHCP {5:.2f} / LHCP {6:.2f} dBic"
+            "  ·  axial ratio {7}{8:.1f} dB ({9})".format(
+                ff.freq / 1e9, th_pk, ph_pk, ref, co[i, j] - cross[i, j],
+                rh[i, j], lh[i, j], "≥ " if capped else "", ar[i, j],
+                "linear" if capped else ff.sense(i, j)),
+            fontsize=9)
+        fig.subplots_adjust(left=0.04, right=0.98, top=0.8, bottom=0.2,
+                            wspace=0.3)
         return canvas
 
     # -- export ---------------------------------------------------------------

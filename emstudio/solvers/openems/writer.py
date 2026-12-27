@@ -4095,6 +4095,34 @@ def write_deck(analysis, solver, workdir, excite_port=None):
         w(" _stem = 'farfield_port_{0}' + ('_%d' % _k if len(ff_idx) > 1 else '')".format(excited["nr"]))
         w(" np.savetxt(os.path.join(sim_path, _stem + '.csv'), np.asarray(ff_rows),")
         w("            delimiter=',', header='freq_hz,theta_deg,phi_deg,gain_dbi', comments='')")
+        # POLARISATION (2026-12-27). nf2ff has always returned the two complex
+        # transverse components; until now only their combined magnitude was
+        # kept, so a circular patch and a linear one drew the same plot and
+        # nothing could show an axial ratio or a cross-polar level.
+        # ⛳ A SECOND FILE, not more columns: the four-column pattern CSV is a
+        # contract (post.farfield.load_csv, NEC2's save_csv, every run folder
+        # already on a user's disk).
+        # ⛳ Scaled so |E_theta|^2 + |E_phi|^2 IS the linear gain written just
+        # above (same Dmax, same eta_db): a component's squared magnitude is
+        # its partial gain, and the two files cannot be normalised apart.
+        # ⚠ Skipped, loudly, when the numbers are not finite (no directivity at
+        # this frequency): a file of NaN would load as a pattern with holes.
+        w(" _amp = 10.0**((Dmax_dbi + eta_db)/20.0) / np.max(ff.E_norm[_k])")
+        w(" _eth = np.asarray(ff.E_theta[_k]) * _amp")
+        w(" _eph = np.asarray(ff.E_phi[_k]) * _amp")
+        w(" _pstem = 'farfield_pol_port_{0}' + ('_%d' % _k if len(ff_idx) > 1 else '')".format(excited["nr"]))
+        w(" if np.all(np.isfinite(_eth)) and np.all(np.isfinite(_eph)):")
+        w("     pol_rows = []")
+        w("     for i_t, th in enumerate(theta):")
+        w("         for i_p, ph in enumerate(phi):")
+        w("             pol_rows.append((f_ff, th, ph, _eth[i_t, i_p].real, _eth[i_t, i_p].imag,")
+        w("                              _eph[i_t, i_p].real, _eph[i_t, i_p].imag))")
+        w("     np.savetxt(os.path.join(sim_path, _pstem + '.csv'), np.asarray(pol_rows),")
+        w("                delimiter=',', comments='',")
+        w("                header='freq_hz,theta_deg,phi_deg,re_e_theta,im_e_theta,re_e_phi,im_e_phi')")
+        w(" else:")
+        w("     print('EMStudio: NOTE - no polarisation components at %.4g Hz "
+          "(the far field is not finite there).' % f_ff)")
         w(" _meta_rows.append((f_ff, Dmax_dbi, eta, p_acc, p_rad, acc))")
         w(" print('EMStudio: far field at %.4g Hz, D = %.2f dBi, eta_rad = %.1f %%, "
           "G = %.2f dBi' % (f_ff, Dmax_dbi, 100.0*eta, Dmax_dbi + eta_db))")
@@ -4126,6 +4154,11 @@ def write_deck(analysis, solver, workdir, excite_port=None):
         w("    _default_k = len(ff_idx) // 2")
         w("    _sh.copyfile(os.path.join(sim_path, 'farfield_port_{0}_%d.csv' % _default_k),".format(excited["nr"]))
         w("                 os.path.join(sim_path, 'farfield_port_{0}.csv'))".format(excited["nr"]))
+        # The components travel with their pattern, under the same pair of
+        # names — when that frequency has any (see the finite guard above).
+        w("    _pol_k = os.path.join(sim_path, 'farfield_pol_port_{0}_%d.csv' % _default_k)".format(excited["nr"]))
+        w("    if os.path.isfile(_pol_k):")
+        w("        _sh.copyfile(_pol_k, os.path.join(sim_path, 'farfield_pol_port_{0}.csv'))".format(excited["nr"]))
         w("    print('EMStudio: %d patterns; the reported one is %.4g Hz'"
           " % (len(ff_idx), f[ff_idx[_default_k]]))")
     if nf_plane in ("XY", "XZ", "YZ"):
