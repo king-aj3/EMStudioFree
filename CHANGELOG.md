@@ -15,6 +15,68 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 > next entry was written straight under the heading). It is the release safety
 > net; put it back rather than letting it go.
 
+### Fixed — a frozen script fingerprint the polarisation change had moved
+
+- `tests/validation/lumped_load_openems.py` holds the patch template's
+  openEMS script to a fixed fingerprint, so that a document with no load
+  never changes by a byte. The polarisation outputs below add 18 lines to
+  every openEMS script with a far field, and that check failed on the next
+  full battery run (128 of 129 gates passed). Re-pinned, with the proof
+  beside the new value: the tree before the change still writes the old
+  fingerprint, the new one is identical under FreeCAD 26.3 and 0.21.2, and
+  the two scripts differ by 18 added lines and none removed.
+
+### Changed — Solver Setup builds openEMS on macOS with a recipe that was measured there
+
+- **What a Mac got before.** The openEMS row checked a Mac against the Linux
+  prerequisites and its Build… button ran the Linux recipe. That had never
+  been run on a Mac, and could not have worked: the Boost row asked for
+  `libboost_system`, which current Boost (1.92) no longer ships, so the row
+  read MISSING with Boost fully installed and Build… could not be pressed.
+  It also asked for VTK and CGAL (VTK alone is about 3.5 GB) and ran
+  `update_openEMS.sh`, which on macOS builds TinyXML from patches it
+  downloads from third-party sites.
+- **What it does now.** A Mac has its own prerequisite list (the Xcode
+  command-line tools, `cmake`, `git`, `hdf5`, `boost`, `python@3.12`) and its
+  own five-step plan: fetch TinyXML v1 2.6.2, **refuse it unless its SHA-256
+  matches**, compile it into `~/opt/openEMS`; make a Python 3.12 venv beside
+  the program; clone openEMS-Project; build it with the geometry viewer off;
+  build the Python modules. No `sudo`. Every step stops on its first error.
+- **Pressing Build… again repairs a damaged install.** Each of these was
+  produced on the Mac and then built over, successfully: a venv with a
+  python and no pip; a corrupt TinyXML download; a clone five commits behind
+  with two submodules never fetched; the installed program deleted with the
+  build folder kept (the build system's own "installed" stamps made a plain
+  re-run do nothing — a missing program now forces a clean rebuild); and
+  everything deleted. An existing clone is fast-forwarded, because the
+  "no VTK, no CGAL" property belongs to current upstream: a clone from June
+  2026 still required both.
+- The Xcode command-line tools are checked with `xcode-select -p`. A test for
+  `clang++` could never read "missing": macOS ships it as a stub.
+- Solver Setup's row names a missing prerequisite that has no formula (it
+  used to show "needs packages first:" with nothing after it), and the
+  disabled Build… button's tooltip no longer mentions sudo on a Mac.
+- **Measured.** On an Apple-silicon Mac (macOS 26) with VTK and CGAL removed
+  and no openEMS present, started from an environment with no Homebrew on its
+  `PATH` (what FreeCAD gets when opened from the Finder): 110 seconds, and
+  openEMS v0.37.0-137 and its Python are detected with no setting made.
+  `polarization_openems` (16 of 16) and `patch_openems` (25 of 25) pass on
+  that build. Nothing built links VTK or CGAL.
+- **Finder PATH.** A "bin" prerequisite is now also looked for in Homebrew's
+  two bin folders on a Mac, and the Mac plan puts them on its own `PATH`.
+  Before, `cmake` installed a minute earlier could read as missing.
+- Linux and Windows are untouched: the Linux plan and prerequisite list are
+  the same (their unused `brew=` names for VTK, CGAL and TinyXML are gone),
+  and smoke asserts both.
+- `tests/smoke.py` pins the Mac plan (its prerequisites, the absence of
+  `update_openEMS.sh`, VTK and CGAL, the pinned SHA-256, `set -e` and the
+  Homebrew `PATH` on every step). Three mutants each fail it: the Mac plan
+  not preferred, the Mac prerequisites not used, the SHA-256 check removed.
+- The audit of this change (one round) found no fault on the supported path
+  and five things fixed above: the stale-clone failure, the two
+  not-re-runnable states, the Xcode check, the empty row text.
+- ⚠ An Intel Mac is untested. TinyXML is the unpatched 2.6.2 release.
+
 ### Added — the Polarisation tab on NEC-2 and Palace runs; tutorial 41
 
 - **NEC-2.** The radiation-pattern block prints E(THETA) and E(PHI),
@@ -63,9 +125,8 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   Apple-silicon Mac (TinyXML v1 from its 2.6.2 release, SHA-256 quoted; the
   CMake superbuild with the viewer off; `scripts/build_python.sh`), with
   `polarization_openems` and `patch_openems` passing there. The Solver Setup
-  hint and the README now point at it. ⚠ Solver Setup's own macOS Build…
-  plan and brew line still carry the older recipe, which has never been run
-  on a Mac; changing them is left for a decision.
+  hint and the README now point at it. (Solver Setup's own Build… plan
+  followed: see the entry above.)
 - The one review round: no fault found in the NEC-2 or Palace maths. Fixed
   from it: the NEC-2 pattern parse made a second pass over every row (a
   201-frequency sweep parsed 80 % slower), now one pass; a component file

@@ -2899,8 +2899,11 @@ def _install_text_platform_segregation_checks():
         real_prereqs = solvers.check_prereqs
         real_detect_p = solvers.detect_all
         try:
-            vtk = [p for p in solvers.BACKENDS["openems"].prerequisites
-                   if p.brew == "vtk"][0]
+            # (Named ``vtk`` for the formula this check used until 2026-12-27,
+            # when openEMS's Mac build stopped needing VTK; any one prereq
+            # with a formula serves, and HDF5 is one the Mac build keeps.)
+            vtk = [p for p in solvers.BACKENDS["openems"].mac_prerequisites
+                   if p.brew == "hdf5"][0]
             solvers.check_prereqs = lambda b: [(vtk, False)]
             # exactly one missing backend, and one with no brew_package of its
             # own, so the only formula in the line comes from the prereq
@@ -2909,13 +2912,55 @@ def _install_text_platform_segregation_checks():
             solvers.detect_all = lambda: {
                 "openems": solvers.SolverInfo(solvers.BACKENDS["openems"], "")}
             forced = solvers.install_plan()
-            assert forced["brew_line"] == "brew install vtk", (
+            assert forced["brew_line"] == "brew install hdf5", (
                 "macOS must roll missing prerequisites into ONE brew command, got: %r"
                 % forced["brew_line"])
             assert forced["apt_line"] == "", "still no apt on macOS"
         finally:
             solvers.check_prereqs = real_prereqs
             solvers.detect_all = real_detect_p
+
+        # openEMS ON A MAC IS ITS OWN BUILD (2026-12-27). Until then a Mac got
+        # the Linux recipe with brew swapped in: a Boost row no Mac could
+        # satisfy (libboost_system no longer exists), VTK and CGAL the build
+        # never links, and update_openEMS.sh, which fetches third-party
+        # patches. Measured on Apple silicon; pinned here so it cannot drift
+        # back. (Still inside the faked-macOS block.)
+        oems = solvers.BACKENDS["openems"]
+        mac_names = [p.name for p, _ok in solvers.check_prereqs(oems)]
+        assert mac_names == [p.name for p in oems.mac_prerequisites] and mac_names, \
+            "macOS must check openEMS against its OWN prerequisites: %r" % mac_names
+        mac_brew = " ".join(p.brew for p in oems.mac_prerequisites).split()
+        assert mac_brew == ["cmake", "git", "hdf5", "boost", "python@3.12"], mac_brew
+        assert not {"vtk", "cgal", "gmp"} & set(mac_brew), \
+            "the Mac build of openEMS needs neither VTK nor CGAL"
+        assert not any(p.token == "boost_system" for p in oems.mac_prerequisites), \
+            "Boost 1.92 has no libboost_system: this row can never be satisfied on a Mac"
+        mplan = solvers.build_plan("openems")
+        assert mplan is solvers.MAC_BUILD_PLANS["openems"], \
+            "macOS must be offered the measured Mac plan for openEMS"
+        mtext = " ".join(" ".join(cmd) for _d, cmd in mplan["steps"])
+        assert "update_openEMS" not in mtext, \
+            "the Mac plan must not run update_openEMS.sh (third-party patch downloads)"
+        assert "-DBUILD_APPCSXCAD=NO" in mtext and "build_python.sh" in mtext
+        assert solvers._TINYXML_SHA256 in mtext and "shasum -a 256 -c" in mtext, \
+            "the TinyXML download must be checked against its pinned SHA-256"
+        assert len(solvers._TINYXML_SHA256) == 64
+        for _d, cmd in mplan["steps"]:
+            assert cmd[:2] == ["bash", "-c"] and solvers._MAC_PATH in cmd[2] \
+                and cmd[2].startswith("set -e; "), \
+                "every Mac step: stop on the first error, Homebrew on PATH: %r" % _d
+        ohint = solvers.install_hint(oems)
+        assert "update_openEMS" not in ohint and "brew install cmake git hdf5 " \
+            "boost python@3.12" in ohint, \
+            "the macOS openEMS hint must describe the measured recipe: " + ohint
+        assert "USER_MANUAL" in ohint and "python@3.12" in ohint
+        # ...and the Linux plan is untouched by any of it.
+        ltext = " ".join(" ".join(cmd) for _d, cmd in
+                         solvers.BUILD_PLANS["openems"]["steps"])
+        assert "update_openEMS.sh ~/opt/openEMS --python" in ltext
+        assert [p.token for p in oems.prerequisites if p.kind == "lib"] == \
+            ["hdf5", "vtkCommonCore", "boost_system", "gmp", "tinyxml"]
 
         assert (not plan["brew_line"]) or plan["brew_line"].startswith("brew install"), \
             "a non-empty brew line must be a brew command: " + plan["brew_line"]
@@ -3061,7 +3106,7 @@ def _install_text_platform_segregation_checks():
         named = set()
         for b in solvers.BACKENDS.values():
             named.update(b.brew_package.split())
-            for pq in b.prerequisites:
+            for pq in tuple(b.prerequisites) + tuple(b.mac_prerequisites):
                 named.update(pq.brew.split())
         unverified = named - solvers.VERIFIED_BREW_FORMULAE
         assert not unverified, (

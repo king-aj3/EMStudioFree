@@ -230,8 +230,22 @@ FROZEN_V1140 = {
     # without a far field byte-identical (PROJECT_MEMORY 2026-11-08). The
     # dipole has no far field and keeps v1.14.0's hash. Measured twice, in
     # two folders: the hash does not depend on the path.
-    "patch_template": "e3978f62c7a0ecc98b8ff0e3bad6772b"
-                      "6f7ae9bc77846cabf51e5f6eea1a3b4e",
+    # (That 2026-11-08 value, e3978f62…1a3b4e, stood until 2026-12-27.)
+    # ⚠ RE-PINNED AGAIN 2026-12-27, deliberately, from e3978f62…1a3b4e: the
+    # polarisation outputs (the deck also writes farfield_pol_port_<n>.csv)
+    # added 18 lines to every openEMS deck WITH A FAR FIELD and removed
+    # none. Proved three ways: tools/deck_snapshot.py (12 of 14 openEMS cases
+    # moved, all by the same 18 lines; everything else byte-identical —
+    # build-logs/polarization-2026-12-27/); the tree BEFORE that change still
+    # writes e3978f62… for this template; and a diff of the two decks is 18
+    # added, 0 removed. The new hash is the same under FreeCAD 26.3 and
+    # 0.21.2, in two folders.
+    # ⚠ It was caught LATE: the change was pushed on the strength of the
+    # affected gates and the FAST tier, and only the next full --all run
+    # (build-logs/full-battery-2026-12-27/, 128 ok / 1 failed — this check)
+    # reached this pin. A deck change needs this gate run before the push.
+    "patch_template": "1c169f9912e09eb5a0204d7c74319d0a"
+                      "dd406b9b5d28886a9fe97eae80fcafc2",
 }
 
 

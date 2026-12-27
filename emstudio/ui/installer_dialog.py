@@ -432,10 +432,13 @@ class SolverInstallerDialog(QtWidgets.QDialog):
                 detail = solvers.WINDOWS_HINTS.get(b.key, b.homepage)
             elif miss and not miss["prereqs_ok"]:
                 _mac = solvers._is_mac()
+                # On a Mac a missing prerequisite with no formula (the Xcode
+                # command-line tools) is shown by NAME; it used to vanish and
+                # leave "needs packages first: " with nothing after it.
                 detail = "needs packages first: " + ", ".join(
-                    (p.brew if _mac else p.apt)
+                    ((p.brew or p.name) if _mac else p.apt)
                     for p in miss["missing_prereqs"]
-                    if (p.brew if _mac else p.apt))
+                    if ((p.brew or p.name) if _mac else p.apt))
             elif solvers._is_mac():
                 detail = solvers.MACOS_HINTS.get(b.key, b.homepage)
             elif b.apt_package and not b.source_build:
@@ -480,9 +483,12 @@ class SolverInstallerDialog(QtWidgets.QDialog):
                                "streams below.".format(bplan["estimate"]))
                 if miss and not miss["prereqs_ok"]:
                     btn.setEnabled(False)
-                    btn.setToolTip("Install the sudo-step packages first, then "
-                                   "Re-detect — the build is preflighted so it "
-                                   "will not fail mid-compile.")
+                    btn.setToolTip(
+                        ("Install what this row names first, then Re-detect"
+                         if solvers._is_mac() else
+                         "Install the sudo-step packages first, then Re-detect")
+                        + " — the build is preflighted so it will not fail "
+                          "mid-compile.")
                 btn.clicked.connect(lambda _=False, key=b.key: self._build(key))
                 self.table.setCellWidget(i, 3, btn)
                 enter_keys.guard(self)    # a cell widget reaches the dialog as no event: read again

@@ -80,6 +80,14 @@ MACOS_PROBE_DIRS = (
 )
 
 
+#: Homebrew's two bin folders (not MacPorts': the Mac build recipes name brew
+#: formulae). check_prereqs looks here for a "bin" prerequisite, and
+#: _MAC_PATH puts them first for every step of a Mac build plan — the same
+#: Finder-PATH problem, at build time.
+_MAC_BREW_BINS = MACOS_PROBE_DIRS[:2]
+_MAC_PATH = 'export PATH="{0}:$PATH"; '.format(":".join(_MAC_BREW_BINS))
+
+
 def _platform_dirs():
     """Extra probe directories that apply to every backend on this platform."""
     return MACOS_PROBE_DIRS if _is_mac() else ()
@@ -208,6 +216,7 @@ class Prereq:
       * ``bin``  — an executable on PATH (``token`` = program name).
       * ``lib``  — a shared library (``token`` = library stem, e.g. ``openblas``).
       * ``pip``  — an importable python module (``token`` = module name).
+      * ``xcode`` — macOS only: the Xcode command-line tools are installed.
     ``apt`` is the Debian/Ubuntu/Mint package that provides it, ``brew`` the
     Homebrew formula; ``why`` explains the failure it prevents (these are the
     install pitfalls learned the hard way). Leave ``brew`` empty when no
@@ -245,6 +254,12 @@ class Backend:
     prerequisites: tuple = ()
     # True when there is no distro package — the backend is built from source.
     source_build: bool = False
+    # macOS ONLY, and only where the Mac build is a DIFFERENT build: when
+    # non-empty these REPLACE ``prerequisites`` on a Mac (check_prereqs). A
+    # second list rather than a platform flag per entry, because for openEMS
+    # the two builds share almost nothing — the Linux one needs VTK, CGAL and
+    # a packaged TinyXML; the measured Mac one needs none of the three.
+    mac_prerequisites: tuple = ()
 
 
 @dataclass
@@ -342,17 +357,38 @@ BACKENDS = {
             Prereq("CMake", "bin", "cmake", "cmake", brew="cmake"),
             Prereq("git", "bin", "git", "git", brew="git"),
             Prereq("HDF5 dev", "lib", "hdf5", "libhdf5-dev", brew="hdf5"),
-            Prereq("VTK 9 dev", "lib", "vtkCommonCore", "libvtk9-dev", brew="vtk"),
+            # No ``brew=`` on the next three since 2026-12-27: this list is the
+            # LINUX build's. A Mac uses mac_prerequisites below, which needs
+            # neither VTK nor CGAL and builds TinyXML itself.
+            Prereq("VTK 9 dev", "lib", "vtkCommonCore", "libvtk9-dev"),
             Prereq("Boost dev", "lib", "boost_system", "libboost-all-dev", brew="boost"),
-            Prereq("CGAL dev", "lib", "gmp", "libcgal-dev libgmp-dev", brew="cgal gmp"),
-            # NO brew formula: homebrew-core dropped TinyXML v1 and carries only
-            # tinyxml2, which is a DIFFERENT API — openEMS wants v1, so naming
-            # tinyxml2 here would produce a build that fails later and further in.
-            Prereq("TinyXML dev", "lib", "tinyxml", "libtinyxml-dev",
-                   why="macOS: not in homebrew-core (only tinyxml2, a different "
-                       "API) — build TinyXML v1 from source or use a tap"),
+            Prereq("CGAL dev", "lib", "gmp", "libcgal-dev libgmp-dev"),
+            Prereq("TinyXML dev", "lib", "tinyxml", "libtinyxml-dev"),
             Prereq("python venv", "bin", "python3", "python3-venv python3-setuptools cython3",
                    "PEP 668: python modules must install into a venv on Ubuntu 24.04+"),
+        ),
+        # THE MAC BUILD, as measured (MAC_BUILD_PLANS["openems"]). Until
+        # 2026-12-27 a Mac was checked against the Linux list above, and three
+        # of its rows could never be satisfied there or were never needed:
+        #   * "boost_system" — Boost 1.92 ships no libboost_system at all (it
+        #     is header-only now), so the row read MISSING on a Mac with Boost
+        #     fully installed and the Build… button could not be pressed;
+        #   * VTK and CGAL — the finished Mac build links neither (read off
+        #     it with otool), and VTK alone drags in about 3.5 GB;
+        #   * TinyXML — not in homebrew-core; the plan builds it.
+        # python3.12 by name, not python3: Apple's own python3 is 3.9, and
+        # the build was measured on Homebrew's 3.12.
+        mac_prerequisites=(
+            # kind "xcode", not ("bin", "clang++"): macOS ships /usr/bin/clang++
+            # and /usr/bin/git as STUBS that exist with no tools installed, so
+            # a which() test could never read "missing" (audit, 2026-12-27).
+            Prereq("Xcode command-line tools (xcode-select --install)",
+                   "xcode", "xcode-select"),
+            Prereq("CMake", "bin", "cmake", brew="cmake"),
+            Prereq("git", "bin", "git", brew="git"),
+            Prereq("HDF5", "lib", "hdf5", brew="hdf5"),
+            Prereq("Boost", "lib", "boost_thread", brew="boost"),
+            Prereq("Python 3.12", "bin", "python3.12", brew="python@3.12"),
         ),
     ),
     "nec2": Backend(
@@ -1895,14 +1931,33 @@ def check_prereqs(backend):
     always report ok=True — they are surfaced as notes, not blockers.
     """
     results = []
-    for p in backend.prerequisites:
+    prereqs = backend.prerequisites
+    if _is_mac() and backend.mac_prerequisites:
+        prereqs = backend.mac_prerequisites
+    for p in prereqs:
         if not p.apt and p.why:
             results.append((p, True))  # advisory note
             continue
         if p.kind == "bin":
-            ok = shutil.which(p.token) is not None
+            # ⚠ On a Mac, ALSO Homebrew's own bin folders. FreeCAD started
+            # from the Finder inherits launchd's PATH, which has neither
+            # /opt/homebrew/bin nor /usr/local/bin in it, so `which cmake`
+            # answers "missing" for a cmake brew installed a minute ago. The
+            # build steps put the same folders on their PATH (_MAC_PATH).
+            ok = shutil.which(p.token) is not None or any(
+                os.path.isfile(os.path.join(d, p.token))
+                for d in _MAC_BREW_BINS if _is_mac())
         elif p.kind == "lib":
             ok = _lib_present(p.token)
+        elif p.kind == "xcode":
+            # `xcode-select -p` prints the active developer directory and
+            # exits 0 only when one is installed (2 otherwise).
+            try:
+                ok = subprocess.run(
+                    ["xcode-select", "-p"], capture_output=True, timeout=10,
+                    creationflags=procutil.CREATE_NO_WINDOW).returncode == 0
+            except Exception:
+                ok = False
         elif p.kind == "pip":
             try:
                 __import__(p.token)
@@ -2169,6 +2224,8 @@ def install_plan():
 VERIFIED_BREW_FORMULAE = {
     "gmsh", "cmake", "git", "hdf5", "vtk", "boost", "cgal", "gmp",
     "open-mpi", "openblas", "gcc",
+    # formulae.brew.sh/api/formula/python@3.12.json -> 200, 2026-12-27
+    "python@3.12",
 }
 
 #: The apt half of the same allow-list, and it was MISSING until 2026-08-29 —
@@ -2205,23 +2262,24 @@ VERIFIED_APT_PACKAGES = {
 # formula at all, and inventing one is how a user ends up with a command that
 # fails and guidance they stop believing.
 MACOS_HINTS = {
-    # ⚠ The recipe in this hint (and the one the Build… button and the
-    # prerequisite rows above still carry) is the Linux recipe with brew
-    # swapped in and HAS NEVER BEEN RUN ON A MAC. A different route was
-    # measured to work on Apple silicon on 2026-12-27 and is written out in
-    # USER_MANUAL.md (*openEMS on macOS*); this text now points there.
-    # Moving the Build… plan and the prerequisites to that route is a change
-    # to what Solver Setup DOES on a Mac, and waits on the owner's decision.
-    "openems": "No Homebrew formula. Build from source: xcode-select --install, then "
-               "brew install cmake hdf5 vtk boost cgal gmp  (TinyXML v1 is NOT in "
-               "homebrew-core — only tinyxml2, a different API — so build it from "
-               "source or use a tap), then git clone "
-               "--recursive https://github.com/thliebig/openEMS-Project.git && "
-               "./update_openEMS.sh ~/opt/openEMS --python  — NOT yet run on a "
-               "Mac by this project. A route that WAS measured to work on "
-               "Apple silicon (no update_openEMS.sh, no vtk or cgal) is "
-               "written out command by command in USER_MANUAL.md, section "
-               "'openEMS on macOS'.",
+    # Since 2026-12-27 this describes the MEASURED Mac build, the one the
+    # Build… button runs (MAC_BUILD_PLANS["openems"]) and USER_MANUAL.md
+    # writes out command by command. Before that it was the Linux recipe
+    # with brew swapped in, which had never been run on a Mac.
+    # ⚠ The smoke test refuses the bare formula-like word for TinyXML in this
+    # text (it is not in homebrew-core); "TinyXML" is prose and passes.
+    "openems": "No Homebrew formula: a source build, and the Build… button "
+               "runs it (about 2 minutes, no sudo, into ~/opt/openEMS). "
+               "First: xcode-select --install, then brew install cmake git "
+               "hdf5 boost python@3.12. The build fetches TinyXML v1 (2.6.2; "
+               "homebrew-core has only the different-API version 2), checks "
+               "its SHA-256 and compiles it into ~/opt/openEMS, makes a "
+               "Python 3.12 venv beside the program, clones "
+               "https://github.com/thliebig/openEMS-Project.git and builds "
+               "it with the geometry viewer off (so neither VTK nor CGAL is "
+               "needed), then builds the Python modules into the venv. The "
+               "same commands, to run by hand, are in USER_MANUAL.md, "
+               "section 'openEMS on macOS'.",
     "nec2": "No Homebrew formula in homebrew-core for ANY NEC engine (checked: "
             "nec2c, necpp, opennec, xnec2c — none exist). Two engines work, and "
             "EMStudio reads both. nec2++ (necpp) is the better-maintained one and "
@@ -3479,6 +3537,117 @@ def install_hint(backend):
 
 _HOME = os.path.expanduser("~")
 
+#: openEMS's Mac build keeps TinyXML v1 here until it is compiled.
+_TINYXML_URL = ("https://downloads.sourceforge.net/project/tinyxml/tinyxml/"
+                "2.6.2/tinyxml_2_6_2.tar.gz")
+#: SHA-256 of that tarball — the figure openEMS's own build script pins, and
+#: the one measured on the download of 2026-12-27. The step REFUSES any other.
+_TINYXML_SHA256 = ("15bdfdcec58a7da30adc87ac2b078e4417dbe539"
+                   "2f3afb719f9ba6d062645593")
+
+#: Builds that are a DIFFERENT recipe on a Mac. build_plan() prefers an entry
+#: here over BUILD_PLANS on macOS.
+#:
+#: openEMS — MEASURED on Apple silicon, macOS 26, 2026-12-27, twice: by hand,
+#: and then by this plan through run_build() on a Mac with VTK and CGAL
+#: removed and no ~/opt/openEMS. What differs from the Linux recipe, and why:
+#:   * NOT ./update_openEMS.sh. On macOS that script builds TinyXML itself
+#:     from patches it downloads from third-party sites; its two real steps
+#:     (the CMake superbuild, scripts/build_python.sh) are run directly.
+#:   * -DBUILD_APPCSXCAD=NO: the geometry viewer wants Qt; a solver does not,
+#:     and without it nothing links VTK or CGAL.
+#:   * TinyXML v1 (2.6.2, not in homebrew-core) is compiled INTO the openEMS
+#:     prefix with -DTIXML_USE_STL, where CMake and the Python build find it
+#:     with no extra flag. The header gets the define prepended, because
+#:     CSXCAD includes it without one and the two must agree on the ABI.
+#:   * A retry resumes: a finished TinyXML is kept, a half-made venv or a
+#:     half-fetched tarball is rebuilt, an existing clone is updated.
+#: ⚠ The unpatched 2.6.2 release: EMStudio only hands it files EMStudio wrote.
+MAC_BUILD_PLANS = {
+    "openems": {
+        "estimate": "about 2 min on an M1 (measured 110 s; longer the first "
+                    "time, while pip downloads)",
+        "prefix": os.path.join(_HOME, "opt", "openEMS"),
+        "steps": [
+            ("fetch TinyXML v1 (checked against its SHA-256) and build it "
+             "into ~/opt/openEMS",
+             ["bash", "-c",
+              "set -e; " + _MAC_PATH +
+              'P="$HOME/opt/openEMS"; D="$HOME/opt/src-dl/tinyxml"; '
+              'mkdir -p "$P/lib" "$P/include" "$D"; cd "$D"; '
+              'test -f "$P/lib/libtinyxml.dylib" -a -f "$P/include/tinyxml.h" && '
+              "{{ echo 'TinyXML already built'; exit 0; }}; "
+              # Always a fresh download: a tarball left by an interrupted run
+              # fails the checksum below, and this step would then fail forever.
+              "rm -rf tinyxml tinyxml_2_6_2.tar.gz; "
+              "curl -fsSL -o tinyxml_2_6_2.tar.gz {url}; "
+              "echo '{sha}  tinyxml_2_6_2.tar.gz' | shasum -a 256 -c -; "
+              "tar -xzf tinyxml_2_6_2.tar.gz; cd tinyxml; "
+              "clang++ -O2 -fPIC -DTIXML_USE_STL -dynamiclib "
+              '-install_name "$P/lib/libtinyxml.dylib" -current_version 2.6.2 '
+              '-compatibility_version 2.6.0 -o "$P/lib/libtinyxml.dylib" '
+              "tinyxml.cpp tinyxmlparser.cpp tinyxmlerror.cpp; "
+              "(echo '#ifndef TIXML_USE_STL'; echo '#define TIXML_USE_STL'; "
+              "echo '#endif'; cat tinyxml.h) > \"$P/include/tinyxml.h\"".format(
+                  url=_TINYXML_URL, sha=_TINYXML_SHA256)]),
+            # A venv is kept only if it is COMPLETE and recent enough: one
+            # interrupted before pip landed has a python and no pip (every
+            # retry then died at pip), and one made by Apple's python 3.9 was
+            # reused in silence (audit, 2026-12-27). Anything else is rebuilt;
+            # it lives inside our own prefix and holds nothing of the user's.
+            ("create the python venv beside the program (Homebrew python 3.12)",
+             ["bash", "-c",
+              "set -e; " + _MAC_PATH +
+              'P="$HOME/opt/openEMS"; '
+              'if ! {{ test -x "$P/venv/bin/pip" && "$P/venv/bin/python" -c '
+              "'import sys; sys.exit(sys.version_info[:2] < (3, 10))'; }}; then "
+              'rm -rf "$P/venv"; python3.12 -m venv "$P/venv"; fi; '
+              '"$P/venv/bin/pip" install --upgrade pip; '
+              '"$P/venv/bin/pip" install cython numpy h5py setuptools matplotlib'.format()]),
+            # ⚠ AN EXISTING CLONE IS BROUGHT UP TO DATE, not trusted. "No VTK,
+            # no CGAL" is a property of upstream at v0.37.0-137, not of this
+            # recipe: a clone from June 2026 (v0.37.0-rc1) still has
+            # find_package(CGAL REQUIRED) and find_package(VTK REQUIRED), and
+            # -DBUILD_APPCSXCAD=NO does not skip them (audit, 2026-12-27). A
+            # pull that cannot fast-forward (local edits) is reported and the
+            # clone left alone; the submodule update also repairs a recursive
+            # clone whose submodule fetch was interrupted.
+            ("clone openEMS-Project, or bring an existing clone up to date",
+             ["bash", "-c",
+              "set -e; " + _MAC_PATH +
+              'S="$HOME/opt/openEMS-Project"; '
+              'if test -d "$S/.git"; then git -C "$S" pull --ff-only || '
+              "echo 'EMStudio: could not fast-forward the existing clone; "
+              "building it as it is'; "
+              'else rm -rf "$S"; git clone --recursive '
+              'https://github.com/thliebig/openEMS-Project.git "$S"; fi; '
+              'git -C "$S" submodule update --init --recursive'.format()]),
+            # ⚠ NO PROGRAM = NO TRUST IN THE BUILD FOLDER. The superbuild
+            # records "installed" in its own stamps; with ~/opt/openEMS
+            # deleted and ~/opt/openEMS-build kept (the natural way to "start
+            # over") make did nothing and the run ended with no program —
+            # measured 2026-12-27. The C++ build is under a minute, so a
+            # missing program costs a clean rebuild rather than a diagnosis.
+            ("build openEMS (CMake superbuild, viewer off)",
+             ["bash", "-c",
+              "set -e; " + _MAC_PATH +
+              'source "$HOME/opt/openEMS/venv/bin/activate"; '
+              'test -x "$HOME/opt/openEMS/bin/openEMS" || '
+              'rm -rf "$HOME/opt/openEMS-build"; '
+              'mkdir -p "$HOME/opt/openEMS-build"; cd "$HOME/opt/openEMS-build"; '
+              'cmake "$HOME/opt/openEMS-Project" -DBUILD_APPCSXCAD=NO '
+              '-DCMAKE_INSTALL_PREFIX="$HOME/opt/openEMS"; '
+              "make -j $(sysctl -n hw.ncpu)"]),
+            ("build the python modules into the venv",
+             ["bash", "-c",
+              "set -e; " + _MAC_PATH +
+              'source "$HOME/opt/openEMS/venv/bin/activate"; '
+              'cd "$HOME/opt/openEMS-Project"; '
+              './scripts/build_python.sh --cpp-install-dir "$HOME/opt/openEMS"']),
+        ],
+    },
+}
+
 BUILD_PLANS = {
     "openems": {
         "estimate": "15–60 min (large C++ build; all cores)",
@@ -3597,6 +3766,8 @@ def build_plan(key):
     offers_build = backend.source_build or (_is_mac() and not backend.brew_package)
     if not offers_build:
         return None
+    if _is_mac() and key in MAC_BUILD_PLANS:
+        return MAC_BUILD_PLANS[key]
     return BUILD_PLANS.get(key)
 
 

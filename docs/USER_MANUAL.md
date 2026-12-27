@@ -106,64 +106,85 @@ You can start with only NEC2 installed — the dipole tutorial needs nothing els
 
 ### openEMS on macOS
 
-There is no Homebrew formula for openEMS, so it is a source build. These are
-the commands that worked on an Apple-silicon Mac (macOS 26, openEMS
-v0.37.0-137, 2026-12-27; an Intel Mac is untested): no `sudo`, everything
-under `~/opt/openEMS`, which is where EMStudio looks.
+There is no Homebrew formula for openEMS, so it is a source build — a short
+one. **Setup ▸ Detect / Install Solvers ▸ Build…** on the openEMS row runs it
+for you: no `sudo`, everything under `~/opt/openEMS`, which is where EMStudio
+looks. Measured on an Apple-silicon Mac (macOS 26, openEMS v0.37.0-137,
+2026-12-27; an Intel Mac is untested): **110 seconds** from nothing to a
+detected openEMS.
+
+Before pressing Build…, the row must show its prerequisites present:
 
 ```bash
 xcode-select --install          # once, if the command-line tools are missing
-brew install cmake hdf5 boost python@3.12
+brew install cmake git hdf5 boost python@3.12
+```
+
+Build… then runs the five steps below. They are also the commands to type if
+you would rather do it by hand:
+
+```bash
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 P=$HOME/opt/openEMS; mkdir -p $P/lib $P/include ~/opt/src-dl/tinyxml
 cd ~/opt/src-dl/tinyxml
 
-# TinyXML v1 is not in homebrew-core (only version 2, a different API)
-curl -sSL -o tinyxml_2_6_2.tar.gz \
+# 1. TinyXML v1 is not in homebrew-core (only version 2, a different API)
+curl -fsSL -o tinyxml_2_6_2.tar.gz \
   https://downloads.sourceforge.net/project/tinyxml/tinyxml/2.6.2/tinyxml_2_6_2.tar.gz
-shasum -a 256 tinyxml_2_6_2.tar.gz
-#   15bdfdcec58a7da30adc87ac2b078e4417dbe5392f3afb719f9ba6d062645593
+echo '15bdfdcec58a7da30adc87ac2b078e4417dbe5392f3afb719f9ba6d062645593  tinyxml_2_6_2.tar.gz' \
+  | shasum -a 256 -c -
 tar -xzf tinyxml_2_6_2.tar.gz && cd tinyxml
 clang++ -O2 -fPIC -DTIXML_USE_STL -dynamiclib \
   -install_name $P/lib/libtinyxml.dylib \
   -current_version 2.6.2 -compatibility_version 2.6.0 \
   -o $P/lib/libtinyxml.dylib tinyxml.cpp tinyxmlparser.cpp tinyxmlerror.cpp
-(echo "#ifndef TIXML_USE_STL"; echo "#define TIXML_USE_STL"; echo "#endif"; \
+(echo '#ifndef TIXML_USE_STL'; echo '#define TIXML_USE_STL'; echo '#endif'; \
   cat tinyxml.h) > $P/include/tinyxml.h
 
-# the Python that will hold openEMS's modules, beside the program
-"$(brew --prefix)/bin/python3.12" -m venv $P/venv
+# 2. the Python that will hold openEMS's modules, beside the program
+python3.12 -m venv $P/venv
 $P/venv/bin/pip install --upgrade pip
 $P/venv/bin/pip install cython numpy h5py setuptools matplotlib
 
+# 3-5. clone, build with the viewer off, build the Python modules
 git clone --recursive https://github.com/thliebig/openEMS-Project.git ~/opt/openEMS-Project
 source $P/venv/bin/activate
 mkdir -p ~/opt/openEMS-build && cd ~/opt/openEMS-build
-cmake ~/opt/openEMS-Project -DBUILD_APPCSXCAD=NO -DCMAKE_INSTALL_PREFIX=$P && make -j8
+cmake ~/opt/openEMS-Project -DBUILD_APPCSXCAD=NO -DCMAKE_INSTALL_PREFIX=$P
+make -j $(sysctl -n hw.ncpu)
 cd ~/opt/openEMS-Project && ./scripts/build_python.sh --cpp-install-dir $P
 ```
 
-Then **Setup ▸ Detect / Install Solvers**: openEMS and its Python are found
-with no further setting. The C++ build took under a minute and the Python
-build about ninety seconds.
-
-- `-DBUILD_APPCSXCAD=NO` leaves out the geometry viewer, which needs Qt. The
-  finished libraries and programs link only HDF5, Boost, TinyXML and fparser
-  (read off them with `otool -L`): no VTK, no CGAL, which is why neither is in
-  the `brew install` line (VTK alone brings about 3.5 GB of dependencies).
-  ⚠ Both happened to be installed on the Mac this was measured on, so a build
-  on a Mac that has never had them is the one step not yet proven. If CMake
-  stops asking for either, `brew install vtk cgal` and run it again.
-- ⚠ **Solver Setup's own Build… button and brew line on macOS still describe
-  the older, never-tested recipe** (with `update_openEMS.sh`, VTK and CGAL).
-  Use the commands above instead.
+- **No VTK and no CGAL.** `-DBUILD_APPCSXCAD=NO` leaves out the geometry
+  viewer, which needs Qt. The finished libraries and programs link only HDF5,
+  Boost, TinyXML and fparser (read off them with `otool -L`). This was proved
+  on a Mac with both removed and no earlier openEMS on it. VTK alone brings
+  about 3.5 GB of dependencies.
+- **The download is checked.** The step stops if the TinyXML tarball's
+  SHA-256 is not the one above.
+- **If it fails part-way, or an install gets damaged, press Build… again.**
+  It keeps a finished TinyXML, rebuilds a half-made venv, downloads the
+  tarball afresh, brings an existing clone up to date (an old clone still
+  required VTK and CGAL), and rebuilds from clean when the program itself is
+  missing. Each of those was tried on the Mac. By hand, the equivalents are
+  `git -C ~/opt/openEMS-Project pull --ff-only`,
+  `git -C ~/opt/openEMS-Project submodule update --init --recursive`, and
+  `rm -rf ~/opt/openEMS-build` before the `cmake` line.
+- **Started from the Finder, FreeCAD does not see Homebrew.** Its `PATH` has
+  neither `/opt/homebrew/bin` nor `/usr/local/bin`. Solver Setup looks in both
+  for the prerequisites and puts both on the build's `PATH`; the Build… run
+  above was made from exactly such a bare environment.
 - The project's own `update_openEMS.sh` is not used: on macOS it builds
-  TinyXML itself from patches it downloads from other sites. The two commands
-  above are the steps it would run.
+  TinyXML itself from patches it downloads from other sites.
 - ⚠ This TinyXML is the unpatched 2.6.2 release. EMStudio only gives it files
   EMStudio wrote itself.
 - Checked there with `tests/validation/polarization_openems.py` and
-  `patch_openems.py`, which pass. The rest of the openEMS gates have not been
-  run on a Mac.
+  `patch_openems.py`, which pass on the build Build… made. The rest of the
+  openEMS gates have not been run on a Mac.
+- ⚠ Before 2026-12-27 a Mac was offered the Linux recipe instead (VTK, CGAL,
+  `update_openEMS.sh`), and its Boost row could never be satisfied, because
+  current Boost has no `libboost_system`. If your openEMS row still asks for
+  VTK, update the workbench.
 
 ## 2. Tutorial: your first antenna in 2 minutes (wire dipole)
 
