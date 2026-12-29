@@ -15,6 +15,76 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 > next entry was written straight under the heading). It is the release safety
 > net; put it back rather than letting it go.
 
+## [1.16.3] — 2026-12-28
+
+> ⛳ Renamed from `[Unreleased]` on release.
+
+### Fixed — openEMS left the underside of an irregular metal plate without its metal
+
+- **What went wrong.** A forum user's 2.4 GHz patch feed (a reflector, a
+  square patch with two cut corners and the tube joining them, drawn as one
+  FreeCAD body) came out resonating near 2.0 GHz, about 15 % low, with almost
+  no match and linear polarisation across the band it was drawn for.
+- **Why.** A part that is not a plain box goes to openEMS as a triangle
+  surface. openEMS decides whether each grid edge is metal by asking whether
+  its midpoint is inside that surface, and for a flat face lying exactly on a
+  grid plane the answer is a tie. Read from openEMS's own list of metal
+  edges for his model: the top of each plate was metal, the underside was
+  not, while the edges through the plate's thickness were. The 3 mm gap
+  under his patch therefore behaved like 4 mm, and the resonance fell by the
+  square root of three quarters. A grid twice as fine only halved the error.
+  Plain boxes and flat sheets were never affected.
+- **What changed.** Every solid EMStudio exports for openEMS is now seated
+  one micron outside its drawn surface (`geometry.seat_stl`), so a face on a
+  grid plane is always counted. It is automatic, for every model, and an
+  imported mesh is seated the same way.
+- **His model, as he saved it, after the fix.** Best match −39 dB at
+  2.372 GHz (50.9 + 0.7j Ω); at 2.352 GHz left-hand circular 8.8 dBic against
+  −1.0 right-hand, axial ratio 5.8 dB. With six cells across the gap instead
+  of three the best match is 2.368 GHz, and the same on an in-plane grid
+  twice as fine.
+- **What it moves.** The size of a hollow part's opening, by about three
+  microns (the WR-28 horn's throat reads 7.109 mm for a drawn 7.112). Two
+  gates that held exported sizes to one micron now allow five and say why.
+  None of the 42 shipped example scripts changes; the solid files beside them do.
+- Records: `build-logs/forum-patch-2026-12-28/`.
+
+### Added — the grid now looks after the air gap between two facing metal faces
+
+- **What it does.** Where two flat metal faces look at each other across
+  air (a patch over its reflector, two plates of a capacitor), and they
+  overlap by at least the height of the gap, the openEMS grid now puts a
+  grid plane exactly on each face and at least three cells across the gap.
+  The script names it ("the gap inside 'Body'", "the gap between 'A' and
+  'B'"), and the pre-run size estimate counts it.
+- **Why.** In the model above, the two faces of the gap were grid planes
+  only because the port happened to end on them, and the three cells came
+  from the plate's own thickness. Both faces are inside one fused solid, and
+  only a part's outer box was ever given grid planes; a gap of 2.7 mm in
+  the same shape left the upper face 0.06 mm off the grid.
+- **Three cells is measured.** Six cells across his gap moved the answer
+  0.2 % and shortened the timestep by 27 %.
+- **Left alone.** A gap a dielectric fills over its full height and at
+  least half its area (a printed patch's substrate already gets its own
+  cells), a gap the general cell size already resolves, and curved gaps such
+  as the inside of a coax, which are not covered. An air box, a radome shell
+  or a spacer does not switch the rule off.
+- **A lumped port's or load's own gap stays one cell long.** The cut in a
+  bar or strip that a port or load is drawn across, between conductor ends
+  no wider than a twentieth of the shortest wavelength, is a circuit node,
+  not a cavity: one cell holds its field exactly and the load's stability
+  guard is written for one grid edge. (Caught by the full battery before
+  release: a 0.2 mm load gap cut into three cells failed at its first
+  progress report.) A feed pin under a patch does not switch the rule off:
+  those faces are far wider than that.
+- **Thick blocks keep their own grid lines.** Only a face read from an
+  irregular solid gets a grid plane put on it; a plain box keeps the lines
+  openEMS gives it, and the gap between two such boxes gets its cells
+  without a sliver cell (reviewed: a plane on each face of a 1.7 mm slot
+  made a 0.033 mm cell).
+- None of the 42 shipped example scripts changes (compared file by file with
+  the rule on and off).
+
 ### Fixed — a frozen script fingerprint the polarisation change had moved
 
 - `tests/validation/lumped_load_openems.py` holds the patch template's

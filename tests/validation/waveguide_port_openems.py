@@ -260,14 +260,22 @@ def main():
         flare = os.path.join(workdir, "mat1_1.stl")
         a_mouth, b_mouth = _stl_inner(flare, horn_tpl.FLARE_LEN_MM)
         a_throat, b_throat = _stl_inner(flare, 0.0)
+        # 5 um, not 1: since v1.16.3 every exported solid is seated a micron
+        # OUTSIDE its drawn surface (geometry.seat_stl — openEMS drops a face
+        # that lies exactly on a grid plane), so a hollow part's opening comes
+        # out ~1.5 um a side smaller (the walls slope, hence more than 1).
+        # Measured here: 39.8769 x 27.9376 and 7.1090 x 3.5540. That is 0.04 %
+        # of the WR-28 width, a hundredth of a cell; a loft that built the
+        # wrong horn is off by tenths of a millimetre and still fails.
+        _SEATED = 5e-3
         check("the EXPORTED mouth is the drawing's aperture",
-              abs(a_mouth - horn_tpl.APERTURE_A_MM) < 1e-3
-              and abs(b_mouth - horn_tpl.APERTURE_B_MM) < 1e-3,
+              abs(a_mouth - horn_tpl.APERTURE_A_MM) < _SEATED
+              and abs(b_mouth - horn_tpl.APERTURE_B_MM) < _SEATED,
               "%.4f x %.4f mm vs %.2f x %.2f"
               % (a_mouth, b_mouth, horn_tpl.APERTURE_A_MM, horn_tpl.APERTURE_B_MM))
         check("the EXPORTED throat is WR-28, with no step into the feed",
-              abs(a_throat - horn_tpl.WR28_A_MM) < 1e-3
-              and abs(b_throat - horn_tpl.WR28_B_MM) < 1e-3,
+              abs(a_throat - horn_tpl.WR28_A_MM) < _SEATED
+              and abs(b_throat - horn_tpl.WR28_B_MM) < _SEATED,
               "%.4f x %.4f mm vs %.3f x %.3f"
               % (a_throat, b_throat, horn_tpl.WR28_A_MM, horn_tpl.WR28_B_MM))
     finally:

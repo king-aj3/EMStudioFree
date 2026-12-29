@@ -255,7 +255,7 @@ def _axis_zones(src, step):
     return zones
 
 
-def _refinement_plan(mats, mesh_res_mm):
+def _refinement_plan(mats, mesh_res_mm, lumped_spans=(), small_mm=0.0):
     """One entry per STL source part that the global grid does not resolve.
 
     ``{"src", "prim", "mat", "step", "blanket": (nx, ny, nz) | None,
@@ -303,8 +303,307 @@ def _refinement_plan(mats, mesh_res_mm):
                 plan.append({"src": src, "prim": p, "mat": m, "step": step,
                              "blanket": None,
                              "zones": _axis_zones(src, step)})
+    # ...and the air gaps between facing metal faces, AFTER the parts so a
+    # model with no such gap has the plan it always had, entry for entry.
+    plan.extend(_gap_entries(mats, mesh_res_mm, lumped_spans, small_mm))
     _untangle_blankets(plan)
     return plan
+
+
+#: Cells the grid must put across an AIR GAP between two facing metal faces
+#: (a patch over its reflector, the plates of a capacitor, a slot between
+#: two blocks). THREE — the same count a dielectric gets across its
+#: thickness (MIN_CELLS_ACROSS_FEATURE), for the same reason: the field IN
+#: the gap is the model. A parallel-plate region stores its energy between
+#: the plates, so its resonance follows the gap as the grid sees it; with
+#: one cell across, the fringing at the plate edges has nothing to be drawn
+#: with.
+#: ⚠ WHY THE RULE EXISTS (2026-12-28). A forum user's QO-100 patch — 3 mm of
+#: air under a 65.5 mm patch at 2.4 GHz, global cell 2.4 mm — came out 15 %
+#: low. The cause was a face openEMS dropped (geometry.seat_stl), NOT the
+#: cell count; but finding it showed two things the grid owed that model and
+#: gave it only by luck: the two faces of the gap were grid planes only
+#: because his dimensions were whole millimetres (they are faces INSIDE one
+#: fused solid, and only a part's bounding box was ever anchored), and the
+#: three cells across the gap came from the part's thickness refinement, not
+#: from anything that knew a gap was there.
+#: ⚠ THREE IS MEASURED, NOT ASSUMED. His model (seated), best match and
+#: the two patch resonances, wide sweep, same deck but for the count:
+#:     3 cells across the gap:  2.372 GHz; 2.3704 / 2.3902 GHz
+#:     6 cells across the gap:  2.368 GHz; 2.3667 / 2.3854 GHz   (-0.2 %)
+#:     3 cells, in-plane grid twice as fine (3.47 M cells):
+#:                              2.368 GHz; 2.3575 / 2.3912 GHz
+#: — a fifth of a percent for a timestep 27 % shorter (1.62 -> 1.19 ps:
+#: the smallest cell sets it, Courant). The sweep's own sample spacing is
+#: 4 MHz, so the best-match figures differ by ONE sample. Logs:
+#: build-logs/forum-patch-2026-12-28/gap-cells-3, gap-cells-6,
+#: fixed-wide-fine.
+MIN_CELLS_ACROSS_GAP = 3.0
+
+
+def _metal_faces(mats):
+    """Every grid-square flat face of every METAL prim, as
+    ``(axis, sign, pos, lo, hi, label, prim, mat, read)`` — see
+    geometry.facing_planes for the first five. A box gives its six faces
+    from its corners; a zero-thickness sheet gives BOTH sides of its one
+    plane (its rim has no faces); an irregular part is read face by face,
+    and ``read`` is True for those: only such a face needs a grid line put
+    on it (see _gap_entries)."""
+    out = []
+    for m in mats:
+        if m["kind"] not in ("metal", "conducting_sheet"):
+            continue
+        for p in m["prims"]:
+            label = p.get("label") or m["name"]
+            if p["kind"] == "box":
+                lo = tuple(min(float(p["start"][i]), float(p["stop"][i]))
+                           for i in range(3))
+                hi = tuple(max(float(p["start"][i]), float(p["stop"][i]))
+                           for i in range(3))
+                sheet = p.get("sheet_axis")
+                for i in range(3):
+                    if sheet is not None and i != sheet:
+                        continue
+                    out.append((i, 1, hi[i], lo, hi, label, p, m, False))
+                    out.append((i, -1, lo[i], lo, hi, label, p, m, False))
+            elif p["kind"] == "stl":
+                for src in p.get("sources") or ():
+                    solid = src.get("solid")
+                    if solid is None:
+                        continue
+                    lab = src.get("label") or label
+                    for i, sg, pos, lo, hi in geometry.facing_planes(solid):
+                        out.append((i, sg, float(pos),
+                                    tuple(float(x) for x in lo),
+                                    tuple(float(x) for x in hi), lab, p, m,
+                                    True))
+    return out
+
+
+#: A dielectric with a relative permittivity this close to 1 is air by
+#: another name (the "air box" drawn round a model out of HFSS / CST habit):
+#: it does not make a gap a dielectric's business.
+_GAP_AIR_EPS = 1.05
+
+#: Share of a gap's overlap area a dielectric must cover, over the gap's
+#: FULL height, before the gap is left to the dielectric's own rule. Half:
+#: a substrate under a patch covers all of it, a nylon spacer or a standoff
+#: a few percent.
+_GAP_FILLED_SHARE = 0.5
+
+#: An irregular dielectric counts as filling its bounding box only if it
+#: holds at least this share of it — a radome SHELL's box encloses the whole
+#: antenna and fills almost none of it.
+_GAP_SOLID_SHARE = 0.5
+
+
+def _gap_fillers(mats):
+    """(lo, hi) boxes of the dielectric parts that can FILL a gap: every
+    real dielectric (not air by another name) that occupies its bounding
+    box — a box exactly, an irregular solid if it holds at least
+    :data:`_GAP_SOLID_SHARE` of it. A part with no readable solid (an
+    imported mesh) counts: leaving a gap to it is what v1.16.2 did."""
+    out = []
+    for m in mats:
+        if m["kind"] in ("metal", "conducting_sheet"):
+            continue
+        if float(m.get("epsR") or 1.0) < _GAP_AIR_EPS:
+            continue
+        for p in m["prims"]:
+            for src in ([p] if p["kind"] == "box"
+                        else (p.get("sources") or [p])):
+                lo = tuple(min(float(src["start"][i]), float(src["stop"][i]))
+                           for i in range(3))
+                hi = tuple(max(float(src["start"][i]), float(src["stop"][i]))
+                           for i in range(3))
+                solid = src.get("solid") if p["kind"] == "stl" else None
+                if solid is not None:
+                    box = ((hi[0] - lo[0]) * (hi[1] - lo[1])
+                           * (hi[2] - lo[2]))
+                    try:
+                        if box > 0.0 and (float(kernel.volume(solid))
+                                          < _GAP_SOLID_SHARE * box):
+                            continue
+                    except Exception:                        # noqa: BLE001
+                        pass                # unreadable: counts, as before
+                out.append((lo, hi))
+    return out
+
+
+def _lumped_spans(analysis):
+    """``[(lo, hi)]``: the box (mm) of every lumped PORT and lumped LOAD —
+    the elements whose own gap :func:`_gap_entries` must leave one cell long.
+    Read straight from the analysis, by one function, for write_deck AND
+    grid_estimate, so the two cannot disagree about which gaps are spared.
+    A load whose reference cannot be read is skipped here: _load_specs
+    refuses it, with its own message, before any deck is written."""
+    out = []
+    for port in query.get_ports(analysis):
+        if str(getattr(port, "PortType", "Lumped")) != "Lumped":
+            continue
+        start, stop = _port_span(port)
+        out.append((tuple(min(float(start[i]), float(stop[i]))
+                          for i in range(3)),
+                    tuple(max(float(start[i]), float(stop[i]))
+                          for i in range(3))))
+    for ld in query.get_loads(analysis):
+        try:
+            ref = _load_reference(analysis, ld)
+        except OpenEMSModelError:
+            continue
+        out.append((tuple(float(x) for x in ref["lo"]),
+                    tuple(float(x) for x in ref["hi"])))
+    return out
+
+
+def _gap_entries(mats, mesh_res_mm, lumped_spans=(), small_mm=0.0):
+    """Plan entries for the AIR GAPS between facing metal faces that the
+    global cell gives fewer than :data:`MIN_CELLS_ACROSS_GAP` cells.
+
+    A gap is: a metal face looking along +axis, the NEAREST metal face above
+    it looking back along -axis, the two overlapping (bounding boxes) by at
+    least the gap's own height in both other directions — so it is a region
+    BETWEEN two plates, wider than it is tall, not two edges that happen to
+    line up (a dipole's feed gap between two thin wire ends is a port's
+    business, and the port lays its own lines). The two faces may belong to
+    one solid: a patch, its reflector and the post joining them, drawn as
+    one body.
+
+    Each entry is shaped like :func:`_refinement_plan`'s zone entries — so it
+    is counted by :func:`_refined_floor`, budgeted by
+    :func:`_budget_refinement`, seen by :func:`grid_estimate`, named in the
+    deck and in every message — plus ``"gap": (axis, planes)``: the face
+    planes the floor and the deck ANCHOR as grid lines. That half matters as
+    much as the cells: _refine_lines only subdivides between lines that
+    exist, and a face inside a fused solid is not one (only a part's
+    bounding box is), so a 31.5 mm post would leave a patch's underside
+    between two grid planes and the gap a staircase guess.
+    ⚠ ONLY a face READ from an irregular solid is anchored. A box's faces
+    already have the lines openEMS's own convention gives them — and for a
+    box thicker than half a cell that is the THIRDS rule: a line a third of
+    a cell outside the face, none on it. A plane added on the face would
+    sit a third of a cell from that line, and for a slot about that wide
+    the two outside lines land a hair from the opposite faces (review,
+    2026-12-28, measured: two PEC blocks 1.7 mm apart at a 5 mm cell gave a
+    0.033 mm cell, a 26 times shorter timestep). For boxes the zone alone
+    subdivides what is there.
+
+    ⚠ LEFT ALONE, on purpose:
+      * a gap a DIELECTRIC fills (a printed patch's substrate): over the
+        gap's full height and at least half its area (:func:`_gap_fillers`,
+        :data:`_GAP_FILLED_SHARE`) — the dielectric's own three-cell rule
+        already meshes it, and every shipped patch template keeps its grid.
+        An air box, a radome shell or a spacer does NOT switch the rule off;
+      * a face another part sits flat against and covers (a block standing
+        on a ground plane hides the ground under it: the gap above starts at
+        the block's top);
+      * a lumped element's OWN gap: one a lumped port or load bridges
+        (``lumped_spans``) between faces no wider than ``small_mm`` — a
+        twentieth of the shortest wavelength, the SAME test the load checks
+        use for "a cut in a conductor" (_LOAD_GAP_MAX_LAMBDA). A cut bar or
+        strip with a part across it is a circuit node, not a cavity: the
+        field in it is uniform, one cell holds it exactly, and the load
+        machinery DEPENDS on that one cell (its stability guard's law is
+        for an element on one grid edge). MEASURED, the first --all with
+        this rule, 2026-12-28: lumped_load_openems's 0.2 mm load gap between
+        two 2 x 2 mm bar ends was cut into three cells, the guard computed
+        t = 0.999 and the run was NaN at its first progress report. A patch
+        over its ground with a feed pin in the gap is NOT spared — its faces
+        are half a wavelength wide, the gap is the antenna;
+      * a gap the global cell already gives the count (nothing to add);
+      * CURVED gaps (the space inside a coax, between two tubes): there is
+        no grid plane to put on a curved face. Not covered.
+    """
+    import bisect
+
+    faces = _metal_faces(mats)
+    if not faces:
+        return []
+    fillers = _gap_fillers(mats)
+    found = {}
+    for ax in range(3):
+        o1, o2 = [i for i in range(3) if i != ax]
+        lower = [f for f in faces if f[0] == ax and f[1] > 0]
+        upper = sorted((f for f in faces if f[0] == ax and f[1] < 0),
+                       key=lambda f: f[2])
+        if not lower or not upper:
+            continue
+        upos = [f[2] for f in upper]
+        for lf in lower:
+            a = lf[2]
+            # From the faces IN the lower face's own plane upward, nearest
+            # first, and never past what the global cell already resolves:
+            # an assembly of thousands of faces costs a window each, not
+            # every pair (3,000 boxes took 3.7 s as a plain double loop).
+            for uf in upper[bisect.bisect_left(upos, a - 1e-6):]:
+                g = uf[2] - a
+                # 1e-6 mm: two faces in ONE plane (parts that touch) are not
+                # a gap, and float noise between them must not make one
+                if g <= 1e-6:
+                    if all(uf[3][j] <= lf[3][j] + 1e-9
+                           and uf[4][j] >= lf[4][j] - 1e-9
+                           for j in (o1, o2)):
+                        break               # covered: metal sits on it
+                    continue
+                if g / MIN_CELLS_ACROSS_GAP >= mesh_res_mm:
+                    break                       # resolved; farther ones too
+                lo = [0.0, 0.0, 0.0]
+                hi = [0.0, 0.0, 0.0]
+                wide = True
+                for j in (o1, o2):
+                    lo[j] = max(lf[3][j], uf[3][j])
+                    hi[j] = min(lf[4][j], uf[4][j])
+                    if hi[j] - lo[j] < g:
+                        wide = False
+                if not wide:
+                    continue
+                lo[ax], hi[ax] = a, uf[2]
+                # The nearest facing face decides, whatever it is: a
+                # farther one is behind it.
+                area = (hi[o1] - lo[o1]) * (hi[o2] - lo[o2])
+                filled = any(
+                    dlo[ax] <= a + 1e-6 and dhi[ax] >= uf[2] - 1e-6
+                    and (max(0.0, min(hi[o1], dhi[o1]) - max(lo[o1], dlo[o1]))
+                         * max(0.0, min(hi[o2], dhi[o2]) - max(lo[o2], dlo[o2]))
+                         >= _GAP_FILLED_SHARE * area)
+                    for dlo, dhi in fillers)
+                # 1e-6 mm: an element drawn ON the two faces is within them
+                own = (max(hi[o1] - lo[o1], hi[o2] - lo[o2]) <= small_mm
+                       and any(
+                           s_lo[ax] >= a - 1e-6 and s_hi[ax] <= uf[2] + 1e-6
+                           and all(s_hi[j] >= lo[j] - 1e-6
+                                   and s_lo[j] <= hi[j] + 1e-6
+                                   for j in (o1, o2))
+                           for s_lo, s_hi in lumped_spans))
+                if not filled and not own:
+                    key = (ax, round(a, 6), round(uf[2], 6))
+                    planes = tuple(c for c, f in ((a, lf), (uf[2], uf))
+                                   if f[8])
+                    if key in found:
+                        # one gap seen from several faces: keep the union
+                        e = found[key]
+                        e["src"]["start"] = tuple(
+                            min(e["src"]["start"][i], lo[i]) for i in range(3))
+                        e["src"]["stop"] = tuple(
+                            max(e["src"]["stop"][i], hi[i]) for i in range(3))
+                        e["gap"] = (ax, tuple(sorted(
+                            set(e["gap"][1]) | set(planes))))
+                    else:
+                        step = g / MIN_CELLS_ACROSS_GAP
+                        label = ("the gap inside '{0}'".format(lf[5])
+                                 if lf[5] == uf[5] else
+                                 "the gap between '{0}' and '{1}'".format(
+                                     lf[5], uf[5]))
+                        zones = {0: [], 1: [], 2: []}
+                        zones[ax].append((a, uf[2], step))
+                        found[key] = {
+                            "src": {"label": label, "min_feature": g,
+                                    "start": tuple(lo), "stop": tuple(hi)},
+                            "prim": lf[6], "mat": lf[7], "step": step,
+                            "blanket": None, "zones": zones,
+                            "gap": (ax, planes)}
+                break
+    return [found[k] for k in sorted(found)]
 
 
 def _axis_spans(e, i):
@@ -385,6 +684,9 @@ def _refined_floor(mats, plan, dom_lo, dom_hi, mesh_res_mm, ratio):
                     anchors[i].add(float(src["start"][i]))
                     anchors[i].add(float(src["stop"][i]))
     for e in plan:
+        if e.get("gap"):
+            # a gap's two faces are grid lines (see _gap_entries)
+            anchors[e["gap"][0]].update(e["gap"][1])
         for i in range(3):
             if e["blanket"] is not None and e["blanket"][i] > 2:
                 anchors[i].update(_linspace(
@@ -2917,7 +3219,11 @@ def grid_estimate(analysis, solver=None):
         dom_hi = list(geo_hi)
         dom_hi[2] = geo_hi[2] + max(12.0 * sub_th, 1.0)
     ratio = float(analysis.MeshSmoothRatio)
-    plan = _refinement_plan(mats, mesh_res_mm)
+    # the same two arguments in grid_estimate and write_deck: see
+    # _lumped_spans and _gap_entries' "a lumped element's OWN gap"
+    plan = _refinement_plan(
+        mats, mesh_res_mm, _lumped_spans(analysis),
+        _LOAD_GAP_MAX_LAMBDA * C0 / f2 * 1000.0)
     kept, _dropped, _all, floor = _budget_refinement(
         mats, plan, dom_lo, dom_hi, mesh_res_mm, ratio)
     ram, allow = preflight.physical_ram_bytes(), preflight.allow_large()
@@ -3174,7 +3480,11 @@ def write_deck(analysis, solver, workdir, excite_port=None):
     # order, because whether a thin part is "unresolvable" now depends on
     # whether the whole refined grid fits (see _budget_refinement).
     smooth_ratio = float(analysis.MeshSmoothRatio)
-    plan = _refinement_plan(mats, mesh_res_mm)
+    # the same two arguments in grid_estimate and write_deck: see
+    # _lumped_spans and _gap_entries' "a lumped element's OWN gap"
+    plan = _refinement_plan(
+        mats, mesh_res_mm, _lumped_spans(analysis),
+        _LOAD_GAP_MAX_LAMBDA * C0 / f2 * 1000.0)
     kept, dropped, floor_all, floor_kept = _budget_refinement(
         mats, plan, dom_lo, dom_hi, mesh_res_mm, smooth_ratio)
     drop_text = ""
@@ -3225,6 +3535,11 @@ def write_deck(analysis, solver, workdir, excite_port=None):
             "those parts, model a thin-walled tube whose bore carries no "
             "field as a solid rod, leave them out, or use NEC2 for wire-like "
             "conductors.")
+    # A kept gap's two faces must survive smoothing exactly, like every
+    # other geometry plane (the set is read when the deck's _snap is written).
+    for e in kept:
+        if e.get("gap"):
+            criticals[e["gap"][0]].update(e["gap"][1])
     refined = {id(e["src"]): e["step"] for e in kept}
     try:
         _refuse_unresolvable(mats, mesh_res_mm, cost=refusal_cost,
@@ -3710,6 +4025,15 @@ def write_deck(analysis, solver, workdir, excite_port=None):
         w("")
         per_axis = {0: [], 1: [], 2: []}
         for e in zoned:
+            if e.get("gap") and e["gap"][1]:
+                # The faces of an air gap that were READ from an irregular
+                # solid, as LINES, before the gap is subdivided: a face
+                # inside a fused solid is nobody's bounding box, so nothing
+                # else puts a line on it. (A box's faces keep the lines
+                # openEMS's own convention gives them — see _gap_entries.)
+                w("mesh.AddLine('{0}', [{1}])".format(
+                    AXES[e["gap"][0]], ", ".join(
+                        "{0:.9g}".format(c) for c in e["gap"][1])))
             what = []
             for i, a in enumerate(AXES):
                 zs = e["zones"][i]

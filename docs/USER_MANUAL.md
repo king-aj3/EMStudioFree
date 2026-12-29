@@ -284,6 +284,26 @@ metal wall is a deliberate choice (fields inside metal are zero; it is what
 makes the wall present): a small curved metal STL part is meshed coarser than
 before v1.14.0 (a 1 mm solid wire: 2 cells across, was 6).
 
+**Air gaps between facing metal faces (openEMS, v1.16.3).** Where two flat
+metal faces look at each other across air — an air-spaced patch over its
+reflector, two plates, the two faces of a slot — the gap gets at least
+**three cells** across it, and the faces of an irregular solid get a grid
+plane each. This is automatic. Left alone: a gap a dielectric fills (it has
+its own three-cell rule), a gap the global cell already resolves, curved gaps
+(the inside of a coax), and the small cut in a bar or strip that a lumped
+port or load is drawn across, which stays one cell long. Measured on a forum
+user's air-spaced 2.4 GHz patch: three cells and six cells across its 3 mm gap
+place the best match at 2.372 and 2.368 GHz.
+
+**Irregular metal is seated one micron outward (openEMS, v1.16.3).** openEMS
+counts a grid edge as metal when its midpoint is inside the solid, and a face
+lying exactly on a grid plane is a tie it used to lose: the underside of an
+irregular plate (anything that is not a plain box or sheet) could be left
+without its metal, which moved a patch's resonance from about 2.37 GHz to
+about 2.0 GHz on the same forum model. Every exported solid and imported mesh
+is now written one micron outside its drawn surface, so the face is always
+counted. Nothing to set.
+
 **Which geometry reaches the model (openEMS).** Pick whole objects, faces, or
 parts inside a group or App::Part, in the tree or the 3-D view; each part is
 exported once, where it sits, even if you also reference the group that holds

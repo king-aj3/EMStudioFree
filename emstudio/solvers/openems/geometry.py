@@ -148,7 +148,120 @@ def export_stl(shape, path, mesh_res_mm=None, feature_mm=None):
                           feature_mm),
         _ANGULAR_DEFLECTION)
     kernel.write_stl(mesh, path)
+    seat_stl(path)
     return path
+
+
+#: How far :func:`seat_stl` moves a body's surface outward, mm. One micron:
+#: a thousand times the 1e-6 mm at which the deck treats two planes as the
+#: same (so the move cannot be lost in that tolerance), and a thousandth of
+#: the finest cell EMStudio refines to (so no dimension changes that a grid
+#: could ever see).
+_SEAT_MM = 1e-3
+
+#: ...and never less than this fraction of the body's largest coordinate: an
+#: STL vertex is float32, so at 10 m from the origin one micron is below the
+#: file's own resolution (1 ulp there is 1e-3 mm) and would round away.
+#: 2e-6 is ~16 float32 ulps.
+_SEAT_OF_COORD = 2e-6
+
+#: A vertex is moved along the mean of its faces' normals only when that
+#: direction leans at least this far (cosine) toward EVERY one of them;
+#: otherwise the move would pull one of its faces inward. Such a vertex (a
+#: knife edge, the tip of a cone) stays where it is.
+_SEAT_MIN_COS = 0.2
+
+
+def seat_stl(path):
+    """Move a closed body's STL surface outward by a micron, in place.
+
+    Returns (vertices moved, vertices left) or None when the file was not
+    touched (not a binary STL, or the surface is not consistently outward).
+
+    ⚠⚠ WHY (2026-12-28, a user's QO-100 patch resonating 15 % low). openEMS
+    makes a grid edge metal when CSXCAD says the edge's midpoint is INSIDE
+    the polyhedron, and for a point exactly ON the surface that answer is
+    decided by which way the reader's test ray happens to leave: measured on
+    a 1 mm plate drawn on whole millimetres with a 1 mm grid, every in-plane
+    edge on the plate's TOP face was metal and none on its UNDERSIDE, while
+    the edges through its thickness were metal. The underside was therefore
+    a bed of metal nails with no skin. Under a patch that layer carries the
+    cavity's current (inductance over the full gap + one cell) but no
+    vertical field (capacitance over the gap alone), so the resonance drops
+    by sqrt(gap / (gap + cell)): 2.316 GHz became 2.04 GHz at a 3 mm gap,
+    and 2.156 GHz on a grid twice as fine — both as that rule predicts. A
+    box or a flat sheet never had this (AddBox includes its boundary), which
+    is why the same patch without its cut corners was right.
+
+    With the surface a micron further out, a face that lies on a grid plane
+    has that plane strictly inside the body, and the answer no longer hangs
+    on a tie. Each vertex moves along the mean of the DISTINCT normals of
+    the triangles around it (distinct, so a flat face fanned into many
+    triangles counts once), scaled so that every one of those faces moves
+    out by at least the full distance.
+    """
+    import math
+    import struct
+
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return None
+    if len(data) < 84:
+        return None
+    n = struct.unpack_from("<I", data, 80)[0]
+    if n == 0 or len(data) != 84 + 50 * n:
+        return None
+    tris = [struct.unpack_from("<12fH", data, 84 + 50 * k) for k in range(n)]
+    normals = {}
+    big = 0.0
+    six_vol = 0.0
+    for t in tris:
+        a, b, c = t[3:6], t[6:9], t[9:12]
+        u = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+        v = (c[0] - a[0], c[1] - a[1], c[2] - a[2])
+        nx = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2],
+              u[0] * v[1] - u[1] * v[0])
+        six_vol += a[0] * nx[0] + a[1] * nx[1] + a[2] * nx[2]
+        ln = math.sqrt(nx[0] ** 2 + nx[1] ** 2 + nx[2] ** 2)
+        if ln == 0.0:
+            continue
+        unit = (round(nx[0] / ln, 6), round(nx[1] / ln, 6),
+                round(nx[2] / ln, 6))
+        for p in (a, b, c):
+            normals.setdefault(p, set()).add(unit)
+            big = max(big, abs(p[0]), abs(p[1]), abs(p[2]))
+    if six_vol <= 0.0:
+        # Triangles wound inward (or an open sheet with no volume): "outward"
+        # is not known, and moving the wrong way would do the opposite of
+        # what this is for.
+        return None
+    eps = max(_SEAT_MM, big * _SEAT_OF_COORD)
+    moved = {}
+    left = 0
+    for p, ns in normals.items():
+        s = [sum(q[i] for q in ns) for i in range(3)]
+        ln = math.sqrt(s[0] ** 2 + s[1] ** 2 + s[2] ** 2)
+        if ln < 1e-9:
+            left += 1
+            continue
+        d = (s[0] / ln, s[1] / ln, s[2] / ln)
+        lean = min(d[0] * q[0] + d[1] * q[1] + d[2] * q[2] for q in ns)
+        if lean < _SEAT_MIN_COS:
+            left += 1
+            continue
+        k = eps / lean
+        moved[p] = (p[0] + k * d[0], p[1] + k * d[1], p[2] + k * d[2])
+    out = bytearray(data[:84])
+    for t in tris:
+        pts = [moved.get(t[3 + 3 * j:6 + 3 * j], t[3 + 3 * j:6 + 3 * j])
+               for j in range(3)]
+        out += struct.pack("<12fH", t[0], t[1], t[2], *pts[0], *pts[1],
+                           *pts[2], t[12])
+    with open(path, "wb") as fh:
+        fh.write(bytes(out))
+    return len(moved), left
 
 
 #: Above this many triangles the STL topology check is skipped (and says
@@ -759,6 +872,47 @@ def bore_occupant(solid, hollow, others):
 _RULED_ALONG = ("plane", "cylinder", "extrusion")
 
 
+def facing_planes(solid):
+    """A solid's flat faces that are square to the grid: a list of
+    ``(axis, sign, position, lo, hi)`` — the face lies in the plane
+    ``axis = position``, its OUTWARD normal points along ``sign`` (+1 / -1) of
+    that axis, and ``lo`` / ``hi`` are the corners of its bounding box.
+
+    WHY (2026-12-28). The writer's gap rule (writer._gap_entries) needs to
+    know where two metal faces look at each other across air — a patch over
+    its reflector — and for an irregular body that is only readable from its
+    faces: the body's bounding box says nothing about a plate INSIDE it (a
+    forum user's reflector, patch and feed tube were one fused solid, so the
+    3 mm gap that sets the patch's resonance had no plane of its own in the
+    grid at all). The outward sign is the kernel's orientation-aware normal;
+    on a plane it is the same at every parameter, so (0, 0) will do even
+    where that point lies in a hole.
+    ⚠ The box is the face's BOUNDING box: for an annulus or a cut-corner
+    plate it is larger than the face. The caller uses it only to ask "do
+    these two faces overlap by more than the gap", where over-reading costs a
+    few grid lines and under-reading would cost the answer.
+    [] for anything unreadable (an imported mesh has no faces to ask).
+    """
+    out = []
+    try:
+        for face in kernel.faces(solid):
+            if not kernel.is_plane(face):
+                continue
+            n = kernel.normal_at(face, 0, 0)
+            v = (n.x, n.y, n.z)
+            for i in range(3):
+                # square to the grid to 1e-9: a face a hair off-axis is not
+                # in one grid plane, and no line can be put "on" it
+                if abs(abs(v[i]) - 1.0) <= 1e-9:
+                    lo, hi = _bbox_tuple(face)
+                    out.append((i, 1 if v[i] > 0 else -1,
+                                0.5 * (lo[i] + hi[i]), lo, hi))
+                    break
+    except Exception:                                        # noqa: BLE001
+        return []
+    return out
+
+
 def axis_profile(solid, axis):
     """Where along ``axis`` a solid's cross-section changes: (fills, planes).
 
@@ -1330,6 +1484,10 @@ def classify_shapes(material_obj, workdir, name_prefix, notes=None,
             # (reference_leaves only hands over a mesh WITH facets.)
             path = _next_path()
             kernel.write_stl(item["mesh"], path)
+            # Seated like every other exported body: an imported plate drawn
+            # on whole millimetres loses the same face (see seat_stl, which
+            # leaves an open or inward-wound mesh byte for byte alone).
+            seat_stl(path)
             prim = _mesh_prim(item, path)
             _warn_defects(path, [{"label": prim["label"],
                                   "start": prim["start"],

@@ -310,6 +310,8 @@ def main():
         _refine_section(wr, work)
         _coax_tilt_section(wr, work)
         _review_fix_section(wr, work)
+        _seat_section(wr, work)
+        _gap_section(wr, work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -889,8 +891,11 @@ def _reference_section(wr, work):
             if len(prims) == 1 and os.path.isfile(prims[0]["path"]) else None)
     check("5o. a mesh in a placed App::Part is written at its GLOBAL place "
           "(y 100..101, z 7..8)", back is not None
-          and abs(back.YMin - 100) < 1e-6 and abs(back.YMax - 101) < 1e-6
-          and abs(back.ZMin - 7) < 1e-6 and abs(back.ZMax - 8) < 1e-6, back)
+          # 0.01 mm: since v1.16.3 an imported mesh is seated a micron
+          # outside its surface like every exported body (geometry.seat_stl);
+          # a dropped container placement is off by 100 mm.
+          and abs(back.YMin - 100) < 1e-2 and abs(back.YMax - 101) < 1e-2
+          and abs(back.ZMin - 7) < 1e-2 and abs(back.ZMax - 8) < 1e-2, back)
     FreeCAD.closeDocument(doc.Name)
 
     # (viii) a model whose only material reaches nothing: the refusal carries
@@ -1431,8 +1436,13 @@ def _watertight_section(wr, work):
           {k: t_new.get(k) for k in ("open", "nonmanifold", "pinched",
                                      "duplicate", "refused")})
     vol = _stl_volume(stls[0]["path"]) if stls else 0.0
-    check("8d. ...enclosing exactly the union (2300 mm^3; measured %.4f)" % vol,
-          abs(vol - 2300.0) < 0.01)
+    # The union is 2300 mm^3 exactly; the written surface sits a micron
+    # OUTSIDE it (geometry.seat_stl, section 12), which over this body's
+    # ~1300 mm^2 is +1.3 mm^3. Never less than the union, and nowhere near
+    # the 100s of mm^3 a lost or doubled solid would be.
+    check("8d. ...enclosing the union plus its micron of seating (2300 mm^3 "
+          "+ 0.5..3; measured %.4f)" % vol,
+          2300.5 < vol < 2303.0)
     check("8e. ...and nothing to warn about", not any(
         n.startswith("EMStudio: WARNING") for n in notes), notes)
 
@@ -2152,8 +2162,12 @@ def _rim_sag(path, z, r, cx=0.0, cy=0.0):
     angs = set()
     for t in tris:
         for q in t:
-            if abs(q[2] - z) < 1e-3 and abs(
-                    math.hypot(q[0] - cx, q[1] - cy) - r) < 1e-3:
+            # 0.05 mm: the written surface is seated a micron or a few
+            # outside the drawn one (geometry.seat_stl), so an exact match
+            # finds no rim at all; the sags measured here are 0.03-2.3 mm
+            # ALONG the rim, which a radial window does not touch.
+            if abs(q[2] - z) < 0.05 and abs(
+                    math.hypot(q[0] - cx, q[1] - cy) - r) < 0.05:
                 angs.add(round(math.atan2(q[1] - cy, q[0] - cx), 9))
     a = sorted(angs)
     if len(a) < 3:
@@ -2448,6 +2462,402 @@ def _review_fix_section(wr, work):
           all(g is not None and abs(g / want - 1.0) < 1e-12
               for g, (_e, want) in zip(got, rows)),
           ["%.6g" % (g or 0) for g in got])
+
+
+# =========================================================================
+# v1.16.3 — a forum user's QO-100 patch (FreeCAD 26.3, Windows 11)
+# =========================================================================
+# Two 1 mm plates and a tube, one PartDesign body, drawn on whole
+# millimetres. EMStudio reported no match anywhere in his 2.3-2.5 GHz band
+# and a linear pattern; the antenna is a matched circular 2.4 GHz feed.
+
+def _box_stl(path, lo, hi, inward=False):
+    """A binary STL of an axis-aligned box, 12 triangles wound outward (or
+    all inward). Vertices are whole numbers, so float32 holds them exactly."""
+    import struct
+    (x0, y0, z0), (x1, y1, z1) = lo, hi
+    c = [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
+         (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)]
+    quads = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (2, 3, 7, 6),
+             (1, 2, 6, 5), (3, 0, 4, 7)]
+    out = bytearray(b"\0" * 80) + struct.pack("<I", 12)
+    for q in quads:
+        for tri in ((q[0], q[1], q[2]), (q[0], q[2], q[3])):
+            if inward:
+                tri = tri[::-1]
+            out += struct.pack("<12fH", 0, 0, 0, *c[tri[0]], *c[tri[1]],
+                               *c[tri[2]], 0)
+    with open(path, "wb") as fh:
+        fh.write(bytes(out))
+
+
+def _stl_box_of(path):
+    import struct
+    with open(path, "rb") as fh:
+        data = fh.read()
+    n = struct.unpack_from("<I", data, 80)[0]
+    pts = []
+    for k in range(n):
+        v = struct.unpack_from("<9f", data, 84 + 50 * k + 12)
+        pts += [v[0:3], v[3:6], v[6:9]]
+    return ([min(p[i] for p in pts) for i in range(3)],
+            [max(p[i] for p in pts) for i in range(3)])
+
+
+def _pec_edges(path):
+    """openEMS's --debug-PEC dump as (points, edges): every metal grid edge.
+    The .vtp is read by hand (base64 + zlib blocks, VTK's appended format):
+    vtkXMLPolyDataReader 9.1 refuses the file openEMS 0.37 writes."""
+    import base64
+    import re
+    import struct
+    import zlib
+    with open(path, encoding="latin-1") as fh:
+        txt = fh.read()
+    app = txt[txt.index("<AppendedData"):]
+    app = app[app.index("_") + 1:app.index("</AppendedData>")].strip()
+
+    def arr(name, which, fmt):
+        off = int(re.findall(r'Name="%s"[^>]*offset="(\d+)"' % name,
+                             txt)[which])
+        nb = struct.unpack("<I", base64.b64decode(app[off:off + 8])[:4])[0]
+        hl = 4 * (3 + nb)
+        enc = ((hl + 2) // 3) * 4
+        head = struct.unpack("<%dI" % (3 + nb),
+                             base64.b64decode(app[off:off + enc])[:hl])
+        tot = sum(head[3:])
+        raw = base64.b64decode(
+            app[off + enc:off + enc + ((tot + 2) // 3) * 4])
+        out, q = b"", 0
+        for c in head[3:]:
+            out += zlib.decompress(raw[q:q + c])
+            q += c
+        return struct.unpack("<%d%s" % (len(out) // struct.calcsize(fmt),
+                                        fmt), out)
+
+    p = arr("Points", 0, "f")
+    c = arr("connectivity", 1, "q")       # 0 = verts (none), 1 = lines
+    pts = [p[i:i + 3] for i in range(0, len(p), 3)]
+    return pts, [c[i:i + 2] for i in range(0, len(c), 2)]
+
+
+def _skins(python, d, deck, z_lo, z_hi):
+    """In-plane metal edges ON the two faces of a plate, (underside, top),
+    from openEMS's own operator for ``deck`` (setup only, no timesteps)."""
+    import subprocess
+
+    from emstudio.solvers.base import foreign_python_env
+    st = deck.replace("FDTD.Run(sim_path, cleanup=False)",
+                      "FDTD.Run(sim_path, cleanup=False, setup_only=True, "
+                      "debug_pec=True)\nsys.exit(0)")
+    assert st != deck
+    p = os.path.join(d, "case_pec.py")
+    with open(p, "w", encoding="utf-8") as fh:
+        fh.write(st)
+    r = subprocess.run([python, p], cwd=d, capture_output=True, text=True,
+                       env=foreign_python_env(dict(os.environ)), timeout=600)
+    dump = os.path.join(d, "PEC_dump.vtp")
+    if not os.path.isfile(dump):
+        # A FAIL line with openEMS's own last words, never a traceback that
+        # hides every check after it.
+        check("12. openEMS wrote its metal dump for " + os.path.basename(d),
+              False, ((r.stdout or "") + (r.stderr or ""))[-300:])
+        return None
+    pts, edges = _pec_edges(dump)
+    zs = max(abs(v) for q in pts for v in q)
+    unit = 1e3 if zs < 1.0 else 1.0          # the dump is in metres
+    got = [0, 0]
+    for a, b in edges:
+        za, zb = pts[a][2] * unit, pts[b][2] * unit
+        if abs(za - zb) > 1e-6:
+            continue
+        for k, z in enumerate((z_lo, z_hi)):
+            if abs(za - z) < 1e-4:
+                got[k] += 1
+    return got[0], got[1]
+
+
+def _seat_section(wr, work):
+    """12. A body's faces that lie ON grid planes (2026-12-28, a forum user's
+    QO-100 patch: 1 mm plates drawn on whole millimetres, a 1 mm grid, the
+    resonance 15 % low). See geometry.seat_stl."""
+    import FreeCAD
+    import Part
+
+    from emstudio.objects import material as material_mod
+    from emstudio.setup.solvers import find_openems_python
+    from emstudio.solvers.openems import geometry as geo
+
+    V = FreeCAD.Vector
+
+    # -- the move itself, on a hand-written STL ----------------------------
+    d = os.path.join(work, "seat_unit")
+    os.makedirs(d, exist_ok=True)
+    p = os.path.join(d, "box.stl")
+    _box_stl(p, (10, 20, 3), (50, 60, 4))
+    res = geo.seat_stl(p)
+    lo, hi = _stl_box_of(p)
+    grow = [(10 - lo[0]), (20 - lo[1]), (3 - lo[2]),
+            (hi[0] - 50), (hi[1] - 60), (hi[2] - 4)]
+    check("12a. seat_stl moves all six faces of a box OUT by a micron "
+          "(0.9-3 um each: the full distance, never a multiple of it)",
+          res == (8, 0) and all(0.9e-3 <= g <= 3e-3 for g in grow),
+          "{0}; out by {1} um".format(
+              res, ", ".join("{0:.2f}".format(g * 1e3) for g in grow)))
+    _box_stl(p, (10, 20, 3), (50, 60, 4), inward=True)
+    with open(p, "rb") as fh:
+        before = fh.read()
+    res = geo.seat_stl(p)
+    with open(p, "rb") as fh:
+        after = fh.read()
+    check("12b. a surface wound INWARD is left byte-for-byte alone (outward "
+          "is not known, and the wrong way would undo the point)",
+          res is None and before == after, repr(res))
+    _box_stl(p, (10000, 0, 0), (10040, 40, 1))
+    geo.seat_stl(p)
+    lo, hi = _stl_box_of(p)
+    check("12c. 10 m from the origin the move is still there after float32 "
+          "(scaled to the coordinate: a micron alone rounds away)",
+          hi[0] - 10040 >= 5e-3 and 0 - lo[2] >= 5e-3,
+          "x out by {0:.1f} um, z by {1:.1f} um".format(
+              (hi[0] - 10040) * 1e3, -lo[2] * 1e3))
+
+    # -- through the writer, into openEMS's own operator -------------------
+    # A 40 x 40 x 1 mm plate with one corner cut (so it is NOT a box and
+    # goes out as an STL), alone in the model: the deck puts grid lines on
+    # the body's bounding box, so BOTH faces lie exactly on a grid plane.
+    # (The port is only there because a deck needs one: _analysis draws it
+    # along x, in air, clear of the plate and of both its face planes.)
+    python = find_openems_python()
+    doc = FreeCAD.newDocument("stlgate_seat")
+    ana, solver = _analysis(doc, 2.0e9, 3.0e9, mr=20,
+                            port_line=((-8, 5, 10), (-4, 5, 10)))
+    plate = Part.makeBox(40.0, 40.0, 1.0, V(0, 0, 3))
+    cut = Part.Face(Part.makePolygon(
+        [V(40, 40, 2), V(30, 40, 2), V(40, 30, 2), V(40, 40, 2)])).extrude(
+            V(0, 0, 3))
+    obj = doc.addObject("Part::Feature", "CutPlate")
+    obj.Shape = plate.cut(cut)
+    m = material_mod.makeMaterial(doc, ana, name="SeatPEC",
+                                  category="Metal (PEC)")
+    m.References = [(obj, "")]
+    doc.recompute()
+
+    def skins(tag):
+        dd = os.path.join(work, tag)
+        os.makedirs(dd, exist_ok=True)
+        path, deck = _deck_or_fail(wr, ana, solver, dd, "12 " + tag)
+        if path is None:
+            return None
+        return _skins(python, dd, deck, 3.0, 4.0)
+
+    got = skins("seat_on")
+    check("12d. a cut-corner plate on grid planes has its metal skin on "
+          "BOTH faces in openEMS's operator (underside = top)",
+          got is not None and got[0] == got[1] and got[1] > 500,
+          "underside {0}, top {1} in-plane metal edges".format(*(got or (0, 0))))
+    # NEGATIVE CONTROL: the same deck with the STL as v1.16.2 wrote it.
+    keep = geo.seat_stl
+    geo.seat_stl = lambda path: None
+    try:
+        old = skins("seat_off")
+    finally:
+        geo.seat_stl = keep
+    check("12e. CONTROL — unseated, one face has no skin (the defect this "
+          "section exists for; if this fails openEMS's tie changed and 12d "
+          "proves nothing)",
+          old is not None and min(old) < 0.1 * max(old) and max(old) > 500,
+          "underside {0}, top {1}".format(*(old or (0, 0))))
+
+
+def _gap_section(wr, work):
+    """13. The air gap between two facing metal faces (2026-12-28, the same
+    forum patch): its two faces are grid planes and it gets its cells, even
+    when both faces are INSIDE one fused solid. See writer._gap_entries."""
+    import FreeCAD
+    import Part
+
+    from emstudio.objects import material as material_mod
+    from emstudio.setup.solvers import find_openems_python
+
+    V = FreeCAD.Vector
+    python = find_openems_python()
+    # 2.7 mm on purpose: not a multiple of anything the grid would lay on
+    # its own (the forum model's 3 mm gap sat on whole millimetres, and its
+    # port ended on both faces — that is the luck this rule replaces).
+    GAP = 2.7
+
+    def model(tag, one_body=True, filled=False, wide=40.0, eps=3.0,
+              thick=1.0):
+        """A 60 x 60 x 1 mm plate (top at z = 0) under a ``wide`` square
+        plate whose underside is at z = GAP; ``one_body`` fuses them, with a
+        6 mm post, into ONE solid. Returns (ana, solver)."""
+        doc = FreeCAD.newDocument("stlgate_gap_" + tag)
+        # 2-3 GHz at MeshResolution 20: a 5 mm global cell, so nothing but
+        # the rule puts three cells in 2.7 mm. The port is only there
+        # because a deck needs one (along x, in air, clear of every plane).
+        ana, solver = _analysis(doc, 2.0e9, 3.0e9, mr=20,
+                                port_line=((-28, 5, 10), (-24, 5, 10)))
+        lower = Part.makeBox(60.0, 60.0, thick, V(-30, -30, -thick))
+        upper = Part.makeBox(wide, wide, thick, V(-wide / 2, -wide / 2, GAP))
+        mat = material_mod.makeMaterial(doc, ana, name="GapPEC",
+                                        category="Metal (PEC)")
+        if one_body:
+            post = Part.makeBox(6.0, 6.0, GAP, V(-3, -3, 0))
+            body = doc.addObject("Part::Feature", "GapBody")
+            body.Shape = lower.fuse(post).fuse(upper).removeSplitter()
+            mat.References = [(body, "")]
+        else:
+            lo = doc.addObject("Part::Feature", "LowerPlate")
+            lo.Shape = lower
+            up = doc.addObject("Part::Feature", "UpperPlate")
+            up.Shape = upper
+            mat.References = [(lo, ""), (up, "")]
+        if filled:
+            slab = doc.addObject("Part::Feature", "Slab")
+            slab.Shape = Part.makeBox(60.0, 60.0, GAP, V(-30, -30, 0))
+            dm = material_mod.makeMaterial(doc, ana, name="GapDiel",
+                                           category="Dielectric")
+            dm.RelPermittivity = eps
+            dm.References = [(slab, "")]
+        doc.recompute()
+        return ana, solver
+
+    def z_lines(tag, ana, solver):
+        d = os.path.join(work, "gap_" + tag)
+        _path, text = _deck_or_fail(wr, ana, solver, d, "13 " + tag)
+        if not text:
+            return None, ""
+        _x, xml, _o = _preview(python, d, text)
+        return _grid_lines(xml, "z"), text
+
+    def inside(zs):
+        """(z = 0 is a line, z = GAP is a line, cells between them)."""
+        zs = zs or []
+        on0 = any(abs(z) < 1e-9 for z in zs)
+        on1 = any(abs(z - GAP) < 1e-9 for z in zs)
+        return on0, on1, len([z for z in zs if -1e-9 < z < GAP + 1e-9]) - 1
+
+    ana, solver = model("one")
+    zs, text = z_lines("one", ana, solver)
+    on0, on1, n = inside(zs)
+    check("13a. ONE fused solid: both faces of its inner air gap are grid "
+          "planes in openEMS's own grid (neither is a bounding-box face)",
+          on0 and on1, "z = 0 {0}, z = {1} {2}".format(
+              "on" if on0 else "OFF", GAP, "on" if on1 else "OFF"))
+    check("13b. ...and the gap has its cells",
+          n >= int(wr.MIN_CELLS_ACROSS_GAP),
+          "{0} cells across {1} mm (rule: {2:g})".format(
+              n, GAP, wr.MIN_CELLS_ACROSS_GAP))
+    check("13c. ...and the deck names it",
+          "the gap inside 'GapBody'" in text)
+    est = wr.grid_estimate(ana, solver)
+    check("13d. the pre-solve estimate counts the gap as refined (it prices "
+          "the run on the same plan)",
+          bool(est) and est["refined"] == 2,
+          "refined {0}, finest {1:.3g} mm".format(
+              est and est["refined"], est and est["min_cell_mm"]))
+    # NEGATIVE CONTROL: the writer as v1.16.2 had it — no gap rule.
+    keep = wr._gap_entries
+    wr._gap_entries = lambda mats, res, *_more: []
+    try:
+        zs_old, _t = z_lines("one_off", ana, solver)
+    finally:
+        wr._gap_entries = keep
+    _o0, o1, _n = inside(zs_old)
+    check("13e. CONTROL — without the rule the upper face is BETWEEN grid "
+          "planes (if this fails the model lands there by luck and 13a "
+          "proves nothing)", zs_old is not None and not o1,
+          "nearest line {0:.4f} mm from z = {1}".format(
+              min(abs(z - GAP) for z in (zs_old or [1e9])), GAP))
+
+    ana, solver = model("two", one_body=False)
+    zs, text = z_lines("two", ana, solver)
+    on0, on1, n = inside(zs)
+    check("13f. two separate plates: named as the gap BETWEEN them, with "
+          "its cells",
+          "the gap between 'LowerPlate' and 'UpperPlate'" in text
+          and n >= int(wr.MIN_CELLS_ACROSS_GAP), "{0} cells".format(n))
+    # CONTROL for the cells (13b's body would get three from its own
+    # thickness once the planes are lines; these plates get them from the
+    # rule alone).
+    keep = wr._gap_entries
+    wr._gap_entries = lambda mats, res, *_more: []
+    try:
+        zs_old, _t = z_lines("two_off", ana, solver)
+    finally:
+        wr._gap_entries = keep
+    n_old = inside(zs_old)[2]
+    check("13f'. CONTROL — without the rule the same gap has fewer",
+          zs_old is not None and n_old < int(wr.MIN_CELLS_ACROSS_GAP),
+          "{0} cell(s)".format(n_old))
+    ana, solver = model("filled", one_body=False, filled=True)
+    _zs, text = z_lines("filled", ana, solver)
+    check("13g. a gap a DIELECTRIC fills is left to the dielectric's own "
+          "rule (a printed patch keeps its grid)",
+          bool(text) and "the gap " not in text)
+    ana, solver = model("airbox", one_body=False, filled=True, eps=1.0)
+    _zs, text = z_lines("airbox", ana, solver)
+    check("13g'. ...but an AIR box (relative permittivity 1) drawn through "
+          "the gap does not switch the rule off",
+          "the gap between 'LowerPlate' and 'UpperPlate'" in text)
+    # Two THICK blocks (10 mm at a 5 mm cell): openEMS's own convention
+    # puts a line a third of a cell OUTSIDE each face and none on it, so a
+    # plane added on the face would make a sliver (review, 2026-12-28:
+    # 0.033 mm for a 1.7 mm slot, a 26 times shorter timestep).
+    ana, solver = model("thick", one_body=False, thick=10.0)
+    zs, text = z_lines("thick", ana, solver)
+    zs = sorted(zs or [])
+    near = [b - a for a, b in zip(zs[:-1], zs[1:])
+            if a > -2.0 and b < GAP + 2.0]
+    check("13i. a gap between two THICK boxes gets its cells with no sliver "
+          "(their faces are not anchored: the smallest cell there is at "
+          "least a quarter of the gap's own step)",
+          "the gap between 'LowerPlate' and 'UpperPlate'" in text
+          and bool(near)
+          and min(near) >= 0.25 * GAP / wr.MIN_CELLS_ACROSS_GAP
+          and inside(zs)[2] >= int(wr.MIN_CELLS_ACROSS_GAP) - 1,
+          "smallest cell {0:.3f} mm, {1} whole cell(s) inside".format(
+              min(near or [0.0]), inside(zs)[2]))
+    ana, solver = model("narrow", one_body=False, wide=2.0)
+    _zs, text = z_lines("narrow", ana, solver)
+    check("13h. two faces overlapping by LESS than the gap is tall are not "
+          "a gap (a wire end over a plate)",
+          bool(text) and "the gap " not in text)
+
+    # A lumped element's OWN gap stays one cell long. Asked of the rule
+    # itself, on plain boxes: the end-to-end proof is lumped_load_openems's
+    # short-gap bar, which went NaN the one time this was missing (a 0.2 mm
+    # load gap cut into three cells — the stability guard's law is for an
+    # element on one grid edge). 10 mm stands for a twentieth of a
+    # wavelength; the element is a line on the bars' axis.
+    def bars(side):
+        h = side / 2.0
+        return [{"kind": "metal", "name": "Bars", "prims": [
+            {"kind": "box", "label": "BarLow",
+             "start": (-h, -h, -30.0), "stop": (h, h, 0.0)},
+            {"kind": "box", "label": "BarUp",
+             "start": (-h, -h, 0.6), "stop": (h, h, 30.0)}]}]
+    line = [((0.0, 0.0, 0.0), (0.0, 0.0, 0.6))]
+    own = wr._gap_entries(bars(2.0), 5.0, line, 10.0)
+    bare = wr._gap_entries(bars(2.0), 5.0, (), 10.0)
+    away = wr._gap_entries(bars(2.0), 5.0,
+                           [((0.0, 0.0, 40.0), (0.0, 0.0, 41.0))], 10.0)
+    big = wr._gap_entries(bars(40.0), 5.0, line, 10.0)
+    check("13j. the gap a lumped port or load bridges between two small "
+          "conductor ends is left ONE cell long (the element's own gap)",
+          own == [], "{0} entr(ies)".format(len(own)))
+    check("13j'. CONTROL — the same gap with no element in it, or with the "
+          "element somewhere else, IS refined",
+          len(bare) == 1 and len(away) == 1
+          and "the gap between 'BarLow' and 'BarUp'"
+          == bare[0]["src"]["label"],
+          "{0} and {1} entr(ies)".format(len(bare), len(away)))
+    check("13k. ...and a feed across the gap between two LARGE faces (a "
+          "patch over its ground: wider than a twentieth of a wavelength) "
+          "does not switch the rule off",
+          len(big) == 1 and abs(big[0]["step"] - 0.6 / wr.MIN_CELLS_ACROSS_GAP)
+          < 1e-12, "{0} entr(ies)".format(len(big)))
 
 
 if __name__ == "__main__" or "FreeCAD" in sys.modules:
