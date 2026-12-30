@@ -243,7 +243,9 @@ SOLVER_REQS = {
 
 def freecad_v11_mod_dir():
     """The customer FreeCAD's user ``Mod`` directory on THIS platform, or None:
-    26.3's (``v26-3``) where it exists, else 1.1's (``v1-1``). The name is
+    26.3's (``v26-3``) where it exists, else 1.1's (``v1-1``) - and never a
+    folder whose ``EMStudio`` is a LINK to the source tree (the home box's
+    v26-3 since 2026-12-30; see the end of this function). The name is
     from when 1.1 was the only versioned folder; three callers import it.
 
     ⚠⚠ THREE branches, because ``os.name`` is ``"posix"`` on macOS AND Linux —
@@ -290,9 +292,27 @@ def freecad_v11_mod_dir():
     found = [os.path.join(root, ver, "Mod") for root in roots
              for ver in ("v26-3", "v1-1")
              if os.path.isdir(os.path.join(root, ver, "Mod"))]
+    # A LINK is never a customer copy: since 2026-12-30 (AJ: the latest
+    # FreeCAD is what everything runs through) the home box's v26-3 holds the
+    # live source tree as a symlink, and the Add-on Manager's own install -
+    # the customer's view - lives in v1-1. Reading the link would compare the
+    # working tree with itself: a gate that cannot fail. So a folder whose
+    # EMStudio is a link is passed over, for the copy check AND as the
+    # nothing-found fallback.
+    # islink alone misses a Windows JUNCTION (not a symlink to Python), which
+    # is what the same layout would be there: so also ask where the folder
+    # really is, and whether that is this very tree.
+    _tree = os.path.realpath(os.path.join(os.path.dirname(
+        os.path.abspath(__file__)), os.pardir, os.pardir))
+
+    def _dev_link(mod):
+        p = os.path.join(mod, "EMStudio")
+        return os.path.islink(p) or (
+            os.path.isdir(p) and os.path.realpath(p) == _tree)
     for cand in found:
-        if os.path.isdir(os.path.join(cand, "EMStudio")):
+        if os.path.isdir(os.path.join(cand, "EMStudio")) and not _dev_link(cand):
             return cand
+    found = [cand for cand in found if not _dev_link(cand)]
     return found[0] if found else None
 
 

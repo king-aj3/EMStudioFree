@@ -15,6 +15,61 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 > next entry was written straight under the heading). It is the release safety
 > net; put it back rather than letting it go.
 
+## [1.16.4] — 2026-12-30
+
+> ⛳ Renamed from `[Unreleased]` on release.
+>
+> **Proof before the tag (2026-12-30, the home Linux box).** The full `--all`
+> battery on the fix commit: 128 of 129 gates passed, none skipped (5,394
+> checks). The one failure, `palace_dipole_farfield`, was its Palace solve
+> cut off at the gate's own 30-minute limit while other solves were running
+> on the box (it takes about 27 minutes alone). Run again by itself on the
+> idle box, the same way the battery runs it, it passed (10 checks, 1,643 s).
+> Logs: `build-logs/emstudio-v1.16.3/battery-all-20261230-112751.log` and
+> `palace_dipole_farfield-rerun-20261230.log`.
+
+### Fixed — openEMS: the edges of a plate inside an irregular solid had no grid lines
+
+- **What went wrong.** The same forum patch feed (v1.16.3 below), after that
+  fix, still put its best match at 2.372 GHz at the default grid where a grid
+  study settles on 2.416 GHz (MeshResolution 200 and 300 agree: 26 and 129
+  million cells), with an axial ratio of 7.9 dB at 2.400 GHz against 4.6 dB.
+- **Why.** openEMS lays grid lines round the edges of a BOX by itself (the
+  thirds rule) but none for an irregular solid, and the solid's bounding box
+  was the only other source of lines. A patch cut from one fused body had
+  lines on its two gap faces (v1.16.3) and none at its rim, so its edges fell
+  wherever the lines happened to be, and its resonance follows its length as
+  the grid sees it. Refining only moved the answer about (by 12 MHz either
+  way over twelve trials) as the lines slid past the rim.
+- **Change.** Where the gap rule finds an air gap, the flat, grid-square rim
+  faces of the irregular plates either side now get the thirds rule: one line
+  a third of the local cell inside the metal, one two thirds outside
+  (`writer._gap_rims`, `writer._rim_lines`). No cells are added.
+- **Measured** on his file, unchanged, default grid (2.34 million cells,
+  under two minutes): best match **2.420 GHz**, better than 10 dB from 2.384
+  to 2.456 GHz, axial ratio **4.5 dB** at 2.400 GHz. With the body's cell
+  halved (7.2 million cells) the answer stays at 2.416 GHz.
+- **A note, when it applies.** A model with such a plate now says so in the
+  Report view and the solver log: its straight edges are on the grid, a round
+  or slanted edge is still drawn in steps of the cell, and a run at a higher
+  MeshResolution is the check if the frequency matters to better than about
+  1 %.
+- **What does not move.** Every shipped example and template writes the same
+  deck as before, byte for byte (42 cases, 183 files, FreeCAD 26.3): boxes
+  keep openEMS's own edge lines, and a model with no irregular gap plate has
+  no rim to find. Gate: `stl_mesh_openems` 13l-13n, with a control that
+  fails without the rule.
+
+### Changed — tooling: FreeCAD 26.3 runs the live source tree on the home box
+
+- The live tree is linked into FreeCAD 26.3's add-on folder (and stays in
+  0.21.2's); the Add-on Manager's own install, the customer's view, is the
+  one in 1.1's folder. `run_battery.freecad_v11_mod_dir` passes over a folder
+  whose `EMStudio` is a link (reading it would compare the tree with itself),
+  and `tools/check_installed.py` runs the FreeCAD whose folder that is.
+- `tests/smoke.py`: the openEMS python resolver check no longer fails on a
+  box whose real Solver Setup holds a saved openEMS python.
+
 ## [1.16.3] — 2026-12-28
 
 > ⛳ Renamed from `[Unreleased]` on release.

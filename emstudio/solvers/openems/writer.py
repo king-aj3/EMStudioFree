@@ -307,6 +307,8 @@ def _refinement_plan(mats, mesh_res_mm, lumped_spans=(), small_mm=0.0):
     # model with no such gap has the plan it always had, entry for entry.
     plan.extend(_gap_entries(mats, mesh_res_mm, lumped_spans, small_mm))
     _untangle_blankets(plan)
+    # last: the thirds are taken from the cell the finished plan lays there
+    _rim_lines(plan, mesh_res_mm, _known_planes(mats, plan, lumped_spans))
     return plan
 
 
@@ -579,9 +581,12 @@ def _gap_entries(mats, mesh_res_mm, lumped_spans=(), small_mm=0.0):
                     key = (ax, round(a, 6), round(uf[2], 6))
                     planes = tuple(c for c, f in ((a, lf), (uf[2], uf))
                                    if f[8])
+                    rim = _gap_rims(faces, ax, (a, uf[2]), lo, hi,
+                                    (lf[5], uf[5]))
                     if key in found:
                         # one gap seen from several faces: keep the union
                         e = found[key]
+                        e["rim"] = e["rim"] | rim
                         e["src"]["start"] = tuple(
                             min(e["src"]["start"][i], lo[i]) for i in range(3))
                         e["src"]["stop"] = tuple(
@@ -601,9 +606,154 @@ def _gap_entries(mats, mesh_res_mm, lumped_spans=(), small_mm=0.0):
                                     "start": tuple(lo), "stop": tuple(hi)},
                             "prim": lf[6], "mat": lf[7], "step": step,
                             "blanket": None, "zones": zones,
-                            "gap": (ax, planes)}
+                            "gap": (ax, planes), "rim": rim}
                 break
     return [found[k] for k in sorted(found)]
+
+
+def _gap_rims(faces, ax, planes, lo, hi, labels):
+    """The RIM faces of the plates either side of one air gap, as a set of
+    ``(axis, sign, position)``: flat faces square to the grid, READ from an
+    irregular solid, that stand on one of the gap's two planes inside the
+    gap's own footprint — the edge of a patch cut from one fused body.
+
+    WHY (2026-12-30, the forum patch again). openEMS puts grid lines round a
+    BOX's edges by itself (AddEdges2Grid, the thirds rule) but none for a
+    polyhedron, and the body's bounding box is the only other source of
+    lines: a plate inside a fused solid had lines on its two gap faces (the
+    v1.16.3 rule above) and NONE at its rim, so its edges fell wherever the
+    0.97 mm lines happened to be. A patch's resonance follows its length as
+    the grid sees it. MEASURED on that model, default grid, 2.39 M cells
+    (build-logs/edge-refine-2026-12-30):
+        rims wherever they fall:  best match 2.368 GHz, axial ratio 7.9 dB
+        lines ON the rims:        2.396 GHz, 4.6 dB
+        thirds at the rims:       2.420 GHz, 4.5 dB
+        MeshResolution 200/300:   2.416 GHz, 4.6 dB (26 M / 129 M cells)
+    and with the thirds the answer stays at 2.416 when the body's cell is
+    halved (7.2 M cells) — it was a line-placement error, not a cell size.
+    Refining instead moved it by +-12 MHz as zone boundaries shifted the
+    lines past the rim (twelve trials there).
+    Only READ faces: a box's rim already has openEMS's own lines, and its
+    deck must not move. A curved or slanted rim (a disc, a cut corner) has
+    no face in one grid plane and gets nothing — that remainder is what the
+    note in write_deck is about.
+    """
+    o1, o2 = [i for i in range(3) if i != ax]
+    out = set()
+    for f in faces:
+        j = f[0]
+        if not f[8] or j == ax or f[5] not in labels:
+            continue
+        k = o2 if j == o1 else o1
+        # stands on one of the gap's planes (a 1 mm plate's side face runs
+        # from the gap plane to its far face)...
+        if not any(f[3][ax] - 1e-6 <= c <= f[4][ax] + 1e-6 for c in planes):
+            continue
+        # ...inside the gap's footprint, and along it, not just at a corner
+        if not (lo[j] - 1e-6 <= f[2] <= hi[j] + 1e-6):
+            continue
+        if min(hi[k], f[4][k]) - max(lo[k], f[3][k]) <= 1e-6:
+            continue
+        out.add((j, f[1], round(f[2], 9)))
+    return frozenset(out)
+
+
+def _rim_lines(plan, mesh_res_mm, planes=None):
+    """Give every gap entry its ``"rim_lines"``: ``{axis: (lines...)}`` —
+    for each rim (:func:`_gap_rims`) one line a third of the LOCAL cell
+    inside the metal and one two thirds outside, openEMS's own thirds rule
+    (AddEdges2Grid's metal_edge_res) for an edge it cannot see.
+
+    The local cell is the finest zone step any entry lays at that place,
+    else the global cell: the thirds only work against the cell that is
+    really there (MEASURED: thirds of HALF the local cell gave 2.404 GHz
+    where thirds of the cell gave 2.420 and the converged answer is 2.416).
+
+    A rim is LEFT ALONE — no lines at all, the grid it had — when anything
+    else that is or becomes a grid line is nearer than two cells, because
+    the two lines are pinned (write_deck snaps them) and a line a hair from
+    another sets the timestep for the whole run (Courant). Judged over the
+    WHOLE plan, per axis (the one review round, 2026-12-30: judged per
+    entry, a stacked patch's 40 and 39.9 mm plates gave a 0.05 mm cell):
+      * another rim, of any entry, that is not this same edge;
+      * a known plane, ``planes[axis]``: every part's and prim's bounding
+        box, every gap's faces, every lumped element's ends. A rim ON one
+        (a plate flush with its body's box) already has its line, and the
+        pair either side would leave a third of a cell;
+      * a blanketed part's own even lines across the rim.
+    ⚠ The cell is read from the whole plan: an entry the budget later drops
+    (an over-limit model) still counts. Such a model gets thirds of a step
+    that is not laid there — less right, never a thin cell.
+    """
+    planes = planes or {}
+    tol = 1e-6
+    rims = {0: [], 1: [], 2: []}        # axis -> [(pos, sign, entry)]
+    for e in plan:
+        for j, sg, pos in sorted(e.get("rim") or ()):
+            rims[j].append((pos, sg, e))
+
+    def cell(j, pos):
+        h = mesh_res_mm
+        for e in plan:
+            for lo, hi, step in (e["zones"] or {}).get(j, ()):
+                if lo - 1e-9 <= pos <= hi + 1e-9 and 0.0 < step < h:
+                    h = step
+        return h
+
+    def crowded(j, pos, sg, h):
+        for pp, ss, _e in rims[j]:
+            d = abs(pp - pos)
+            if d <= tol:
+                if ss != sg:
+                    return True         # both sides of one plane: no edge
+                continue                # this same edge, seen twice
+            if d < 2.0 * h:
+                return True
+        if any(abs(c - pos) < 2.0 * h for c in planes.get(j, ())):
+            return True
+        for e in plan:
+            b = e["blanket"]
+            if b is not None and b[j] > 2 \
+                    and float(e["src"]["start"][j]) - 2.0 * h <= pos \
+                    <= float(e["src"]["stop"][j]) + 2.0 * h:
+                return True
+        return False
+
+    out = {id(e): {0: set(), 1: set(), 2: set()} for e in plan}
+    for j in range(3):
+        for pos, sg, e in rims[j]:
+            h = cell(j, pos)
+            if not crowded(j, pos, sg, h):
+                out[id(e)][j].update(
+                    (pos - sg * h / 3.0, pos + sg * 2.0 * h / 3.0))
+    for e in plan:
+        if e.get("gap"):
+            e["rim_lines"] = {j: tuple(sorted(v))
+                              for j, v in out[id(e)].items()}
+
+
+def _known_planes(mats, plan, lumped_spans=()):
+    """{axis: set(positions)} of everything that is a grid line, or becomes
+    one, before the rims are placed — what :func:`_rim_lines` must keep its
+    lines clear of: each prim's and each source part's bounding box, each
+    gap's faces, each lumped element's ends."""
+    out = {0: set(), 1: set(), 2: set()}
+    for m in mats:
+        for p in m["prims"]:
+            for box in [p] + list(p.get("sources") or ()):
+                if box.get("start") is None or box.get("stop") is None:
+                    continue
+                for i in range(3):
+                    out[i].add(float(box["start"][i]))
+                    out[i].add(float(box["stop"][i]))
+    for e in plan:
+        if e.get("gap"):
+            out[e["gap"][0]].update(e["gap"][1])
+    for s_lo, s_hi in lumped_spans or ():
+        for i in range(3):
+            out[i].add(float(s_lo[i]))
+            out[i].add(float(s_hi[i]))
+    return out
 
 
 def _axis_spans(e, i):
@@ -687,6 +837,9 @@ def _refined_floor(mats, plan, dom_lo, dom_hi, mesh_res_mm, ratio):
         if e.get("gap"):
             # a gap's two faces are grid lines (see _gap_entries)
             anchors[e["gap"][0]].update(e["gap"][1])
+            # ...and the lines round its plates' rims (see _rim_lines)
+            for i, v in (e.get("rim_lines") or {}).items():
+                anchors[i].update(v)
         for i in range(3):
             if e["blanket"] is not None and e["blanket"][i] > 2:
                 anchors[i].update(_linspace(
@@ -3540,6 +3693,10 @@ def write_deck(analysis, solver, workdir, excite_port=None):
     for e in kept:
         if e.get("gap"):
             criticals[e["gap"][0]].update(e["gap"][1])
+            # the rim lines too: smoothing that slid one would undo the
+            # thirds (the trial decks snapped them the same way)
+            for i, v in (e.get("rim_lines") or {}).items():
+                criticals[i].update(v)
     refined = {id(e["src"]): e["step"] for e in kept}
     try:
         _refuse_unresolvable(mats, mesh_res_mm, cost=refusal_cost,
@@ -3556,6 +3713,27 @@ def write_deck(analysis, solver, workdir, excite_port=None):
         _n = ("EMStudio: NOTE - " + drop_text + " The grid still holds each "
               "of them (at least one cell across), but coarsely; thicken or "
               "simplify them for a finer model.")
+        model_notes.append(_n)
+        _say([_n])
+    # A plate over an air gap, cut from an IRREGULAR solid (its gap faces
+    # were READ: e["gap"][1]). Its straight rims are on the grid now
+    # (_gap_rims); a round or slanted rim is still drawn in steps of the
+    # cell, and nothing here can tell how much of the resonance hangs on it.
+    # MEASURED on the forum patch (cut corners, a round reflector, a tube
+    # through the middle): 2.420 GHz at the default grid against 2.416
+    # converged, where it read 2.368 before the rim lines. So this is a
+    # NOTE that says how to check, not a warning that something is wrong.
+    _irr = sorted({e["src"]["label"] for e in kept
+                   if e.get("gap") and e["gap"][1]})
+    if _irr:
+        _n = ("EMStudio: NOTE - " + "; ".join(_irr) + ": the plates either "
+              "side were read from an irregular solid. The straight edges "
+              "the grid could take are on it; a round or slanted edge, or one "
+              "crowded by other lines, is drawn in steps of "
+              "the cell, so a resonance set by this gap can still shift a "
+              "little with the grid. If the frequency matters to better than "
+              "about 1 %, run once more at a higher MeshResolution and "
+              "compare.")
         model_notes.append(_n)
         _say([_n])
     # A lumped port with an end in AIR (see _port_contact_warnings). Here,
@@ -4034,6 +4212,13 @@ def write_deck(analysis, solver, workdir, excite_port=None):
                 w("mesh.AddLine('{0}', [{1}])".format(
                     AXES[e["gap"][0]], ", ".join(
                         "{0:.9g}".format(c) for c in e["gap"][1])))
+            for i, v in sorted((e.get("rim_lines") or {}).items()):
+                if v:
+                    # The thirds rule at the rims of the gap's plates: a
+                    # polyhedron gets no edge lines from openEMS itself
+                    # (see _gap_rims). Only a deck with such a rim has them.
+                    w("mesh.AddLine('{0}', [{1}])  # thirds at the plate's rim".format(
+                        AXES[i], ", ".join("{0:.9g}".format(c) for c in v)))
             what = []
             for i, a in enumerate(AXES):
                 zs = e["zones"][i]

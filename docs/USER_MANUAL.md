@@ -295,6 +295,19 @@ port or load is drawn across, which stays one cell long. Measured on a forum
 user's air-spaced 2.4 GHz patch: three cells and six cells across its 3 mm gap
 place the best match at 2.372 and 2.368 GHz.
 
+**The edges of such a plate (openEMS, after v1.16.3).** openEMS puts grid
+lines round the edges of a box by itself but none for an irregular solid, so a
+plate cut from one fused body (a patch joined to its reflector by a post) had
+no line at its rim. The flat rim faces of the plates either side of an air gap
+now get openEMS's own thirds rule: a line a third of a cell inside the metal
+and one two thirds outside. It adds no cells. On the same forum patch the
+default grid now gives 2.420 GHz and a 4.5 dB axial ratio at 2.400 GHz, where
+MeshResolution 200 and 300 both give 2.416 GHz and 4.6 dB (it read 2.372 GHz
+and 7.9 dB before). A round or slanted edge has no flat face to put a line by
+and is still drawn in steps of the cell: such a model prints a note saying so,
+and one more run at a higher MeshResolution is the check when the frequency
+matters to better than about 1 %.
+
 **Irregular metal is seated one micron outward (openEMS, v1.16.3).** openEMS
 counts a grid edge as metal when its midpoint is inside the solid, and a face
 lying exactly on a grid plane is a tie it used to lose: the underside of an

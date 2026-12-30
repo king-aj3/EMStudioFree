@@ -1028,6 +1028,28 @@ def _battery_gives_each_gate_its_own_tmpdir():
 
 
 def _openems_python_resolver():
+    """:func:`_openems_python_search` with the user's SAVED solver paths out
+    of the way.
+
+    The check below is about the search and the variables. A path saved in
+    Solver Setup comes before both (AJ's ruling of 2026-10-25), so on a box
+    whose real preferences hold a saved openEMS python every one of its
+    asserts got the saved path back and failed — measured 2026-12-30, the
+    first smoke under FreeCAD 26.3's REAL home after a saved choice existed
+    there. The saved-path order has its own checks; here it is switched off,
+    and put back whatever happens (a leaked stub would blind every later
+    check that reads a saved path).
+    """
+    from emstudio.setup import solvers
+    saved = solvers._pref_path
+    solvers._pref_path = lambda key: ""
+    try:
+        _openems_python_search()
+    finally:
+        solvers._pref_path = saved
+
+
+def _openems_python_search():
     """openEMS's interpreter is found on BOTH venv layouts, and asks no FreeCAD.
 
     openEMS is the one backend driven through a python module rather than a

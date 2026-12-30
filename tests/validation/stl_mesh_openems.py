@@ -2757,6 +2757,78 @@ def _gap_section(wr, work):
           bool(est) and est["refined"] == 2,
           "refined {0}, finest {1:.3g} mm".format(
               est and est["refined"], est and est["min_cell_mm"]))
+    # 13l-13o. The RIMS of the gap's plates (2026-12-30, writer._gap_rims):
+    # the 40 mm upper plate ends at x, y = +-20, inside the fused solid's
+    # 60 mm bounding box, so nothing but the rule can put a line near them.
+    def xy_lines(tag, ana, solver):
+        d = os.path.join(work, "gap_" + tag)
+        _path, text = _deck_or_fail(wr, ana, solver, d, "13 " + tag)
+        if not text:
+            return None, None, ""
+        _x, xml, _o = _preview(python, d, text)
+        return _grid_lines(xml, "x"), _grid_lines(xml, "y"), text
+
+    def thirds(ls, edge, sign):
+        """The cell of grid ``ls`` that holds ``edge`` has it a THIRD of the
+        way in from its metal side (the plate lies on ``-sign``): (ok, text)."""
+        ls = sorted(ls or [])
+        below = [v for v in ls if v < edge - 1e-9]
+        above = [v for v in ls if v > edge + 1e-9]
+        if not below or not above or any(abs(v - edge) <= 1e-9 for v in ls):
+            return False, "no cell holds {0:g}".format(edge)
+        a, b = below[-1], above[0]
+        inner = (edge - a) if sign > 0 else (b - edge)
+        frac = inner / (b - a)
+        return abs(frac - 1.0 / 3.0) < 1e-6, \
+            "{0:g} sits {1:.4f} of a {2:.4g} mm cell in from the metal".format(
+                edge, frac, b - a)
+
+    xs, ys, text = xy_lines("one", ana, solver)
+    res = [thirds(ls, sg * 20.0, sg) for ls in (xs, ys) for sg in (-1, 1)]
+    check("13l. ONE fused solid: all four rims of its upper plate sit a "
+          "third of a cell inside openEMS's own grid (the thirds rule a "
+          "polyhedron does not get from AddEdges2Grid)",
+          all(ok for ok, _t in res), "; ".join(t for _ok, t in res))
+    check("13m. ...and the deck says the plates were read from an irregular "
+          "solid, and how to check the answer",
+          "read from an irregular solid" in text
+          and "higher MeshResolution" in text)
+    _rims = wr._gap_rims
+    wr._gap_rims = lambda *a, **k: frozenset()
+    try:
+        xs0, ys0, _t0 = xy_lines("one_norim", ana, solver)
+    finally:
+        wr._gap_rims = _rims
+    res0 = [thirds(ls, sg * 20.0, sg) for ls in (xs0, ys0) for sg in (-1, 1)]
+    check("13l'. CONTROL — without the rule not one of the four rims is on "
+          "thirds (the check above can fail)",
+          not any(ok for ok, _t in res0), "; ".join(t for _ok, t in res0))
+    ana2, solver2 = model("two_rim", one_body=False)
+    _xs2, _ys2, text2 = xy_lines("two_rim", ana2, solver2)
+    check("13n. two separate BOX plates get no rim lines from this rule "
+          "(openEMS's own edge lines are theirs; such a deck must not move)",
+          bool(text2) and "thirds at the plate's rim" not in text2
+          and "thirds at the plate's rim" in text)
+    # 13o. A rim with another line nearer than two cells gets NO lines (the
+    # review round, 2026-12-30): asked of the helper itself, on plain data —
+    # a stacked patch's two plates, a rim on a known plane, and a free rim.
+    def _entry(rim):
+        return {"rim": frozenset(rim), "gap": (2, ()), "blanket": None,
+                "zones": {0: [], 1: [], 2: []},
+                "src": {"start": (0, 0, 0), "stop": (0, 0, 0)}}
+    e1, e2 = _entry({(0, 1, 20.0)}), _entry({(0, 1, 19.95)})
+    wr._rim_lines([e1, e2], 1.0)
+    stacked = e1["rim_lines"][0] + e2["rim_lines"][0]
+    e3 = _entry({(0, 1, 20.0), (1, 1, 20.0)})
+    wr._rim_lines([e3], 1.0, {0: {20.0}, 1: set(), 2: set()})
+    flush, free = e3["rim_lines"][0], e3["rim_lines"][1]
+    check("13o. a rim crowded by another entry's rim, or lying on a known "
+          "plane, gets no lines (they would leave a hair-thin cell and the "
+          "smallest cell sets the timestep); a free rim gets its two",
+          stacked == () and flush == ()
+          and len(free) == 2 and abs(free[0] - (20.0 - 1.0 / 3.0)) < 1e-9
+          and abs(free[1] - (20.0 + 2.0 / 3.0)) < 1e-9,
+          "stacked {0}, on a plane {1}, free {2}".format(stacked, flush, free))
     # NEGATIVE CONTROL: the writer as v1.16.2 had it — no gap rule.
     keep = wr._gap_entries
     wr._gap_entries = lambda mats, res, *_more: []
