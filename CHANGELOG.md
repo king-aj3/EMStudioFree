@@ -15,6 +15,222 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 > next entry was written straight under the heading). It is the release safety
 > net; put it back rather than letting it go.
 
+## [1.17.0] — 2026-12-31
+
+> ⛳ Renamed from `[Unreleased]` on release.
+>
+> **Proof before the tag (2026-12-31, the home Linux box).** Three full `--all`
+> batteries, one after each batch. After the round waveguide port batch: 131
+> of 131 gates passed. After the port warnings batch: 132 of 132, none
+> skipped (5,493 checks). After the last batch (Leave Out of Simulation,
+> idle air, the port check): 132 of 133, none skipped (5,527 checks). The one
+> failure, `stl_mesh_openems` check 6g, was the gate's own control: its
+> "Plastic" was left at a relative permittivity of 1, so it was air, and the
+> new idle-air NOTE correctly appeared on a model the check expected to have
+> no notes. The control now uses a real plastic (3.0); no product code
+> changed. Run again by itself the gate passed on FreeCAD 0.21.2, 1.1.4 and
+> 26.3. Logs: `build-logs/emstudio-v1.16.4/battery-all-20261230-195459.log`,
+> `battery-all-20261231-032054.log`, `battery-all-20261231-094823.log` and
+> `stl_mesh_openems-rerun-20261231.log`.
+
+### Added — Leave Out of Simulation, and FreeCAD's Suppress is honoured
+
+- **What went wrong.** A forum user wanted a patch and its reflector out of a
+  run, to tune a probe faster. Hiding them did nothing: EMStudio solves
+  whatever has a material, visible or not. FreeCAD's Suppress did nothing
+  either: a Body whose first or only feature is suppressed keeps its last
+  good solid, and EMStudio simulated that stale solid without a word. He
+  deleted the parts from a copy of his file.
+- **Now: Analysis ▸ Leave Out of Simulation.** Select bodies (or a material,
+  for every part it holds) and click; the same click again puts them back.
+  The drawing and the materials are not changed. The analysis keeps the list
+  (`LeftOut`), every solver passes over a listed part as if no material
+  referenced it. openEMS names it first among the run's notes (and in the
+  results dialog); NEC-2, Elmer and Palace say it in the Report view when the
+  run starts. A port or a load drawn on a left-out part stays where it is.
+- **What it cannot do:** leave out an ingredient of a fused solid (an arm of
+  a Fusion, the tool of a Cut). FreeCAD hands that solid over finished, so
+  the part is still solved, and the run WARNS that it is not left out. Leave
+  out the solid as a whole.
+- The list survives a part being deleted and its name reused: each entry
+  carries FreeCAD's own object number.
+- **FreeCAD's Suppress** (FreeCAD 1.x and later): a Body with every feature
+  suppressed is left out and named in the notes
+  (`query.fully_suppressed`). A feature suppressed on top of another one
+  always worked and is unchanged. ⚠ This is the one behaviour change: a model
+  that was silently solving a suppressed Body's stale solid no longer does.
+- Measured on his model (lens feed, patch and reflector), cells at
+  `MeshResolution` 20 / 40: as drawn 1.91 M / 29.8 M; the two parts left
+  out, or suppressed, 0.19 M / 2.41 M, the same as deleting them.
+- Gate: the new `leave_out_openems` (SOLVER tier because it builds FreeCAD
+  documents; nothing is solved). The deck with a part left out is the deck
+  with its reference removed, byte for byte but for the note. The cell
+  counts above are measurements on his model, not figures the gate holds.
+  Not gated: the Elmer, Palace and NEC-2 decks of a left-out part (the gate
+  holds the references they read). Gate files 133
+  (FAST 61 / SOLVER 72); 52 GUI commands.
+
+### Changed — openEMS: air that takes no space from another part costs no cells
+
+- A material that is exactly free space (εr 1, μr 1, no loss) was meshed as
+  any thin dielectric: three cells across its thickness in every direction.
+  On the same model, the patch and reflector set to the Air preset took the
+  grid from 1.91 M cells to 15.47 M at `MeshResolution` 20, for two bodies
+  that alter no field.
+- **Now** (`writer._idle_air_notes`): such a material gets no refinement of
+  its own and a NOTE says so: 2.70 M cells on that model. It still counts
+  toward the size of the model, so a domain sized with an air block keeps its
+  size.
+- **Air that carves is untouched.** Air with a HIGHER `Priority` than a part
+  it overlaps (a pocket in a lens, a slot in a plate) is a real instruction
+  and keeps its cells; so does air at the SAME Priority (openEMS has no rule
+  for that tie). A pair that cannot be decided counts as overlapping.
+- ⚠ Behaviour change: a saved model holding such an idle air body gets a
+  coarser grid there than before. No shipped example or template has one
+  (deck snapshot, 183 files, byte for byte).
+
+### Added — openEMS: the port check comes BEFORE the run, and offers the cure
+
+- The port-in-metal warnings below were lines in the notes of a run that had
+  already been paid for. **Run Solver now asks first** when a lumped port is
+  shorted by metal or its line runs into it: the warning in words, then
+  **Fix it**, **Run anyway** or **Cancel** (`ui/run_gui.confirm_ports`).
+  After Fix it the model is checked again: a second port that metal shorts
+  is asked about once more, with no fix on offer. The Element Designer's
+  Verify does not go through Run Solver and does not ask.
+- **Fix it** is offered for a line dug in at an end. It turns on the port's
+  new **`TrimToAir`** switch: the run then uses only the part of the line
+  that is in air, cut back to the metal's surface. The drawing is not edited,
+  so it works for any kind of line, and turning the switch off gives the
+  drawn line back. Off in every saved model.
+- The cut end is placed on the metal to the nanometre, so where the metal
+  face sits on a round coordinate the trimmed port writes the very deck of
+  the same model drawn correctly
+  (gate `leave_out_openems` D4), and that deck is the one
+  `coax_probe_waveguide_openems` solves. A port that metal shorts end to end
+  has no part in air to keep: no fix is offered, and the warning stands.
+- The forum model that started this had its feed line 0.1 mm inside the bore
+  wall; the check names it before the run.
+
+### Added — openEMS: a shorted port says so, and so does a port line that runs into metal
+
+- **What went wrong.** A forum user attached a lumped port to a face of his
+  probe pin, twice. The port then lies inside the metal and is shorted, the
+  run returns |S11| = 1, and nothing said why: the existing check asks whether
+  each end TOUCHES metal, and an end buried in metal touches it.
+- **Now** (`writer._port_inside_metal_notes`): a WARNING when a lumped port
+  lies inside one piece of metal along its whole length (or on a flat face of
+  it, which is what picking that face as the port gives), or passes through
+  metal between its ends, with what a port needs (a line across a gap); and
+  a WARNING when its line merely runs a little way into metal, with the depth
+  at each end and how much of the line is left in air. In the Report view,
+  the solver log and beside the results.
+- **A line drawn too long is not harmless.** Measured on tutorial 43's coax
+  probe in WR90: exact −27.1 dB; 0.6 mm into the wall −15.0 dB; 3 mm into the
+  pin −1.4 dB. And on a second model of the same launcher (a flange,
+  absorbing walls; 1 mm feed gap, best |S11| in 8 to 12 GHz): exact −23.8 dB;
+  0.6 mm into the wall −15.9 dB; 1 mm into the pin −13.4 dB; both −8.7 dB;
+  3 mm into the pin −1.5 dB. The same on a finer grid (−31.3, −14.2, −11.2,
+  −8.1, −1.3 dB). Why openEMS does this was not established; ending the line
+  ON the metal is the cure.
+- Gates: `stl_mesh_openems` 11h2 to 11h6, and the new
+  `coax_probe_waveguide_openems`, which holds the measurement itself. The
+  first gate's own overlap model had a port drawn through a rod, which the
+  new warning caught; it is redrawn.
+
+### Added — tutorial 43: a coax probe into a waveguide, and where the port line goes
+
+- A WR90 launcher built from one pasted block, then the port broken three
+  ways on purpose (0.6 mm too long, 3 mm into the pin, on a face of the pin)
+  so each message is seen once. Reference run: −27.1 dB at 10.82 GHz with the
+  line exact; −15.0 dB, −1.4 dB and −0.2 dB broken.
+- ⚠ The exact model is not converged to a percent, and the tutorial says so:
+  `MeshResolution` 20 / 30 / 40 / 50 / 60 put the dip at 11.30 / 10.82 /
+  11.36 / 10.88 / 11.24 GHz. A 1 mm gap and a 1.27 mm pin are a few cells
+  each. The tutorial teaches running more than one grid and quoting the spread.
+- Gate: `coax_probe_waveguide_openems` (SOLVER) executes the tutorial's four
+  blocks, read out of the file.
+
+### Changed — a new dielectric starts at Priority 5, below metal's 10
+
+- Where two materials fill the same volume the higher `Priority` wins. Every
+  material used to start at 10, so a lens pushed into a pipe was a tie (a
+  WARNING, and no rule for the winner). A material made or re-categorised as
+  `Dielectric` now starts at 5; a Priority you typed is kept; **a saved model
+  keeps the priorities it was solved with** (`material_library.seat_priority`).
+- The Priority moves only when the Category really changes and the Priority
+  was still the old category's default. Picking another preset of the same
+  category on an old model, whose dielectrics all sit at 10, moves nothing.
+- No shipped example's or template's deck changed (183 of 183 files
+  identical). ⚠ That comparison cannot see one thing: the five Palace
+  templates with a dielectric fill (cavity, cylindrical cavity, waveguide,
+  round waveguide, coax) now make it at 5. Palace does not read Priority, so
+  their decks and results are the same.
+
+### Changed — the antenna PDF report carries VSWR, the Smith chart, polarisation and the run's warnings
+
+- It had two pages (summary with S11 and impedance; one pattern). It now adds
+  a VSWR and Smith-chart page (normalised to the port's z0), a Polarisation
+  page when the run has field components (co/cross, RHCP/LHCP, axial ratio),
+  and a last page with the run's own warnings and notes, word for word. Page
+  one says when warnings exist. Gate: `report_pdf`.
+- Polar plots (Pattern, Polarisation, the report) have a line every 15° and a
+  label every 30° (`farfield.polar_spokes`); they had matplotlib's 45°.
+
+### Added — openEMS: a round waveguide port (TE11)
+
+- A port's `PortType` can be **CircWaveguide**: on a round face across a round
+  guide it launches and absorbs the TE11 mode, with the mode's own impedance
+  as the reference, so |S11| is the mismatch of what the guide feeds.
+  `PropagationDirection` is the way the wave travels; `Direction`, across the
+  guide, sets the polarisation. Samples below the cut-off (175.7 / D GHz, D
+  the bore in mm) are left out with a NOTE, as for the rectangular port.
+- Refused in words: a face that is not round within 1 % (it names the
+  rectangular port), a `Direction` along the guide, and any mode but TE11.
+- **Measured** (`circ_waveguide_port_openems`): openEMS's own port on a
+  matched pipe, run directly, returns −26.5 dB with 99.8 % of the power
+  carried through (the gate requires −15 dB and 3 %). Through EMStudio's
+  deck: a closed pipe returns |S11| within 2 % of 1 and its cut-off 3.1 % low
+  (required: 5 % and 6 %); turning `Direction` by 90° turns the far field's
+  polarisation with it, 69 dB (required: 30 dB); −Z, +X and −Y guides are
+  held by their deck lines.
+- An openEMS too old to have the port, and a port face that would leave a
+  sliver of a grid cell beside a metal edge, are each refused in words.
+- **What does not move.** Every other shipped example and template writes
+  the same deck as before, byte for byte (see the last point).
+- **Tutorial 42**, an open-pipe dish feed: |S11| −13.5 dB, 8.02 dBi, 70.6 %
+  aperture efficiency at f/D 0.40 (70.4 % and 70.9 % at MeshResolution 20 and
+  40), the focus half a millimetre outside the mouth. The gate runs the
+  tutorial's own block.
+- ⚠ **Found on the way:** openEMS's waveguide port truncates its probe plane
+  to a whole number when the port's start corner is written as whole numbers
+  (an integer array in its Python). Both waveguide ports now write decimals.
+  For the rectangular port that changes one shipped deck's text and nothing
+  openEMS reads from it: of the 42 shipped cases (183 files, FreeCAD 26.3)
+  only the horn template's deck differs, in one character (`-15` is written
+  `-15.0`); the other 182 files are byte-identical.
+
+### Added — Results: a Dish Feed tab
+
+- On any run with far-field components (the runs that show Polarisation) the
+  results window has a **Dish Feed** tab: spillover, illumination and aperture
+  efficiency against f/D with a marker at the f/D you set, the edge taper at
+  the rim, the f/D the feed suits best, and where to put the dish's focus
+  (the feed's phase centre; for an openEMS run on a named axis, as a point in
+  the model).
+- It states what it leaves out: blockage, surface error, and the feed's own
+  loss and mismatch. A waveguide-fed openEMS run records nothing behind its
+  port plane, and the tab says so when that shows.
+- **Checked** (`dishfeed`, FAST, no solver): closed forms for cosⁿ feeds to
+  0.2 % (n = 2, 4, 8 at f/D 0.30, 0.45, 0.65), both circular hands, feeds
+  from 12 mm to 8 wavelengths off the pattern's origin found there with the
+  same figures, a feed along −z, and phi grids written three ways.
+- Refused in words: a pattern that stops at the horizon (a NEC-2 run over a
+  ground plane has no lower half), and a phase centre the search cannot find
+  within 64 wavelengths (the tab says so instead of quoting the edge of its
+  search).
+- Counts: gates 129 → 131 (FAST 61, SOLVER 70); the free tree 111 → 113.
+
 ## [1.16.4] — 2026-12-30
 
 > ⛳ Renamed from `[Unreleased]` on release.

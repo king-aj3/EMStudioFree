@@ -954,6 +954,11 @@ def _overlap_section(wr, work):
                                      category="Dielectric")
     diel.Label = "Plastic"
     diel.References = [(b, "")]
+    # A plastic, not the default 1.0. Left at 1 this part IS air, and since
+    # v1.17.0 air that takes no space from another part earns the idle-air
+    # NOTE — correct, and it made 6g's "a model with no notes" false the
+    # moment its Priority dropped below the metal's (proof battery, 12-31).
+    diel.RelPermittivity = 3.0
     metal.Priority = diel.Priority = 10
     doc.recompute()
 
@@ -998,6 +1003,24 @@ def _overlap_section(wr, work):
     check("6h. past the exact-test time budget the pair is still warned, on "
           "its bounding boxes ('may overlap', 160 mm^3)",
           len(w0) == 1 and "may overlap" in w0[0] and "160 mm^3" in w0[0], w0)
+    # ⚠ The port, for the deck checks below. Until v1.17.0 it stayed where
+    # _analysis drew it, (-2..2, 0, 5): straight through the rod's diameter,
+    # which "touched metal at both ends" and so said nothing. That port is
+    # SHORTED, and the writer now says so (_port_inside_metal_notes) — which
+    # is right, and made 6f/6g's "exactly these notes" false. So the port is
+    # drawn as a port: from the rod's surface across 2 mm to a stub of its
+    # own. The stub is metal at a HIGHER Priority than the plastic it sits
+    # in, so it adds no tie of its own to the one 6e counts.
+    stub = doc.addObject("Part::Feature", "Stub")
+    stub.Shape = Part.makeBox(2, 2, 2, FreeCAD.Vector(4, -1, 4))
+    stub.Label = "Feed stub"
+    stub_m = material_mod.makeMaterial(doc, ana, name="OvStub",
+                                       category="Metal (PEC)")
+    stub_m.References = [(stub, "")]
+    stub_m.Priority = 20
+    doc.getObject("FeedLine").Shape = Part.makeLine(
+        FreeCAD.Vector(2, 0, 5), FreeCAD.Vector(4, 0, 5))
+    doc.recompute()
     # End to end: the warning reaches the DECK (so the solver log) as an
     # ASCII print, and the deck still compiles.
     d = os.path.join(work, "ov_deck")
@@ -2354,8 +2377,87 @@ def _review_fix_section(wr, work):
     w, back, said = notes_for("across", (-1, 0, 0), (1, 0, 0))
     w2, back2, _s2 = notes_for("inside", (-3, 0, 0), (3, 0, 0))
     check("11h. CONTROL: drawn arm to arm (ends ON the faces), or with both "
-          "ends INSIDE the arms: no port WARNING", w == [] and w2 == []
+          "ends INSIDE the arms: no 'touches no metal' WARNING (11h2 holds "
+          "what the second one does say)", w == [] and w2 == []
           and back == [], (w + w2 + back)[:1])
+    # -- a port that metal SHORTS, and a line that runs into metal ------------
+    # (writer._port_inside_metal_notes, v1.17.0.) An end buried in metal
+    # "touches" it, so 11h's second case was silent — and so was the port a
+    # forum user attached to a face of his probe pin, twice.
+    def inside_notes(back):
+        return [(lvl, t) for lvl, t in back
+                if "INSIDE the metal" in t or "THROUGH the metal" in t
+                or "ON the metal of" in t or "meets the metal of" in t
+                or "line runs" in t]
+
+    got = inside_notes(back2)
+    check("11h2. the line drawn 2 mm INTO each arm (x = -3..3 across the "
+          "-1..1 gap): one WARNING (measured: the result is wrong) with both "
+          "depths, both arms and what is left in air (2 mm of the 6 drawn), "
+          "FIRST among the notes, saying to end the line ON the metal",
+          len(got) == 1 and got[0][0] == "warning" and back2[:1] == got
+          and "2 mm into 'Arm B' at its x = -3 mm end" in got[0][1]
+          and "2 mm into 'Arm A' at its x = 3 mm end" in got[0][1]
+          and "only 2 mm of the 6 mm drawn is in air" in got[0][1]
+          and "WRONG" in got[0][1] and "ON the metal" in got[0][1],
+          got[:1])
+    check("11h3. CONTROL: the line drawn arm to arm, ends ON the faces, says "
+          "nothing of the kind", inside_notes(back) == [])
+    _w, back3, said3 = notes_for("buried", (5, 0, 0), (9, 0, 0))
+    got = inside_notes(back3)
+    check("11h4. a port drawn wholly INSIDE one arm (what attaching it to a "
+          "face of the conductor gives): a WARNING that it is shorted, naming "
+          "the part and saying what a port needs, FIRST among the notes and "
+          "said in the Report view",
+          len(got) == 1 and got[0][0] == "warning"
+          and "lies INSIDE the metal of 'Arm A'" in got[0][1]
+          and "it is shorted" in got[0][1] and "across a gap" in got[0][1]
+          and back3[:1] == got and any("INSIDE the metal" in n for n in said3),
+          (got or back3)[:1])
+    # A FLAT face of the arm picked as the port: its box has no thickness, so
+    # its centre line lies ON the arm's surface (here its top, z = 1) and is
+    # never strictly inside. The first version of the check was silent here
+    # — the commonest mistake of all, found by the one review round.
+    _w, back3b, _s3b = notes_for("onface", (5, 0, 1), (9, 0, 1))
+    got = inside_notes(back3b)
+    check("11h4b. a port lying ON a flat face of one arm (what attaching it "
+          "to that face gives): a WARNING that it is shorted, naming the "
+          "part, FIRST among the notes",
+          len(got) == 1 and got[0][0] == "warning"
+          and "lies ON the metal of 'Arm A'" in got[0][1]
+          and "it is shorted" in got[0][1] and "across a gap" in got[0][1]
+          and back3b[:1] == got, (got or back3b)[:1])
+    _w, back3c, _s3c = notes_for("onedge", (-1, 1, 1), (1, 1, 1))
+    check("11h4c. CONTROL: a line across the gap along the arms' top EDGES "
+          "(ends on metal, air between) is a correct port and says nothing",
+          inside_notes(back3c) == [] and _w == [], (back3c or _w)[:1])
+    plug = doc.addObject("Part::Feature", "Plug")
+    plug.Shape = Part.makeBox(0.4, 2, 2, V(-0.2, -1, -1))
+    plug.Label = "Stray shim"
+    m.References = [(arm_a, ""), (arm_b, ""), (plug, "")]
+    _w, back4, _s4 = notes_for("through", (-1, 0, 0), (1, 0, 0))
+    got = inside_notes(back4)
+    check("11h5. metal standing IN the gap the port crosses (a shim between "
+          "the arms): a WARNING that the port passes through it",
+          len(got) == 1 and got[0][0] == "warning"
+          and "passes THROUGH the metal of 'Stray shim'" in got[0][1], got[:1])
+    # A THIN shim, off-centre: 15 um of metal at x = 0.375 to 0.390, between
+    # two of the 81 samples (they sit 0.0247 mm apart on this 2 mm line, the
+    # nearest at 0.3704 and 0.3951). Sampling alone missed it; the measured distance
+    # from the line's air to each metal part does not (the review round).
+    plug.Shape = Part.makeBox(0.015, 2, 2, V(0.375, -1, -1))
+    doc.recompute()
+    _w, back4b, _s4b = notes_for("shim", (-1, 0, 0), (1, 0, 0))
+    got = inside_notes(back4b)
+    check("11h5b. a 15 um shim standing between two sample points: still a "
+          "WARNING that the port meets metal between its ends",
+          len(got) == 1 and got[0][0] == "warning"
+          and "meets the metal of 'Stray shim'" in got[0][1]
+          and "it is shorted" in got[0][1], (got or back4b)[:1])
+    m.References = [(arm_a, ""), (arm_b, "")]
+    doc.removeObject("Plug")
+    doc.recompute()
+
     # Curved (STL) arms, refined per part: the contact test reads each
     # PART's own solid (distToShape 0 on its surface), names the part, and
     # judges by the part's local refinement step, not the 5 mm global cell.
@@ -2365,6 +2467,15 @@ def _review_fix_section(wr, work):
     # local tolerance is 0.097 mm against the global cell's 0.4997 mm.)
     w, back, _s = notes_for("rods", (-1, 0.9, 0), (1, 0.9, 0))
     w2, back2, _s2 = notes_for("rods_off", (-1, 1.3, 0), (1, 1.3, 0))
+    _w3, back5, _s5 = notes_for("rods_in", (-1.5, 0, 0), (1.5, 0, 0))
+    got = inside_notes(back5)
+    check("11h6. ROD arms (curved parts, written as one fused surface): a "
+          "line 0.5 mm into each is still reported against each PART",
+          len(got) == 1 and got[0][0] == "warning"
+          and "0.5 mm into 'Arm B'" in got[0][1]
+          and "0.5 mm into 'Arm A'" in got[0][1]
+          and "only 2 mm of the 3 mm drawn is in air" in got[0][1],
+          got[:1])
     check("11i. rod arms: ends on the rods' end faces touch (no WARNING); "
           "0.3 mm outside them — under a tenth of the 5 mm global cell, over "
           "a tenth of the rods' own refined cell — they do NOT, named by part",

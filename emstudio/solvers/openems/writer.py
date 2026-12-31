@@ -268,6 +268,8 @@ def _refinement_plan(mats, mesh_res_mm, lumped_spans=(), small_mm=0.0):
     """
     plan = []
     for m in mats:
+        if m.get("idle_air"):
+            continue        # free space that alters nothing: _idle_air_notes
         for p in m["prims"]:
             if p["kind"] != "stl":
                 continue
@@ -432,18 +434,31 @@ def _gap_fillers(mats):
     return out
 
 
-def _lumped_spans(analysis):
+def _lumped_spans(analysis, mats=None):
     """``[(lo, hi)]``: the box (mm) of every lumped PORT and lumped LOAD —
     the elements whose own gap :func:`_gap_entries` must leave one cell long.
     Read straight from the analysis, by one function, for write_deck AND
     grid_estimate, so the two cannot disagree about which gaps are spared.
     A load whose reference cannot be read is skipped here: _load_specs
-    refuses it, with its own message, before any deck is written."""
+    refuses it, with its own message, before any deck is written.
+
+    ``mats``: a port with TrimToAir on is cut back to its in-air part
+    (_trim_ports) before its box is taken — the box the deck will use."""
     out = []
     for port in query.get_ports(analysis):
         if str(getattr(port, "PortType", "Lumped")) != "Lumped":
             continue
         start, stop = _port_span(port)
+        if mats is not None and bool(getattr(port, "TrimToAir", False)):
+            direction = str(port.Direction)
+            entry = {"nr": int(port.PortNumber), "type": "Lumped",
+                     "axis": direction[-1].lower(), "trim": True,
+                     "start": tuple(start), "stop": tuple(stop)}
+            try:
+                _trim_ports([entry], mats)
+            except Exception:                              # noqa: BLE001
+                pass                    # the drawn box: write_deck says why
+            start, stop = entry["start"], entry["stop"]
         out.append((tuple(min(float(start[i]), float(stop[i]))
                           for i in range(3)),
                     tuple(max(float(start[i]), float(stop[i]))
@@ -1647,6 +1662,133 @@ def _overlap_notes(mats):
     return out
 
 
+def _is_vacuum(m):
+    """A dielectric that is exactly free space to the solver."""
+    return (m["kind"] == "dielectric"
+            and float(m.get("epsR", 1.0)) == 1.0
+            and float(m.get("mu", 1.0)) == 1.0
+            and float(m.get("tanD", 0.0)) == 0.0
+            and float(m.get("kappa", 0.0)) == 0.0)
+
+
+def _is_flat(p):
+    """A primitive with no thickness along some axis (a sheet)."""
+    return any(float(p["stop"][i]) - float(p["start"][i]) <= 1e-6
+               for i in range(3))
+
+
+def _boxes_reach(pa, pb):
+    """Do two primitives' bounding boxes meet or overlap (touching counts)?"""
+    return all(min(float(pa["stop"][i]), float(pb["stop"][i]))
+               - max(float(pa["start"][i]), float(pb["start"][i])) >= -1e-6
+               for i in range(3))
+
+
+def _idle_air_notes(mats):
+    """Mark every material that is AIR AND CHANGES NOTHING (``m["idle_air"]``)
+    and return one NOTE per such material.
+
+    ⚠ WHY THIS EXISTS (2026-12-31). A forum user wanted a patch and its
+    reflector out of a run, so he set their material to the "Air / vacuum"
+    preset. To this writer that is a dielectric, and a thin dielectric plate
+    is blanketed with three cells across its thickness IN EVERY DIRECTION
+    (_refinement_plan) plus five lines through it (the deck's thin-substrate
+    rule): MEASURED on his model at MeshResolution 20, 1.91 M cells with the
+    two plates as metal became 15.47 M with them as air — eight times the
+    run, for two bodies that are free space and alter no field. He called it
+    "very very slow" and deleted the parts instead.
+
+    ⚠ NOT EVERY AIR BODY IS IDLE. Air that OVERLAPS another material is a
+    real instruction when its Priority is the higher: an air pocket carved in
+    a lens, a slot cut through a plate. Its faces are then the model and must
+    keep their cells. So a material is idle only when it is exactly free
+    space (_is_vacuum) AND no part of it shares volume with a part of any
+    material that is not free space and that it would win against (the
+    other's Priority the same or lower). A pair whose overlap cannot be decided
+    (no solid to intersect, the budget spent, an OCC call that throws) counts
+    as overlapping: the old, costlier grid, never a coarser one by guess.
+
+    WHAT IDLE CHANGES: no refinement entry (_refinement_plan) and no
+    thin-substrate lines. WHAT IT DOES NOT: the body is still written to the
+    deck, still sets the model's bounding box and so the domain, and its
+    bounding planes are still grid lines — a domain a user sized with an air
+    block stays the size he gave it.
+    """
+    out = []
+    real = [m for m in mats if not _is_vacuum(m)]
+    # ⚠ A COUNT cap only, never the wall-clock budget _overlap_notes has
+    # (the one review round). There a pair past the budget changes a
+    # message's wording; here it would change the GRID, so the same model
+    # would write a different deck on a busy machine, and grid_estimate
+    # could disagree with the deck written a moment later.
+    exact_left = _MAX_EXACT_OVERLAPS
+    for m in mats:
+        m.pop("idle_air", None)
+        if not _is_vacuum(m):
+            continue
+        idle = True
+        for pa in _overlap_parts(m):
+            for other in real:
+                if other["priority"] > m["priority"]:
+                    # The other material wins wherever the two overlap
+                    # (higher Priority wins), so this air carves nothing out
+                    # of it: the forum model's air patch had the metal pipe
+                    # running through it and was still idle. An EQUAL
+                    # Priority is openEMS's undefined tie (_overlap_notes):
+                    # not idle, the old grid.
+                    continue
+                for pb in _overlap_parts(other):
+                    if _box_overlap(pa, pb) <= 0.0:
+                        # ⚠ A ZERO-THICKNESS SHEET has no volume to share, so
+                        # the volume test says "no overlap" of an air box cut
+                        # ACROSS a sheet-metal patch — a slot, the very
+                        # carving this function promises to leave alone (the
+                        # one review round). A flat part whose box the air's
+                        # box reaches is therefore never idle.
+                        if _is_flat(pb) and _boxes_reach(pa, pb):
+                            idle = False
+                            break
+                        continue
+                    if (pa["kind"] == "box" and pb["kind"] == "box"
+                            and pa.get("sheet_axis") is None
+                            and pb.get("sheet_axis") is None):
+                        idle = False        # two solid boxes: the boxes ARE them
+                        break
+                    exact = None
+                    if (exact_left > 0
+                            and pa.get("shape") is not None
+                            and pb.get("shape") is not None):
+                        exact_left -= 1
+                        try:
+                            exact = float(kernel.volume(
+                                kernel.common(pa["shape"], pb["shape"])))
+                        except Exception:                      # noqa: BLE001
+                            exact = None
+                    if exact is None:
+                        idle = False        # undecided: keep the old grid
+                        break
+                    floor = 1e-6 * min(_prim_volume(pa) or exact or 1.0,
+                                       _prim_volume(pb) or exact or 1.0)
+                    if exact > max(1e-9, floor):
+                        idle = False
+                        break
+                if not idle:
+                    break
+            if not idle:
+                break
+        if not idle:
+            continue
+        m["idle_air"] = True
+        out.append(
+            "EMStudio: NOTE - material '{0}' is air (relative permittivity "
+            "and permeability 1, no loss) and takes no space from any other "
+            "part, so it changes nothing in the solve and is given no finer "
+            "cells of its own. Its parts still count toward the size of the model. To "
+            "leave a part out of a run altogether, use Leave Out of "
+            "Simulation.".format(m.get("label") or m["name"]))
+    return out
+
+
 def _overlap_parts(m):
     """A material's primitives as the overlap check should see them: a fused
     STL is broken back into its source parts (each with its own bounding box
@@ -1742,6 +1884,31 @@ def _fmt_v(v):
     return "[{0:.9g}, {1:.9g}, {2:.9g}]".format(*v)
 
 
+def _fmt_vf(v):
+    """:func:`_fmt_v` with every number written as a DECIMAL (``15.0``, never ``15``).
+
+    ⚠⚠ openEMS's waveguide port builds its probe box with
+    ``m_start = np.array(start); m_start[prop] = stop[prop]`` (ports.py,
+    v0.37). A ``start`` whose three numbers are all whole is an INTEGER array,
+    so the probe plane's coordinate is TRUNCATED on the way in: a plane at
+    18.633848 mm becomes a box from 18 to 18.633848, openEMS says "Mode
+    Matching Integration Box is not a surface (found dimension: 3)", writes no
+    port files, and the deck dies reading them. MEASURED 2026-12-30 on a
+    20 mm pipe with its port face at z = 15 mm: MeshResolution 30 failed that
+    way, and 20 passed only because 20 and 20.45 happened to snap to the same
+    grid line. With the decimals the same deck runs. The grid lines the port
+    adds are needed as well (without them: "Unused primitive"); neither cure
+    covers for the other.
+    Both waveguide ports are written this way (the rectangular one since AJ's
+    "yes fix it all" of 2026-12-30: its decks' TEXT moved, whole numbers to
+    decimals, and the numbers openEMS reads from them did not).
+    """
+    def one(x):
+        t = "{0:.9g}".format(x)
+        return t if ("." in t or "e" in t or "n" in t) else t + ".0"
+    return "[{0}, {1}, {2}]".format(one(v[0]), one(v[1]), one(v[2]))
+
+
 def _collect_materials(analysis, workdir, notes=None, export=True):
     """Returns list of dicts: {name, label, kind: metal|dielectric, params, prims, priority}.
 
@@ -1803,8 +1970,13 @@ def _collect_materials(analysis, workdir, notes=None, export=True):
         # dialog that showed only this line would hide them behind it.
         why = [n[len("EMStudio: WARNING - "):] for n in (notes or ())
                if n.startswith("EMStudio: WARNING - ")]
+        # ...and when the reason is that everything was LEFT OUT, say that:
+        # "draw some geometry" would send the user the wrong way.
+        _left = query.left_out_note(analysis)
         raise OpenEMSModelError(
             "no material with usable geometry found in the analysis"
+            + ((" — every part is left out of this run ("
+                + _left[len("EMStudio: NOTE - "):] + ")") if _left else "")
             + (" — " + " ".join(why[:4])
                + (" (and {0} more)".format(len(why) - 4) if len(why) > 4
                   else "") if why else ""))
@@ -1837,6 +2009,44 @@ def _port_span(port):
 #: (measured, see the comment in _collect_ports), so four is margin.
 _WG_PORT_CELLS = 4
 
+#: The port types openEMS drives with a MODE imposed on a plane (a soft
+#: source, modal probes, a modal reference impedance) rather than with a
+#: resistor across a gap. Every branch that used to ask "is this the
+#: rectangular waveguide port?" for one of those three reasons asks this
+#: instead, so the round port inherits each guard the rectangular one earned.
+_WG_TYPES = ("RectWaveguide", "CircWaveguide")
+
+#: p'_11, the first zero of J1', AS openEMS SPELLS IT (ports.py,
+#: CircWGPort._pnm: 1.841, not 1.8412). Its kc = p'/radius decides where its
+#: beta goes NaN, so the cut-off quoted here must use the same four digits or
+#: a sample within 0.01 % of cut-off is kept by this writer and NaN in the run.
+_CIRC_P11 = 1.841
+
+#: How far from round a CircWaveguide port's face may be: its two transverse
+#: spans must agree to this fraction. A tessellated or imported disc misses by
+#: parts in 1e4; an ellipse or a rectangle picked by mistake misses by far
+#: more, and openEMS would impose a round mode on it without a word.
+_CIRC_ROUND_TOL = 0.01
+
+
+def _wg_give_depth(entry, pi, cell_mm):
+    """Give a zero-thickness waveguide port its source-to-probe span.
+
+    The reasons, and the measurements behind _WG_PORT_CELLS, are in
+    _collect_ports beside the rectangular port, which this was lifted from
+    unchanged so the round port gets the same span.
+    """
+    start, stop = entry["start"], entry["stop"]
+    plo, phi = start[pi], stop[pi]
+    if abs(phi - plo) < 1e-12:
+        depth = max(_WG_PORT_CELLS * float(cell_mm or 0.0), 1e-3)
+        st, sp = list(start), list(stop)
+        if entry["prop_sign"] >= 0:
+            sp[pi] = plo + depth
+        else:
+            sp[pi] = plo - depth
+        entry["start"], entry["stop"] = tuple(st), tuple(sp)
+
 
 def _collect_ports(analysis, excite_port=None, cell_mm=None):
     ports = []
@@ -1862,6 +2072,11 @@ def _collect_ports(analysis, excite_port=None, cell_mm=None):
                 else port.Excited) else 0.0,
             "edges2grid": edges2grid,
             "type": ptype,
+            # use only the in-air part of the drawn line (_trim_ports)
+            "trim": bool(getattr(port, "TrimToAir", False)),
+            # the port OBJECT's name, for the pre-run check's "Fix it"
+            # (port_findings); nothing in a deck reads it
+            "obj_name": str(getattr(port, "Name", "") or ""),
         }
         if ptype == "RectWaveguide":
             # ⛳ a and b come from the referenced FACE's own bounding box, not
@@ -1940,20 +2155,83 @@ def _collect_ports(analysis, excite_port=None, cell_mm=None):
             # ⚠ This assumes at least four cells of STRAIGHT guide behind the
             # face; a port placed within lambda/5 of a flare or a bend will
             # measure inside the discontinuity.
-            plo, phi = start[pi], stop[pi]
-            if abs(phi - plo) < 1e-12:
-                depth = max(_WG_PORT_CELLS * float(cell_mm or 0.0), 1e-3)
-                st, sp = list(start), list(stop)
-                if entry["prop_sign"] >= 0:
-                    sp[pi] = plo + depth
-                else:
-                    sp[pi] = plo - depth
-                entry["start"], entry["stop"] = tuple(st), tuple(sp)
+            _wg_give_depth(entry, pi, cell_mm)
             if entry["wg_a_m"] <= 0.0 or entry["wg_b_m"] <= 0.0:
                 raise OpenEMSModelError(
                     "waveguide port '{0}' needs a FACE with two non-zero "
                     "transverse dimensions; got a={1:g} b={2:g} mm".format(
                         port.Label, entry["wg_a_m"] * 1e3, entry["wg_b_m"] * 1e3))
+        if ptype == "CircWaveguide":
+            # The round guide's dominant mode, TE11 — a horn fed from pipe, a
+            # dish feed, a lens in a tube. Same contract as the rectangular
+            # port: the size comes from the referenced FACE (the bore's disc),
+            # never from a typed number.
+            entry["prop_axis"] = prop_dir[-1].lower()
+            entry["prop_sign"] = 1.0 if prop_dir[0] == "+" else -1.0
+            pi = AXES.index(entry["prop_axis"])
+            i_P, i_PP = (pi + 1) % 3, (pi + 2) % 3
+            span_P = abs(stop[i_P] - start[i_P])
+            span_PP = abs(stop[i_PP] - start[i_PP])
+            if span_P <= 0.0 or span_PP <= 0.0:
+                raise OpenEMSModelError(
+                    "round waveguide port '{0}' needs a FACE lying across the "
+                    "guide (the bore's disc), at right angles to its "
+                    "PropagationDirection {1}; got {2:g} x {3:g} mm there"
+                    .format(port.Label, prop_dir, span_P, span_PP))
+            # ⚠ openEMS imposes the mode of a ROUND guide of the radius it is
+            # told, on whatever is drawn. A face that is not round would get a
+            # mode its walls cannot carry, with a cut-off that is not its own —
+            # a complete, wrong result. The bounding box cannot tell a disc
+            # from a square of the same width (both are 'round' by this test),
+            # but it does catch the rectangular face of the other port type
+            # and an ellipse, which are the mistakes a menu makes easy.
+            if abs(span_P - span_PP) > _CIRC_ROUND_TOL * max(span_P, span_PP):
+                raise OpenEMSModelError(
+                    "round waveguide port '{0}' needs a ROUND face (the bore's "
+                    "disc); this one is {1:.4g} x {2:.4g} mm across. For a "
+                    "rectangular guide set PortType to RectWaveguide."
+                    .format(port.Label, span_P, span_PP))
+            entry["wg_r_m"] = 0.25 * (span_P + span_PP) * 1e-3
+            mode = str(getattr(port, "WaveguideMode", "") or "").upper()
+            # ⚠ "TE10" is the property's DEFAULT (the rectangular guide's
+            # dominant mode) and names no mode of a round guide at all, so on
+            # a round port it can only mean "I did not touch this": it is read
+            # as the round guide's own dominant mode. Anything else that is not
+            # TE11 was typed on purpose and is refused below.
+            if mode in ("", "TE10"):
+                mode = "TE11"
+            # ⚠⚠ ONLY TE11. openEMS's CircWGPort accepts nine TE names, but its
+            # field expressions are written for n = 1 whatever the name says
+            # (ports.py: "TE_nm pattern n=1" — cos(phi) and J1 hard-wired), so
+            # TE01 or TE21 would be given a one-lobed pattern with ANOTHER
+            # mode's cut-off: not a mode, and silent. TE12/TE13 are n = 1 and
+            # may well be right, but nothing here has measured them.
+            if mode != "TE11":
+                raise OpenEMSModelError(
+                    "round waveguide port '{0}': WaveguideMode '{1}' is not "
+                    "supported. openEMS's round port is only right for TE11, "
+                    "the round guide's dominant mode; set WaveguideMode to "
+                    "TE11.".format(port.Label, mode))
+            entry["wg_mode"] = mode
+            # ⛳ Direction is the E-field axis ACROSS the guide (TE11 is
+            # linearly polarised; a round guide carries it at any angle).
+            # openEMS's pol_ang = 0 puts the on-axis E along ny_P = (prop+1)%3
+            # and pi/2 along ny_PP — read off its expressions at rho -> 0,
+            # where E_P = -1/(2 kc) cos(pol), E_PP = -1/(2 kc) sin(pol). The
+            # overall minus is a phase of the source, cancelled in every
+            # ratio; '+'/'-' on Direction is carried as pi all the same, so
+            # two ports drawn opposed are driven opposed.
+            if axis == entry["prop_axis"]:
+                raise OpenEMSModelError(
+                    "round waveguide port '{0}': Direction {1} is the E-field "
+                    "axis and must lie ACROSS the guide, but it is along "
+                    "PropagationDirection {2}. Pick one of the other two axes."
+                    .format(port.Label, direction, prop_dir))
+            ang = 0.0 if AXES.index(axis) == i_P else 0.5 * math.pi
+            if direction[0] == "-":
+                ang += math.pi
+            entry["wg_pol"] = ang
+            _wg_give_depth(entry, pi, cell_mm)
         if ptype == "MSL":
             entry["prop_axis"] = prop_dir[-1].lower()
             entry["prop_sign"] = 1.0 if prop_dir[0] == "+" else -1.0
@@ -2034,6 +2312,12 @@ def _wg_cutoff_hz(p):
     None for a mode string openEMS itself would reject — the deck then
     raises openEMS's own error, as it always did.
     """
+    if p.get("type") == "CircWaveguide":
+        # openEMS's CircWGPort: kc = p'_11 / radius, the guide treated as air.
+        r = float(p.get("wg_r_m", 0.0))
+        if r <= 0.0:
+            return None
+        return (_CIRC_P11 / r) * C0 / (2.0 * math.pi)
     mode = str(p.get("wg_mode", ""))
     if len(mode) != 4 or not mode[2:].isdigit():
         return None
@@ -2052,6 +2336,11 @@ def _wg_user_mode(p):
     broad wall lands on ny_PP, see _collect_ports), which a message quoting
     it would only make look wrong.
     """
+    if p.get("type") == "CircWaveguide":
+        # A round bore has one size; both slots carry its diameter and
+        # _wg_face words it.
+        d_mm = 2e3 * p["wg_r_m"]
+        return str(p["wg_mode"]), d_mm, d_mm
     a_mm, b_mm = p["wg_a_m"] * 1e3, p["wg_b_m"] * 1e3
     mode = str(p["wg_mode"])
     if b_mm > a_mm and len(mode) == 4:
@@ -2106,7 +2395,7 @@ def _waveguide_band(ports, f1, f2, npts):
     """
     worst = None
     for p in ports:
-        if p.get("type") != "RectWaveguide":
+        if p.get("type") not in _WG_TYPES:
             continue
         fc = _wg_cutoff_hz(p)
         if fc is not None and (worst is None or fc > worst[0]):
@@ -2121,6 +2410,7 @@ def _waveguide_band(ports, f1, f2, npts):
     mode, a_mm, b_mm = _wg_user_mode(p)
     return {"drop": drop, "npts": len(samples), "fc_hz": fc,
             "nr": p["nr"], "mode": mode, "a_mm": a_mm, "b_mm": b_mm,
+            "round": p.get("type") == "CircWaveguide",
             "f_first": samples[0] if samples else None,
             "f_last_drop": samples[drop - 1],
             "f_first_keep": samples[drop] if drop < len(samples) else None}
@@ -2131,29 +2421,35 @@ def _ghz(f_hz):
     return "{0:.4g} GHz".format(f_hz / 1e9)
 
 
+def _wg_face(cut):
+    """'face 7.112 x 3.556 mm' or 'bore 20.2 mm across' for a message."""
+    if cut.get("round"):
+        return "bore {0:.4g} mm across".format(cut["a_mm"])
+    return "face {0:.4g} x {1:.4g} mm".format(cut["a_mm"], cut["b_mm"])
+
+
 def _cutoff_refusal(cut, f1, f2):
     """The refusal for a band that lies ENTIRELY below a waveguide cut-off."""
     return (
-        "waveguide port {nr} ({mode}, face {a:.4g} x {b:.4g} mm) is cut off "
+        "waveguide port {nr} ({mode}, {face}) is cut off "
         "below {fc}, and the whole band, {f1} to {f2}, lies below that: the "
         "mode does not propagate there, and openEMS's waveguide port returns "
         "no number at any frequency of it (NaN, not a poor match). Sweep "
         "above {fc}, or check the port face's size and its WaveguideMode."
-        .format(nr=cut["nr"], mode=cut["mode"], a=cut["a_mm"],
-                b=cut["b_mm"], fc=_ghz(cut["fc_hz"]), f1=_ghz(f1),
+        .format(nr=cut["nr"], mode=cut["mode"], face=_wg_face(cut),
+                fc=_ghz(cut["fc_hz"]), f1=_ghz(f1),
                 f2=_ghz(f2)))
 
 
 def _cutoff_note(cut):
     """The NOTE for a band that STARTS below a waveguide cut-off."""
     return (
-        "EMStudio: NOTE - waveguide port {nr} ({mode}, face {a:.4g} x {b:.4g} "
-        "mm) only carries its mode above its cut-off of {fc}, so the {n} "
+        "EMStudio: NOTE - waveguide port {nr} ({mode}, {face}) only carries its mode above its cut-off of {fc}, so the {n} "
         "frequency sample(s) from {lo} to {hi} are left out of the result: "
         "below cut-off openEMS's waveguide port returns no number (NaN). The "
         "result runs from {keep} ({k} samples). Start the band above {fc} to "
         "keep every sample.".format(
-            nr=cut["nr"], mode=cut["mode"], a=cut["a_mm"], b=cut["b_mm"],
+            nr=cut["nr"], mode=cut["mode"], face=_wg_face(cut),
             fc=_ghz(cut["fc_hz"]), n=cut["drop"], lo=_ghz(cut["f_first"]),
             hi=_ghz(cut["f_last_drop"]), keep=_ghz(cut["f_first_keep"]),
             k=cut["npts"] - cut["drop"]))
@@ -2198,7 +2494,7 @@ def _port_contact_warnings(ports, mats, mesh_res_mm, kept=()):
     call that throws) counts as touching wherever its box does: a missed
     warning, never a false one.
     """
-    lumped = [p for p in ports if p["type"] not in ("MSL", "RectWaveguide")]
+    lumped = [p for p in ports if p["type"] not in ("MSL",) + _WG_TYPES]
     if not lumped:
         return []
     cands = []                       # (lo, hi, shape or None, label)
@@ -2288,6 +2584,310 @@ def _port_contact_warnings(ports, mats, mesh_res_mm, kept=()):
                 nr=p["nr"],
                 which=("either end" if len(afloat) == 2 else "one end"),
                 where=where, cell=min(l for _v, _b, l in afloat)))
+    return out
+
+
+#: Points tried along a lumped port's own line when asking how much of it
+#: lies INSIDE metal. 81 puts one every 1.25 % of the line; each crossing
+#: found between two of them is then closed in by bisection to a thousandth
+#: of the line, so the depth reported is the drawing's, not this count's.
+_PORT_INSIDE_SAMPLES = 81
+#: A stretch inside metal shorter than this fraction of the port's line is
+#: not reported: OCC's own tolerance at a face the line ends ON, not a line
+#: that digs in.
+_PORT_INSIDE_MIN_FRACTION = 0.01
+
+#: How far in from each end of a port line's AIR the search for metal
+#: meeting it starts, as a fraction of the line. Wider than one sample step
+#: (1/81 = 1.2 %) and than _PORT_INSIDE_MIN_FRACTION, so a line that runs a
+#: hair into its own conductor (under the 1 % this function does not report)
+#: is not then reported as "meeting metal between its ends".
+_PORT_AIR_INSET = 0.015
+
+
+def _port_inside_metal_notes(ports, mats):
+    """The texts of :func:`_port_metal_findings` (see there)."""
+    return [f["text"] for f in _port_metal_findings(ports, mats)]
+
+
+def _trim_ports(ports, mats):
+    """Cut every lumped port that asks for it (``TrimToAir``) back to the
+    part of its line that is in air, IN PLACE; returns one NOTE per port cut.
+
+    The cure the dug-in WARNING asks the user to draw, done for the run: the
+    port's box along its own axis becomes the stretch between the two metal
+    surfaces (found by _port_metal_findings to 1/4096 of a sample), so
+    openEMS is handed exactly the line that ends ON the metal. Only a line
+    that is dug in at an end is touched — one that metal shorts (inside it,
+    on it, through it) has no in-air part to keep and keeps its WARNING.
+
+    ⚠ Called FIRST, before anything reads a port's box (the gap rule, the
+    grid lines, the contact check), and from grid_estimate through
+    _lumped_spans with the same materials, so the two cannot disagree.
+    """
+    out = []
+    for f in _port_metal_findings([p for p in ports if p.get("trim")], mats):
+        if f["kind"] != "dig":
+            continue
+        p, ai = f["port"], f["ai"]
+        st, sp = list(p["start"]), list(p["stop"])
+        lo, hi = min(st[ai], sp[ai]), max(st[ai], sp[ai])
+        # To the NANOMETRE (6 decimals of a mm). The bisection stops within
+        # the classifier's own 1e-7 mm tolerance of the surface (measured:
+        # 1.99999999 for a face at 2), and a port end that misses a metal
+        # face by 10 pm is a second grid plane 10 pm from the first — the
+        # sliver cell the deck's snapping exists to prevent. No drawing is
+        # meant to a finer unit than this.
+        # Only an end that was CUT: the other is the user's own coordinate.
+        new_lo = round(lo + f["a"] * (hi - lo), 6) if f["a"] > 0.0 else lo
+        new_hi = round(lo + f["b"] * (hi - lo), 6) if f["b"] < 1.0 else hi
+        if st[ai] <= sp[ai]:
+            st[ai], sp[ai] = new_lo, new_hi
+        else:
+            st[ai], sp[ai] = new_hi, new_lo
+        p["start"], p["stop"] = tuple(st), tuple(sp)
+        out.append(
+            "EMStudio: NOTE - port {nr}'s line is drawn {where}. Its "
+            "TrimToAir switch is on, so this run uses only the {gap:.3g} mm "
+            "of it that is in air ({ax} = {a:.6g} to {b:.6g} mm); the "
+            "drawing is unchanged.".format(
+                nr=p["nr"], where=f["where"], gap=new_hi - new_lo,
+                ax=p["axis"], a=new_lo, b=new_hi))
+    return out
+
+
+def _port_metal_findings(ports, mats):
+    """``[{"port", "kind", "text", ...}]`` — what a lumped port's line does
+    INSIDE metal: ``kind`` is "on", "inside", "through" or "thin" (metal
+    shorts it) or "dig" (it runs a little way in at an end; then also "ai"
+    the axis index, "a" and "b" the fractions of the line where the air
+    starts and stops, and "where" the words for it). ``text`` is the WARNING.
+
+    What a lumped port's line does INSIDE metal: a WARNING when metal
+    shorts it, and a WARNING when it merely runs a little way in.
+
+    ⚠⚠ WHY THIS EXISTS. _port_contact_warnings asks whether each end TOUCHES
+    metal, and an end buried in metal touches it. So the commonest beginner
+    port of all passed without a word: the port attached to a FACE of the
+    driven conductor itself (its box is then the conductor's own bounding
+    box, metal from end to end), or its line drawn through a pin that reaches
+    the wall. openEMS gives the metal the cells the port wanted, the source
+    drives a short, and the run returns |S11| = 1 at every frequency with
+    nothing said. A forum user met exactly that on two models in a row
+    (2026-12-30) and then asked: "If the line digs into the metal a little,
+    does it matter? It would be useful to check that before running."
+
+    The port's centre line is walked end to end and each point asked whether
+    it is strictly inside a metal solid (a point ON a surface is not: a line
+    ending on a face is the correct drawing). Then:
+
+    * inside metal over its WHOLE length, or ON its surface over its whole
+      length (a flat face of the conductor picked as the port), or metal
+      right across its middle with air either side -> WARNING: shorted;
+    * inside metal only from one end or both, with air between -> WARNING:
+      how far in, and how much of the line is left in air.
+
+    ⚠ THE SECOND CASE IS NOT HARMLESS, and this was first written as a NOTE
+    that said it was. MEASURED 2026-12-31 (openEMS 0.0.36, a 1.27 mm square
+    probe 6.4 mm into WR90, 1 mm feed gap at the broad wall, 8-12 GHz), the
+    port line exact, then drawn too long:
+
+        line                      best |S11| (grid 20)   (grid 30)
+        wall to pin tip, exact        -23.8 dB            -31.3 dB
+        + 0.6 mm into the wall        -15.9 dB            -14.2 dB
+        + 1 mm into the pin           -13.4 dB            -11.2 dB
+        both                           -8.7 dB             -8.1 dB
+        + 3 mm into the pin            -1.5 dB             -1.3 dB
+
+    The same on both grids, growing with the depth: a real effect, not grid
+    noise. openEMS builds the port (resistor, source, voltage path) over the
+    whole box it is given; WHY the buried part then spoils the answer was
+    not established (the source also acting on the buried edges is the
+    suspect, unproved). The cure needs no theory: end the line ON the metal.
+    (That table is a flanged model with absorbing walls; tutorial 43's
+    plainer model, which the message quotes, reads -27.1 / -15.0 / -1.4 dB
+    for exact / 0.6 mm into the wall / 3 mm into the pin.)
+    Gate: coax_probe_waveguide_openems holds the measurement, so an openEMS
+    that stops doing this is noticed and the wording can be softened.
+
+    A part this cannot test (an imported mesh, an OCC call that throws) is
+    skipped: a missed note, never a false one. Waveguide and microstrip
+    ports are not lines across a gap and are left out.
+    """
+    lumped = [p for p in ports if p["type"] not in ("MSL",) + _WG_TYPES]
+    if not lumped:
+        return []
+    # The port-contact rule's own list (an STL per SOURCE part, so a message
+    # names the part), each marked with whether it is a SOLID. Only a solid
+    # has an inside to ask about: a reflector drawn as an open shell, or a
+    # zero-thickness sheet, handed to the solid classifier gets an answer
+    # that means nothing, and this function promises a missed warning before
+    # a false one (the one review round). Those are still met by the
+    # distance test below.
+    solids = []                      # (lo, hi, shape, label, is_solid)
+    for c_lo, c_hi, shape, label in _metal_candidates(mats):
+        if shape is None:
+            continue
+        try:
+            is_solid = bool(list(kernel.solids(shape)))
+        except Exception:                                  # noqa: BLE001
+            is_solid = False
+        solids.append((c_lo, c_hi, shape, label, is_solid))
+    if not solids:
+        return []
+    V = kernel.vector
+    out = []
+    for p in lumped:
+        ai = AXES.index(p["axis"])
+        lo = [min(p["start"][i], p["stop"][i]) for i in range(3)]
+        hi = [max(p["start"][i], p["stop"][i]) for i in range(3)]
+        length = hi[ai] - lo[ai]
+        if length <= 0.0:
+            continue
+        mid = [0.5 * (lo[i] + hi[i]) for i in range(3)]
+        near = [c for c in solids if _box_gap(lo, hi, c[0], c[1]) <= 0.0]
+        if not near:
+            continue
+
+        def inside(t, on=False, _near=near, _mid=mid, _lo=lo, _ai=ai,
+                   _len=length):
+            """The label of a metal solid strictly holding the point a
+            fraction t along the line (with ``on``: holding it or having it
+            ON its surface), or None."""
+            pt = list(_mid)
+            pt[_ai] = _lo[_ai] + t * _len
+            for _c_lo, _c_hi, shape, label, is_solid in _near:
+                if not is_solid:
+                    continue
+                try:
+                    if kernel.is_inside(shape, V(*pt), 1e-7, on):
+                        return label
+                except Exception:                          # noqa: BLE001
+                    continue             # cannot ask this one: no claim
+            return None
+
+        n = _PORT_INSIDE_SAMPLES
+        ts = [(k + 0.5) / n for k in range(n)]
+        hits = [inside(t) for t in ts]
+        if not all(hits):
+            # ⚠ THE FLAT-FACE CASE (the one review round, 2026-12-31). A port
+            # attached to a FLAT face of the conductor has that face's box:
+            # no thickness, so its centre line lies ON the metal's surface,
+            # never strictly inside, and the strict test above said nothing
+            # about the commonest mistake of all. A line that is in or ON
+            # metal at EVERY sample has no gap to cross either: the grid
+            # edges it takes are the conductor's own. (A correct port touches
+            # metal at its two ends only, and the samples start half a step
+            # in from each end, so it cannot land here.)
+            on = [h or inside(t, True) for h, t in zip(hits, ts)]
+            if all(on):
+                out.append({"port": p, "kind": "on", "text": (
+                    "EMStudio: WARNING - port {nr} lies ON the metal of "
+                    "'{lab}' along its whole length ({ax} = {a:.6g} to "
+                    "{b:.6g} mm), so it is shorted: there is no gap for it "
+                    "to cross, and this port's S11 and impedance describe "
+                    "nothing. A lumped port is a short LINE across a gap, "
+                    "from one conductor to the other, with both ends on the "
+                    "metal and air between. It was probably attached to a "
+                    "face or an edge of '{lab}' itself: leave a small gap "
+                    "where the feed is, draw a line across it, and put the "
+                    "port on that line."
+                    .format(nr=p["nr"], lab=next(h for h in on if h),
+                            ax=p["axis"], a=lo[ai], b=hi[ai]))})
+                continue
+
+        def edge(t_in, t_out):
+            """Where the line leaves the metal between an inside point and
+            an outside one (a fraction of the line), by bisection. 40
+            halvings of a sample's 1.2 %: to 1e-14 of the line, so a line
+            _trim_ports cuts here ends ON the metal to float precision (12
+            left it 2 nm inside, and a deck with 10.1000018 where the wall
+            is at 10.1 invites a sliver cell)."""
+            for _ in range(40):
+                tm = 0.5 * (t_in + t_out)
+                if inside(tm):
+                    t_in = tm
+                else:
+                    t_out = tm
+            return 0.5 * (t_in + t_out)
+
+        if all(hits):
+            out.append({"port": p, "kind": "inside", "text": (
+                "EMStudio: WARNING - port {nr} lies INSIDE the metal of "
+                "'{lab}' along its whole length ({ax} = {a:.6g} to {b:.6g} "
+                "mm), so it is shorted: the metal takes every cell of it, "
+                "and this port's S11 and impedance describe nothing. A "
+                "lumped port is a short LINE across a gap, from one "
+                "conductor to the other, with both ends on the metal and "
+                "air between. It was probably attached to a face or an edge "
+                "of '{lab}' itself: leave a small gap where the feed is, "
+                "draw a line across it, and put the port on that line."
+                .format(nr=p["nr"], lab=next(h for h in hits if h),
+                        ax=p["axis"], a=lo[ai], b=hi[ai]))})
+            continue
+        first = hits.index(None)
+        last = n - 1 - hits[::-1].index(None)
+        if any(hits[first:last + 1]):
+            lab = next(h for h in hits[first:last + 1] if h)
+            out.append({"port": p, "kind": "through", "text": (
+                "EMStudio: WARNING - port {nr} passes THROUGH the metal of "
+                "'{lab}' between its ends, so it is shorted across that "
+                "metal and its S11 and impedance do not describe the "
+                "antenna. Draw the port line across ONE gap, with air all "
+                "the way between its two ends.".format(nr=p["nr"], lab=lab))})
+            continue
+        parts = []
+        a = edge(ts[first - 1], ts[first]) if first > 0 else 0.0
+        b = edge(ts[last + 1], ts[last]) if last < n - 1 else 1.0
+        # ⚠ THIN METAL BETWEEN THE SAMPLES (the one review round). The
+        # samples sit 1.2 % of the line apart, and a sheet has no inside at
+        # all: a 0.1 mm shim across a 10 mm port line was missed four times
+        # in five, a conducting sheet always unless it sat exactly at the
+        # middle. So the part of the line left in air is also MEASURED
+        # against every metal part near it, as _load_geometry measures a
+        # load's interior; at zero distance, metal meets the port between
+        # its ends. The stretch starts _PORT_AIR_INSET in from each end of
+        # the air: the conductors the port joins are AT those ends.
+        s_lo, s_hi = list(mid), list(mid)
+        s_lo[ai] = lo[ai] + (a + _PORT_AIR_INSET) * length
+        s_hi[ai] = lo[ai] + (b - _PORT_AIR_INSET) * length
+        met = None
+        if s_hi[ai] > s_lo[ai]:
+            seg = _occ_box(s_lo, s_hi)
+            for c_lo, c_hi, shape, label, _is_solid in near:
+                if _box_gap(s_lo, s_hi, c_lo, c_hi) > _LOAD_METAL_TOUCH_MM:
+                    continue
+                d = _dist(seg, shape)
+                if d is not None and d <= _LOAD_METAL_TOUCH_MM:
+                    met = label
+                    break
+        if met is not None:
+            out.append({"port": p, "kind": "thin", "text": (
+                "EMStudio: WARNING - port {nr} meets the metal of '{lab}' "
+                "between its ends (it passes THROUGH a thin part of it, or "
+                "lies along it), so it is shorted there and its S11 and "
+                "impedance do not describe the antenna. Draw the port line "
+                "across ONE gap, with air all the way between its two ends."
+                .format(nr=p["nr"], lab=met))})
+            continue
+        if a >= _PORT_INSIDE_MIN_FRACTION:
+            parts.append("{0:.3g} mm into '{1}' at its {2} = {3:.6g} mm end"
+                         .format(a * length, hits[0], p["axis"], lo[ai]))
+        if (1.0 - b) >= _PORT_INSIDE_MIN_FRACTION:
+            parts.append("{0:.3g} mm into '{1}' at its {2} = {3:.6g} mm end"
+                         .format((1.0 - b) * length, hits[-1], p["axis"], hi[ai]))
+        if parts:
+            out.append({"port": p, "kind": "dig", "ai": ai, "a": a, "b": b,
+                        "where": " and ".join(parts), "text": (
+                "EMStudio: WARNING - port {nr}'s line runs {where}: only "
+                "{gap:.3g} mm of the {full:.3g} mm drawn is in air. openEMS "
+                "builds the port over the whole drawn line, metal included, "
+                "and the result is then WRONG, more so the deeper the line "
+                "runs in (measured on tutorial 43's probe-fed waveguide: "
+                "0.6 mm too far turned a -27 dB match into -15 dB). End the line ON the "
+                "metal's surface at both ends, then run again."
+                .format(nr=p["nr"], where=" and ".join(parts),
+                        gap=(b - a) * length, full=length))})
     return out
 
 
@@ -2625,7 +3225,7 @@ def _load_specs(analysis, ports, f1, f2):
                     "load, or draw them apart.".format(other["label"],
                                                        ld.Label))
         for p in ports:
-            if p["type"] == "RectWaveguide":
+            if p["type"] in _WG_TYPES:
                 continue
             plo = [min(p["start"][i], p["stop"][i]) for i in range(3)]
             phi = [max(p["start"][i], p["stop"][i]) for i in range(3)]
@@ -3144,6 +3744,34 @@ def _load_static_notes(specs, f1, f2):
     return out
 
 
+def port_findings(analysis):
+    """What the port-in-metal check (_port_metal_findings) says about this
+    analysis' lumped ports, WITHOUT writing a deck: ``[{"nr", "kind",
+    "text", "name", "fixable"}]`` — ``text`` without the "EMStudio: WARNING
+    - " prefix, ``name`` the port object's Name, ``fixable`` True for a line
+    merely dug into the metal at an end (the TrimToAir switch cures it).
+
+    For the pre-run question (ui/run_gui.confirm_ports). Until v1.17.0 these
+    warnings existed only as lines in the run's notes — read, if at all,
+    AFTER a solve that could only return a wrong answer; the forum user they
+    were written for asked that the check come "before running". A port
+    already trimmed (TrimToAir on) is judged as the run will see it, so a
+    cured port says nothing.
+    Raises what write_deck raises for a model it cannot read; the caller
+    treats any exception as "nothing to say" and lets the run report it.
+    """
+    mats = _collect_materials(analysis, None, notes=[], export=False)
+    ports = _collect_ports(analysis)
+    _trim_ports(ports, mats)
+    pre = "EMStudio: WARNING - "
+    return [{"nr": f["port"]["nr"], "kind": f["kind"],
+             "name": f["port"].get("obj_name", ""),
+             "fixable": f["kind"] == "dig",
+             "text": (f["text"][len(pre):] if f["text"].startswith(pre)
+                      else f["text"])}
+            for f in _port_metal_findings(ports, mats)]
+
+
 def waveguide_cutoffs(analysis):
     """``[(port_nr, mode, cut-off Hz)]`` of the analysis' waveguide ports.
 
@@ -3158,7 +3786,7 @@ def waveguide_cutoffs(analysis):
         return []
     out = []
     for p in ports:
-        if p.get("type") == "RectWaveguide":
+        if p.get("type") in _WG_TYPES:
             fc = _wg_cutoff_hz(p)
             if fc is not None:
                 out.append((p["nr"], _wg_user_mode(p)[0], fc))
@@ -3349,6 +3977,7 @@ def grid_estimate(analysis, solver=None):
     # notes=[]: collected and DROPPED — the deck write that follows says
     # them; an estimate must not put a second copy in the Report view.
     mats = _collect_materials(analysis, None, notes=[], export=False)
+    _idle_air_notes(mats)       # marks only; write_deck says the notes
     msl_mesh = (any(str(getattr(p, "PortType", "Lumped")) == "MSL"
                     for p in query.get_ports(analysis))
                 and str(getattr(solver, "MicrostripMeshMode", "Auto"))
@@ -3375,7 +4004,7 @@ def grid_estimate(analysis, solver=None):
     # the same two arguments in grid_estimate and write_deck: see
     # _lumped_spans and _gap_entries' "a lumped element's OWN gap"
     plan = _refinement_plan(
-        mats, mesh_res_mm, _lumped_spans(analysis),
+        mats, mesh_res_mm, _lumped_spans(analysis, mats),
         _LOAD_GAP_MAX_LAMBDA * C0 / f2 * 1000.0)
     kept, _dropped, _all, floor = _budget_refinement(
         mats, plan, dom_lo, dom_hi, mesh_res_mm, ratio)
@@ -3507,7 +4136,18 @@ def write_deck(analysis, solver, workdir, excite_port=None):
     # the Report view would bury it; each of those decks still prints them.
     model_notes = []
     mats = _collect_materials(analysis, workdir, notes=model_notes)
+    # What the run leaves out (the analysis' LeftOut list, a fully suppressed
+    # Body): said FIRST among the model's notes, because every figure below
+    # is for the model WITHOUT those parts.
+    _out = query.left_out_note(analysis)
+    if _out:
+        model_notes.insert(0, _out)
+    # ...and a part on the list that is STILL solved (fused into another).
+    model_notes[:0] = query.left_out_warnings(analysis)
     model_notes.extend(_overlap_notes(mats))
+    # air that alters nothing costs no cells (marks the materials too, so
+    # BEFORE the refinement plan; grid_estimate does the same)
+    model_notes.extend(_idle_air_notes(mats))
     if excite_port is None:
         _say(model_notes)
     # ⚠ An excited waveguide port's probe plane must clear its excitation
@@ -3518,6 +4158,12 @@ def write_deck(analysis, solver, workdir, excite_port=None):
     cell_mm = C0 / (f0 + fc) / 1e-3 / max(6, int(analysis.MeshResolution))
     ports = _collect_ports(analysis, excite_port=excite_port,
                            cell_mm=cell_mm)
+    # TrimToAir: before ANYTHING reads a port's box (see _trim_ports).
+    _trimmed = _trim_ports(ports, mats)
+    if _trimmed:
+        model_notes.extend(_trimmed)
+        if excite_port is None:
+            _say(_trimmed)
     z0 = [p["R"] for p in ports if p["excite"]][0]
     # A band that STARTS below a waveguide port's cut-off: the samples under
     # it are left out of the post-processing grid (the "f = f[N:]" line
@@ -3636,7 +4282,7 @@ def write_deck(analysis, solver, workdir, excite_port=None):
     # the same two arguments in grid_estimate and write_deck: see
     # _lumped_spans and _gap_entries' "a lumped element's OWN gap"
     plan = _refinement_plan(
-        mats, mesh_res_mm, _lumped_spans(analysis),
+        mats, mesh_res_mm, _lumped_spans(analysis, mats),
         _LOAD_GAP_MAX_LAMBDA * C0 / f2 * 1000.0)
     kept, dropped, floor_all, floor_kept = _budget_refinement(
         mats, plan, dom_lo, dom_hi, mesh_res_mm, smooth_ratio)
@@ -3742,6 +4388,10 @@ def write_deck(analysis, solver, workdir, excite_port=None):
     # the deck's notes: it is the one note that says the whole result is
     # meaningless, and the results dialog shows only the first few.
     _air = _port_contact_warnings(ports, mats, mesh_res_mm, kept)
+    # ...and a lumped port that metal SHORTS, or whose line runs a little way
+    # into metal (_port_inside_metal_notes). All of them WARNINGS, ahead of
+    # everything: each one, like a floating port, voids the result.
+    _air = _port_inside_metal_notes(ports, mats) + _air
     if _air:
         model_notes[:0] = _air
         if excite_port is None:
@@ -3972,7 +4622,8 @@ def write_deck(analysis, solver, workdir, excite_port=None):
             # landed 0.125 mm from the shank's own face (measured: a sliver).
             # A prim of one part is its own source, so its lines are as
             # before, byte for byte.
-            for p in [q for pr in m["prims"]
+            # (not for air that alters nothing: _idle_air_notes)
+            for p in [q for pr in ([] if m.get("idle_air") else m["prims"])
                       for q in ((pr.get("sources") or [pr])
                                 if pr["kind"] == "stl" else [pr])]:
                 axis, a1, a2 = _dielectric_thin_axis_lines(p)
@@ -4008,7 +4659,7 @@ def write_deck(analysis, solver, workdir, excite_port=None):
     # GROW the simulation box. A port outside the box is not placed at all —
     # openEMS then reports its primitives unused, and the runner fails the
     # run on that (runner._DeckWatch).
-    lumped_p = [p for p in ports if p["type"] not in ("MSL", "RectWaveguide")]
+    lumped_p = [p for p in ports if p["type"] not in ("MSL",) + _WG_TYPES]
     if lumped_p or load_specs:
         w("# --- lumped ports: both ends ON the grid (excitation axis) ---")
         w("# openEMS snaps a lumped element's ends to the NEAREST lines; without")
@@ -4126,11 +4777,51 @@ def write_deck(analysis, solver, workdir, excite_port=None):
             w(
                 "ports[{nr}] = FDTD.AddRectWaveGuidePort({nr}, {start}, {stop}, "
                 "'{pax}', {a:.9g}, {b:.9g}, '{mode}', excite={excite:.1f})".format(
-                    nr=p["nr"], start=_fmt_v(p["start"]), stop=_fmt_v(p["stop"]),
+                    # decimals, or openEMS truncates the probe plane: _fmt_vf
+                    # (AJ, 2026-12-30: fix this port too; its decks re-pinned)
+                    nr=p["nr"], start=_fmt_vf(p["start"]), stop=_fmt_vf(p["stop"]),
                     pax=p["prop_axis"], a=p["wg_a_m"], b=p["wg_b_m"],
                     mode=p["wg_mode"], excite=p["excite"],
                 )
             )
+        elif p["type"] == "CircWaveguide":
+            # AddCircWaveGuidePort: the round guide's TE11 from Bessel
+            # functions (Pozar), masked to rho < radius and centred on the
+            # port box's middle (its local_origin default), which is the
+            # bore's axis because the box IS the disc's bounding box. Radius
+            # in METRES, pol_ang in radians (see _collect_ports).
+            # An openEMS too old to have this port would die on the next
+            # line with a bare AttributeError, which tells a user nothing.
+            w("if not hasattr(FDTD, 'AddCircWaveGuidePort'):")
+            w("    raise SystemExit('EMStudio: this openEMS has no round "
+              "waveguide port (AddCircWaveGuidePort). Update openEMS: Setup > "
+              "Detect / Install Solvers.')")
+            w(
+                "ports[{nr}] = FDTD.AddCircWaveGuidePort({nr}, {start}, {stop}, "
+                "'{pax}', {r:.9g}, '{mode}', {pol:.9g}, excite={excite:.1f})".format(
+                    # decimals, or openEMS truncates the probe plane: _fmt_vf
+                    nr=p["nr"], start=_fmt_vf(p["start"]), stop=_fmt_vf(p["stop"]),
+                    pax=p["prop_axis"], r=p["wg_r_m"], mode=p["wg_mode"],
+                    pol=p["wg_pol"], excite=p["excite"],
+                )
+            )
+            # ⚠⚠ THE SOURCE PLANE AND THE PROBE PLANE GO ON THE GRID. Both are
+            # zero-thickness boxes, and openEMS drops one that falls between
+            # two grid lines: "Unused primitive (type: Box) detected in
+            # property: port_excite_1", then a run with no energy in it and
+            # NaN for every S-parameter. MEASURED on a 20.2 mm pipe with the
+            # face 10 mm in (2026-12-30): without these two lines exactly
+            # that; with them the port runs.
+            # ⚠ The rectangular port has the same exposure and does NOT get
+            # this line: every shipped model draws its face on a plane the
+            # geometry already puts on the grid, and adding the probe plane
+            # there would move decks whose numbers are pinned. A face drawn
+            # between lines there is refused by the runner (_DeckWatch), not
+            # answered wrongly.
+            _pi = AXES.index(p["prop_axis"])
+            w("mesh.AddLine('{0}', [{1:.9g}, {2:.9g}])  # port {3}: source and "
+              "probe planes on the grid".format(
+                  p["prop_axis"], p["start"][_pi], p["stop"][_pi], p["nr"]))
         else:
             w(
                 "ports[{nr}] = FDTD.AddLumpedPort({nr}, {R:.9g}, {start}, {stop}, "
@@ -4258,6 +4949,28 @@ def write_deck(analysis, solver, workdir, excite_port=None):
         w("mesh.SetLines('{0}', _snap(mesh.GetLines('{0}'), {1}))".format(
             ax, _plane_list(criticals[i])))
     w("")
+    # A ROUND PORT'S PLANES MUST NOT MAKE A SLIVER CELL. Their two grid lines
+    # are added where the port needs them, not where the geometry would have
+    # put any; a metal edge or a thirds-rule line a hair away from one leaves
+    # a cell a thousandth of the rest, and the time step shrinks with it
+    # (openEMS's own smoother kept a 0.001 mm cell between lines at 18.6338
+    # and 18.6348 — review, 2026-12-30). Refused in words, with the cure: a
+    # run a thousand times longer is not an answer anyone waits for. Round
+    # ports only, so no other deck gains a line.
+    for p in ports or ():
+        if p.get("type") != "CircWaveguide":
+            continue
+        _pi = AXES.index(p["prop_axis"])
+        w("_pl = np.asarray(mesh.GetLines('{0}'), dtype=float)".format(p["prop_axis"]))
+        w("for _c in ({0:.9g}, {1:.9g}):".format(p["start"][_pi], p["stop"][_pi]))
+        w("    _gap = np.abs(_pl - _c)")
+        w("    _near = _gap[(_gap > 1e-9) & (_gap < mesh_res / 20.0)]")
+        w("    if _near.size:")
+        w("        raise SystemExit('EMStudio: waveguide port {0} has a grid "
+          "line %.4g mm from its plane at {1} = %.6g mm (a metal edge beside "
+          "it). That sliver of a cell would stretch the run enormously. Move "
+          "the port face a millimetre or so along the guide.' "
+          "% (float(_near.min()), _c))".format(p["nr"], p["prop_axis"]))
     # THE GRID IS FINAL HERE — smoothed and snapped — so this is the first
     # point at which its exact size is known, and the last before openEMS is
     # asked to build an operator for it. The preflight is PASTED (not
@@ -4286,7 +4999,7 @@ def write_deck(analysis, solver, workdir, excite_port=None):
         w("")
     if compute_ff:
         wg_exc = next((p for p in ports
-                       if p["excite"] and p["type"] == "RectWaveguide"), None)
+                       if p["excite"] and p["type"] in _WG_TYPES), None)
         if wg_exc is None:
             # Every other analysis keeps openEMS's own automatic box, byte for
             # byte. The deviation below is confined to waveguide-fed models on
@@ -4410,7 +5123,7 @@ def write_deck(analysis, solver, workdir, excite_port=None):
               wg_cut["drop"], wg_cut["mode"], wg_cut["nr"], wg_cut["fc_hz"]))
         w("f = f[{0}:]".format(wg_cut["drop"]))
     excited = [p for p in ports if p["excite"]][0]
-    wg_nrs = sorted(p["nr"] for p in ports if p["type"] == "RectWaveguide")
+    wg_nrs = sorted(p["nr"] for p in ports if p["type"] in _WG_TYPES)
     if wg_nrs:
         # ⚠⚠ A WAVEGUIDE PORT MUST KEEP ITS OWN MODAL IMPEDANCE.
         # ``WaveguidePort.CalcPort`` computes the analytic TE wave impedance

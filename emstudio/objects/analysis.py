@@ -143,6 +143,28 @@ class Analysis:
             )
             obj.MeshSmoothRatio = 1.4
 
+        if "LeftOut" not in props:
+            # ⚠ NAMES, not links (2026-12-31). A link list would make every
+            # listed body a dependency of the analysis: touching the body
+            # would mark the analysis for recompute, and FreeCAD would refuse
+            # to delete a listed body without a dependency prompt. A Name is
+            # unique and never changes in a document (the Label may), and a
+            # name whose object has been deleted is simply passed over
+            # (query.left_out_report). A program with no FreeCAD links
+            # at all keeps the very same list of its body names.
+            obj.addProperty(
+                "App::PropertyStringList",
+                "LeftOut",
+                _GROUP,
+                "Parts left out of the simulation, by internal name (and "
+                "FreeCAD's object number after a bar). A part "
+                "listed here is ignored by every solver as if no material "
+                "referenced it; the drawing and its material are untouched. "
+                "Set it with the Leave Out of Simulation command (select the "
+                "parts, click it; click again to put them back).",
+            )
+            obj.LeftOut = []
+
     # -- typed sweep accessors (Hz floats, for writers) ----------------------
     @staticmethod
     def freq_range_hz(obj):
@@ -203,6 +225,118 @@ class ViewProviderAnalysis:
 
     __getstate__ = dumps
     __setstate__ = loads
+
+
+def parts_of_selection(selected):
+    """The geometry parts a selection means for Leave Out of Simulation.
+
+    * a material or a coil stands for every part it references;
+    * a PartDesign FEATURE (a Pad picked in the 3-D view while its Body is
+      active) stands for its Body — the Body is what a material references,
+      and a feature's name in the list would switch nothing off;
+    * any other EMStudio object (a port, a solver, the analysis) is not a
+      part and is passed over;
+    * anything that is not a part at all (a loose sketch, a datum, a line:
+      :func:`_is_part`) is passed over;
+    * everything else is taken as picked.
+
+    Order kept, each part once."""
+    from emstudio.objects import query
+
+    out, seen = [], set()
+
+    def add(obj):
+        name = str(getattr(obj, "Name", "") or "")
+        if obj is not None and name and name not in seen and _is_part(obj):
+            seen.add(name)
+            out.append(obj)
+
+    for obj in selected or ():
+        kind = query.em_type(obj)
+        if kind in ("EMStudio::Material", "EMStudio::Coil"):
+            for link_obj, _subs in getattr(obj, "References", []) or []:
+                add(link_obj)
+            continue
+        if kind:
+            continue
+        type_id = str(getattr(obj, "TypeId", "") or "")
+        if type_id.startswith("PartDesign::") and type_id != "PartDesign::Body":
+            body = next((p for p in (getattr(obj, "InList", None) or ())
+                         if str(getattr(p, "TypeId", "")) == "PartDesign::Body"),
+                        None)
+            add(body if body is not None else obj)
+            continue
+        add(obj)
+    return out
+
+
+def _is_part(obj):
+    """Something a solver could fill space with: a shape with faces, a mesh,
+    or a container of such. A loose sketch, a datum or a port's own line is
+    not, and listing one would only put a false "left out" in every run's
+    notes (the one review round, 2026-12-31)."""
+    if getattr(obj, "Mesh", None) is not None:
+        return True
+    try:
+        shape = getattr(obj, "Shape", None)
+        if shape is not None and not shape.isNull() and len(shape.Faces) > 0:
+            return True
+    except Exception:                                        # noqa: BLE001
+        pass
+    try:
+        return bool(obj.getSubObjects()) and not obj.isDerivedFrom("Part::Feature")
+    except Exception:                                        # noqa: BLE001
+        return False
+
+
+def analyses_using(doc, parts):
+    """The analyses of ``doc`` in which a material or a coil references any
+    of ``parts`` directly. A selected BODY has no analysis of its own (it is
+    not in any analysis' group; its material is), so "the first analysis in
+    the document" switched the part off in the wrong study when there were
+    two (the one review round)."""
+    from emstudio.objects import query
+
+    names = {str(p.Name) for p in parts}
+    out = []
+    for ana in query.find_analyses(doc):
+        for member in query.get_members(ana):
+            if query.em_type(member) not in ("EMStudio::Material", "EMStudio::Coil"):
+                continue
+            if any(getattr(o, "Name", None) in names
+                   for o, _subs in getattr(member, "References", []) or []):
+                out.append(ana)
+                break
+    return out
+
+
+def toggle_left_out(analysis, parts):
+    """Leave ``parts`` out of ``analysis``, or put them back; returns the
+    sentence that says what happened.
+
+    ONE rule, so the button never surprises: if every part given is already
+    left out, they all come back; otherwise they are all left out (a mixed
+    selection therefore ends all out, never half and half). Entries whose
+    object no longer exists — or is a NEW object that took a deleted one's
+    name (query.left_out_entry) — are dropped from the list on the way."""
+    from emstudio.objects import query
+
+    def lab(obj):
+        return "'{0}'".format(getattr(obj, "Label", None) or obj.Name)
+
+    live = query.live_left_out(analysis)
+    listed = {str(obj.Name): entry for entry, obj in live}
+    names = [str(p.Name) for p in parts]
+    if names and all(n in listed for n in names):
+        analysis.LeftOut = [e for n, e in listed.items() if n not in names]
+        return ("back in the simulation: {0}.".format(
+            ", ".join(lab(p) for p in parts)))
+    analysis.LeftOut = list(listed.values()) + [
+        query.left_out_entry(p) for p in parts if str(p.Name) not in listed]
+    return ("left out of the simulation: {0}. The drawing and the materials "
+            "are unchanged; select the same part(s) and click Leave Out of "
+            "Simulation again to put them back.".format(
+                ", ".join(lab(p) for p in parts)))
 
 
 def makeAnalysis(doc=None, name="EMAnalysis"):

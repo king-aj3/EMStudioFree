@@ -1727,6 +1727,268 @@ checks the arithmetic with no solver at all.
 
 ---
 
+
+## 42. A dish feed from a piece of pipe: the round waveguide port and the Dish Feed tab
+
+**Needs:** **openEMS** with its Python interface (**Setup ▸ Detect / Install
+Solvers** tells you whether it is present).
+
+⛳ **Why this one.** The simplest feed for a small dish is an open-ended round
+pipe: a "coffee-can" feed. Two questions decide whether it is any good, and
+neither is on the Pattern tab: *how much of the dish does it use*, and *where
+does the dish's focus go*. The **Dish Feed** tab answers both from the far
+field. The pipe is driven the way a real one is, by the wave inside it, using
+the **round waveguide port**: no probe to design first.
+
+A copper pipe with a 20 mm bore, closed at the back, open at the front. Its
+dominant TE11 mode starts to travel at 175.7 / 20 = 8.78 GHz, and the next
+mode a symmetric feed can excite is well above the band, so 10 to 11 GHz is
+single-mode.
+
+**Do**
+1. **File ▸ New**, and switch to the **EMStudio** workbench.
+2. Build it. Open **View ▸ Panels ▸ Python console** and paste:
+
+<!-- tutorial-42-pipe-feed -->
+```python
+import FreeCAD as App, Part
+from emstudio.objects import analysis, material, ports, solver_objs
+doc = App.ActiveDocument or App.newDocument("PipeFeed")
+V = App.Vector
+BORE, WALL, LENGTH = 20.0, 2.5, 60.0    # mm; the mouth is at z = 60
+BACK = 2.0          # thickness of the closed end, mm
+PORT_Z = 15.0       # the port face: about a quarter guide wavelength in front of the closed end
+r = BORE / 2.0
+pipe = doc.addObject("Part::Feature", "Pipe")
+pipe.Shape = Part.makeCylinder(r + WALL, LENGTH).cut(
+    Part.makeCylinder(r, LENGTH - BACK, V(0, 0, BACK)))
+face = doc.addObject("Part::Feature", "PortFace")
+face.Shape = Part.Face(Part.Wire(Part.makeCircle(r, V(0, 0, PORT_Z))))
+ana = analysis.makeAnalysis(doc)
+ana.FrequencyStart = "10 GHz"
+ana.FrequencyStop = "11 GHz"
+ana.FrequencyPoints = 21
+ana.MeshResolution = 30
+metal = material.makeMaterial(doc, ana, name="Copper", category="Metal (PEC)")
+metal.References = [(pipe, "")]
+port = ports.makeLumpedPort(doc, ana, name="TE11", direction="+X")
+port.PortType = "CircWaveguide"
+port.PropagationDirection = "+Z"
+port.References = [(face, "")]
+solver = solver_objs.makeSolverOpenEMS(doc, ana)
+solver.PatternFrequencies = 3
+solver.PatternFreqStart = "10.25 GHz"
+solver.PatternFreqStop = "10.75 GHz"
+doc.recompute()
+```
+<!-- /tutorial-42-pipe-feed -->
+
+   `PropagationDirection` is the way the wave travels (toward the mouth).
+   `Direction` is the way the electric field points on the axis: `+X` here,
+   so the feed is linearly polarised along X.
+3. **Run Solver**. The Pattern Frequencies pop-up opens already filled in
+   (three patterns, 10.25 to 10.75 GHz); press **OK**. It takes a minute or two.
+4. On the **S-Parameters** tab, read |S11| at 10.5 GHz.
+5. Open the **Dish Feed** tab. Set the frequency picker to **10.5 GHz**, the
+   feed axis to **+Z**, and f/D to **0.40**.
+6. Step f/D down to 0.25 and up to 0.60 and watch the three curves trade.
+
+**You should see**
+
+| quantity | gate window | reference run |
+|---|---|---|
+| \|S11\| at 10.5 GHz (the open end's own mismatch) | better than −11 dB | −13.5 dB |
+| peak gain at 10.5 GHz | 7.5–8.5 dBi | 8.02 dBi |
+| aperture efficiency at f/D 0.40 | 68–73 % | 70.6 % |
+| spillover at f/D 0.40 (power landing on the dish) | 79–84 % | 80.8 % |
+| edge taper at f/D 0.40 | 7.5–9.5 dB | 8.2 dB |
+| the f/D this feed suits best | 0.35–0.45 | 0.40 |
+| the dish's focus (the feed's phase centre) | z = 59–62 mm | z = 60.6 mm: just over half a millimetre in front of the mouth |
+
+**Reading the curves.**
+- **Spillover falls as f/D rises.** A deep dish (f/D 0.25) wraps round the
+  feed and catches 93 % of its power; a shallow one (0.60) catches 60 %, and
+  the rest goes past the rim.
+- **Illumination rises as f/D rises.** The deep dish catches everything but
+  its outer part is lit 13 dB down, so it works like a smaller dish (66 %);
+  the shallow one is lit almost evenly (96 %).
+- **Their product peaks between**, here at f/D 0.40 with 70.6 %, where the
+  feed is 8.2 dB down at the rim. That is where the textbook rule of thumb,
+  "about 10 dB of edge taper", comes from.
+- **The focus line** tells you where to mount the feed: put the dish's focus
+  at the model point it names, on the pipe's axis just outside the mouth.
+
+⚠ **What 70.6 % leaves out**, and the tab says so: the feed and its supports
+shadowing the dish, surface error, and the 4 % lost to the −13.5 dB mismatch.
+A real dish's efficiency is this figure times those.
+
+⚠ **Check the grid once.** This model was also run at `MeshResolution` 20 and
+40: 70.4 % and 70.9 %. That agreement is what makes the number worth quoting.
+A feed with a plastic lens or other fine detail needs the finer grid, and one
+extra run is the way to know.
+
+**Now try.** Change `Direction` to `+Y` and re-run: the feed is now polarised
+along Y, and the Polarisation tab's co-polar reference turns with it.
+
+**Prove it** — `tests/validation/circ_waveguide_port_openems.py` executes the
+block above, read out of this file, solves it, and holds it to every row of
+the table and to the figures quoted under "Reading the curves"; the same gate
+checks the port itself on matched and closed pipes.
+`tests/validation/dishfeed.py` (FAST, no solver) holds the Dish Feed
+arithmetic to closed forms.
+
+---
+
+## 43. A coax probe into a waveguide: where the port line goes
+
+**Needs:** **openEMS** with its Python interface (**Setup ▸ Detect / Install
+Solvers** tells you whether it is present).
+
+⛳ **Why this one.** The commonest way into a waveguide is a coax connector on
+the broad wall with its centre pin standing in the guide. It is also the model
+where the commonest port mistake is made: the port is put *on the pin*. A
+lumped port is not a part of a conductor. It is a short **line across a gap**,
+from one conductor to the other, with both ends on metal and air between.
+This tutorial builds the launcher the right way, then breaks the port three
+ways on purpose so you know each message when you meet it.
+
+A WR90 guide (22.86 × 10.16 mm inside), closed at the back, open at the
+front. The pin comes down from the broad wall 6 mm in front of the closed end
+and stops 1 mm short of the wall it hangs from: that 1 mm is the feed gap,
+standing in for the connector's own dielectric, and the port line crosses it.
+
+**Do**
+1. **File ▸ New**, and switch to the **EMStudio** workbench.
+2. Build it. Open **View ▸ Panels ▸ Python console** and paste:
+
+<!-- tutorial-43-coax-probe -->
+```python
+import FreeCAD as App, Part
+from emstudio.objects import analysis, material, ports, solver_objs
+doc = App.ActiveDocument or App.newDocument("WR90Probe")
+V = App.Vector
+A, B, WALL = 22.86, 10.16, 1.27     # WR90: inside width and height, wall thickness, mm
+LENGTH, BACK = 29.0, 5.0            # the body; its closed end is 5 mm thick. The open mouth is at z = 0
+PIN, REACH = 1.27, 6.4              # the pin: 1.27 mm square, its tip 6.4 mm below the broad wall
+GAP = 1.0                           # the feed gap between the broad wall and the top of the pin
+PIN_Z = LENGTH - BACK - 6.0         # 6 mm in front of the closed end
+TOP = B / 2.0                       # the inside face of the broad wall, y = 5.08
+guide = doc.addObject("Part::Feature", "Guide")
+guide.Shape = Part.makeBox(A + 2 * WALL, B + 2 * WALL, LENGTH,
+                           V(-A / 2 - WALL, -B / 2 - WALL, 0)).cut(
+    Part.makeBox(A, B, LENGTH - BACK, V(-A / 2, -B / 2, 0)))
+pin = doc.addObject("Part::Feature", "Pin")
+pin.Shape = Part.makeBox(PIN, REACH - GAP, PIN, V(-PIN / 2, TOP - REACH, PIN_Z - PIN / 2))
+feed = doc.addObject("Part::Feature", "FeedLine")
+feed.Shape = Part.makeLine(V(0, TOP - GAP, PIN_Z), V(0, TOP, PIN_Z))   # pin top to wall: ON the metal at both ends
+ana = analysis.makeAnalysis(doc)
+ana.FrequencyStart = "8 GHz"
+ana.FrequencyStop = "12 GHz"
+ana.FrequencyPoints = 201
+ana.MeshResolution = 30
+metal = material.makeMaterial(doc, ana, name="Copper", category="Metal (PEC)")
+metal.References = [(guide, ""), (pin, "")]
+port = ports.makeLumpedPort(doc, ana, name="Feed", direction="+Y")
+port.References = [(feed, "")]
+solver = solver_objs.makeSolverOpenEMS(doc, ana)
+doc.recompute()
+```
+<!-- /tutorial-43-coax-probe -->
+
+   The port is attached to `FeedLine`, not to the pin. `Direction` is the
+   axis the line runs along.
+3. **Run Solver** (accept the Pattern Frequencies pop-up as it stands). It
+   takes about a minute.
+4. On the **S-Parameters** tab, find the dip.
+
+**You should see**
+
+| quantity | gate window | reference run |
+|---|---|---|
+| the best match in 8 to 12 GHz | 10.6–11.6 GHz, better than −18 dB | −27.1 dB at 10.82 GHz |
+| \|S11\| at 9 GHz (away from the dip) | −7 to −11 dB | −9.0 dB |
+
+**Now break the port, three ways.** Each is one line in the console, then
+**Run Solver** again. The message is in the Report view before the solve
+starts, and beside the results after it.
+
+<!-- tutorial-43-too-long -->
+```python
+feed.Shape = Part.makeLine(V(0, TOP - GAP, PIN_Z), V(0, TOP + 0.6, PIN_Z)); doc.recompute()
+```
+<!-- /tutorial-43-too-long -->
+
+The line now runs 0.6 mm into the wall. *"WARNING - port 1's line runs 0.6 mm
+into 'Guide' … only 1 mm of the 1.6 mm drawn is in air"*, and the match is
+spoiled: −15 dB where it was −27 dB. Next:
+
+<!-- tutorial-43-into-the-pin -->
+```python
+feed.Shape = Part.makeLine(V(0, TOP - GAP - 3.0, PIN_Z), V(0, TOP, PIN_Z)); doc.recompute()
+```
+<!-- /tutorial-43-into-the-pin -->
+
+Three millimetres into the pin: the same warning, and almost everything comes
+back.
+
+<!-- tutorial-43-on-the-pin -->
+```python
+port.References = [(pin, "Face1")]; doc.recompute()
+```
+<!-- /tutorial-43-on-the-pin -->
+
+The port attached to a side face of the pin itself, the commonest mistake of
+all: *"WARNING - port 1 lies ON the metal of 'Pin' along its whole length … so
+it is shorted"*. (On a round pin the message says INSIDE; it is the same
+mistake.)
+
+| port line | gate window | reference run |
+|---|---|---|
+| pin top to wall, exact | 10.6–11.6 GHz, better than −18 dB | −27.1 dB at 10.82 GHz |
+| 0.6 mm too long, into the wall | the warning; best match at least 6 dB shallower | −15.0 dB |
+| 3 mm too long, into the pin | the warning; nowhere better than −3 dB | −1.4 dB at best |
+| on a face of the pin | the "shorted" warning; within 0.5 dB of 0 dB everywhere | −0.15 to −0.24 dB |
+
+Put it back before going on:
+`port.References = [(feed, "")]; feed.Shape = Part.makeLine(V(0, TOP - GAP, PIN_Z), V(0, TOP, PIN_Z)); doc.recompute()`
+
+**Reading it.**
+- **A line drawn too long is not a small error.** The run finishes and the
+  curve looks plausible; only the warning says it is wrong. End the line ON
+  the metal's surface at both ends: snap to a vertex or a face, or type the
+  coordinates.
+- **The gap belongs to the model.** With the pin touching the wall there is
+  nothing for a port to cross. If your drawing has the pin running into the
+  wall, shorten the pin by the gap.
+
+⚠ **Check the grid, and believe what it tells you.** The exact model was also
+run at other `MeshResolution` values:
+
+| MeshResolution | best match |
+|---|---|
+| 20 | −25.4 dB at 11.30 GHz |
+| 30 | −27.1 dB at 10.82 GHz |
+| 40 | −23.7 dB at 11.36 GHz |
+| 50 | −28.4 dB at 10.88 GHz |
+| 60 | −22.0 dB at 11.24 GHz |
+
+The dip is there on every grid, but its frequency wanders by about
+half a gigahertz (10.8 to 11.4 GHz) and its depth by more: a 1 mm gap and a 1.27 mm pin are a few cells
+each, and where the cell edges fall moves the answer. So this model tells you
+the launcher works and roughly where; it does not tell you the dip to a
+percent. Before cutting metal to a frequency, run two or three grids and
+quote the spread.
+
+**Now try.** Change `REACH` to 6.0 and to 6.8, rebuild, and watch the dip
+move: the pin's length is the tuning.
+
+**Prove it** — `tests/validation/coax_probe_waveguide_openems.py` executes
+the blocks above, read out of this file, solves each, and holds every row of
+the two port tables and the three messages. (The grid table is a record of
+five runs; the gate runs `MeshResolution` 30 only.)
+
+---
+
 ## 10. Thermal CFD on a shape you drew yourself
 
 **Needs:** **OpenFOAM** (ESI). ⚠ This is the longest-running thing in EMStudio —

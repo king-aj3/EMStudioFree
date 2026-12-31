@@ -25,7 +25,7 @@ CATEGORIES = ["Metal (PEC)", "Dielectric", "Conductor"]
 # The library lives in material_library.py so it can be imported (and gated)
 # without FreeCAD. Re-exported here so every existing import keeps working.
 from emstudio.objects.material_library import (  # noqa: F401
-    MATERIAL_LIBRARY, PEC_PRESET, PRESETS, apply_preset,
+    MATERIAL_LIBRARY, PEC_PRESET, PRESETS, apply_preset, seat_priority,
 )
 
 
@@ -200,6 +200,20 @@ class Material:
             )
             obj.WireRadius = "1 mm"
 
+    def onBeforeChange(self, obj, prop):
+        """Remember the Category a material is LEAVING.
+
+        seat_priority moves a Priority only on a real change of category, and
+        only when it was still the old category's default, so it must know
+        the old one — and onChanged is told only that the property changed.
+        Kept on the proxy (never saved: dumps returns None).
+        """
+        if prop == "Category":
+            try:
+                self._was_category = str(obj.Category)
+            except Exception:               # noqa: BLE001 — mid-construction
+                self._was_category = None
+
     def onChanged(self, obj, prop):
         """Apply a library material the moment the user picks one.
 
@@ -209,7 +223,7 @@ class Material:
         the user had customised since — silently reverting their numbers on
         load, which is a far nastier bug than the one this feature fixes.
         """
-        if prop != "Preset":
+        if prop not in ("Preset", "Category"):
             return
         if getattr(self, "_applying", False):
             return
@@ -218,6 +232,14 @@ class Material:
             return
         if "Conductivity" not in obj.PropertiesList:
             return                      # still mid-construction
+        if prop == "Category":
+            # A dielectric starts BELOW metal (material_library.seat_priority):
+            # the usual GUI route is "EM Material, then set Category", so the
+            # category arrives here, after the object exists. Same three
+            # guards as the preset: a restored document keeps its numbers.
+            if "Priority" in obj.PropertiesList:
+                seat_priority(obj, getattr(self, "_was_category", None))
+            return
         name = str(getattr(obj, "Preset", "Custom"))
         if name == "Custom":
             return
@@ -273,6 +295,10 @@ def makeMaterial(doc=None, analysis=None, name="EMMaterial", category="Metal (PE
     obj = doc.addObject("App::FeaturePython", name)
     Material(obj)
     obj.Category = category
+    # A scripted dielectric starts below metal too. onChanged has normally
+    # done this already (then this is a no-op); it is here for a FreeCAD that
+    # does not call onBeforeChange. A new material is "Metal (PEC)" at 10.
+    seat_priority(obj, "Metal (PEC)")
     if references:
         obj.References = references
     if FreeCAD.GuiUp:

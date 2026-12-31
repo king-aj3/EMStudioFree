@@ -26,6 +26,25 @@ AXIAL_RATIO_CAP_DB = 40.0
 CIRCULAR_AR_DB = 6.0
 
 
+#: Spokes of every polar pattern plot, degrees: a line every 15, a label every
+#: 30. matplotlib's own 45-degree spokes leave a beamwidth or a null to be
+#: guessed between two lines three times too far apart (a forum user asked for
+#: "more angle lines", 2026-12-30). Labelling all 24 crowds the small panels
+#: of the Polarisation tab, so every other spoke is a line with no number.
+POLAR_SPOKE_DEG = 15
+POLAR_LABEL_DEG = 30
+
+
+def polar_spokes(ax):
+    """Give a matplotlib polar axes the house angle lines (see above). One
+    function, so the Pattern tab, the Polarisation tab and the PDF report
+    cannot drift apart. Takes the axes; imports nothing."""
+    angles = list(range(0, 360, POLAR_SPOKE_DEG))
+    labels = ["{0}°".format(a) if a % POLAR_LABEL_DEG == 0 else "" for a in angles]
+    ax.set_thetagrids(angles, labels)
+    ax.grid(True, alpha=0.45)
+
+
 def pattern_quantity(ff):
     """``"Gain"`` or ``"Directivity"``: what a pattern's dBi values ARE.
 

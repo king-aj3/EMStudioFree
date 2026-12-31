@@ -26,6 +26,11 @@ import FreeCAD
 
 _GROUP = "EMStudio"
 
+#: Every port type, in drop-down order. One list, because a document made
+#: before a type existed has to be given it on restore (see
+#: _ensure_properties) and two spellings of the list would drift.
+_PORT_TYPES = ("Lumped", "MSL", "RectWaveguide", "CircWaveguide")
+
 DIRECTIONS = ["+X", "-X", "+Y", "-Y", "+Z", "-Z"]
 
 
@@ -95,6 +100,27 @@ class LumpedPort:
                 "Drive voltage phase (degrees) for multi-port excitation",
             )
             obj.PhaseDeg = 0.0
+        if "TrimToAir" not in props:
+            # v1.17.0. A lumped-port line drawn a little way INTO the metal
+            # gives a wrong openEMS answer (measured: 0.6 mm too far turned
+            # -27 dB into -15 dB; openems/writer._port_inside_metal_notes).
+            # With this on, the run uses only the stretch of the line that
+            # is in air — the DRAWING is not edited, so it works for a line
+            # from a sketch, a Draft wire or an imported edge alike, and
+            # turning it off gives the drawn line back. OFF for every saved
+            # document: a deck may change only when the user says so (the
+            # pre-run check offers it: ui/run_gui.confirm_ports).
+            obj.addProperty(
+                "App::PropertyBool",
+                "TrimToAir",
+                _GROUP,
+                "openEMS, lumped port: use only the part of the port line "
+                "that is in air. A line drawn a little way into the metal "
+                "at either end is cut back to the metal's surface for the "
+                "run (the drawing itself is not changed). Off: the line is "
+                "used exactly as drawn.",
+            )
+            obj.TrimToAir = False
         if "PortType" not in props:
             obj.addProperty(
                 "App::PropertyEnumeration",
@@ -104,8 +130,24 @@ class LumpedPort:
                 "(reference = a box spanning line width x feed length x substrate "
                 "height; Direction = E-field axis, PropagationDirection = along the line)",
             )
-            obj.PortType = ["Lumped", "MSL", "RectWaveguide"]
+            obj.PortType = list(_PORT_TYPES)
             obj.PortType = "Lumped"
+        else:
+            # ⚠ A document saved before a port type existed carries the OLD
+            # list inside the file, and FreeCAD restores that list, not this
+            # module's — so the new type would be missing from the drop-down
+            # of every existing port and assigning it would raise. Re-seat the
+            # list and put the saved choice back. Only when something is
+            # missing: assigning an enumeration's list marks the document
+            # modified, and opening a current file must not do that.
+            try:
+                have = list(obj.getEnumerationsOfProperty("PortType") or [])
+            except Exception:                              # noqa: BLE001
+                have = list(_PORT_TYPES)   # a stand-in object: nothing to heal
+            if any(t not in have for t in _PORT_TYPES):
+                keep = str(obj.PortType)
+                obj.PortType = list(_PORT_TYPES)
+                obj.PortType = keep if keep in _PORT_TYPES else "Lumped"
         if "WaveguideMode" not in props:
             obj.addProperty(
                 "App::PropertyString", "WaveguideMode", _GROUP,
@@ -113,7 +155,11 @@ class LumpedPort:
                 "dominant mode of a rectangular guide) or TE20/TE11. openEMS "
                 "generates the analytic TE_mn profile; only TE modes are "
                 "supported. The guide's a and b are taken from the referenced "
-                "port FACE, so the mode and the geometry cannot disagree.")
+                "port FACE, so the mode and the geometry cannot disagree. A "
+                "CircWaveguide port carries TE11, the round guide's dominant "
+                "mode (TE10 left here is read as TE11); its radius comes from "
+                "the referenced round FACE and Direction is the E-field axis "
+                "across the guide.")
             obj.WaveguideMode = "TE10"
         if "PropagationDirection" not in props:
             obj.addProperty(

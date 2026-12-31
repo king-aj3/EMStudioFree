@@ -230,11 +230,43 @@ Requires openEMS (see README for the one-time build).
 2. **New EM Analysis** — creates the container that holds everything.
 3. Select the metal parts (solids or faces) → **EM Material** → in the property
    editor set Category = `Metal (PEC)`.
+   Where a plastic part reaches into a metal one (a lens pushed into a pipe,
+   a substrate drawn through its ground plane), the material with the higher
+   `Priority` wins that volume. A new metal starts at 10 and a new dielectric
+   at 5, so metal wins unless you say otherwise.
 4. Select dielectric solids → **EM Material** → Category = `Dielectric`, set
    `RelPermittivity` (and `LossTangent` if you know it).
 5. Draw a short line (Part → Line) across the feed gap — from ground to the driven
    conductor. Select it → **Lumped Port**. Set `Direction` to the axis the line runs
    along (e.g. `+Z` for a vertical feed).
+
+   ⚠ **A port is a LINE across a GAP, not a face of the conductor.** Think of
+   the real connector: the signal is the voltage between two pieces of metal
+   (a coax's pin and the wall it passes through, the two halves of a dipole),
+   so the port must have one end on each, with air between. Leave a small gap
+   in the metal where the feed is (1 mm is typical), draw a straight line
+   across it, and attach the port to that line. Attached to a face or an edge
+   of the driven part itself, the port lies inside the metal and is shorted:
+   every frequency reads |S11| = 1. EMStudio checks this when it writes the
+   run (the three port messages in the troubleshooting table): an end in air,
+   a port inside metal, and a line that runs a little way into metal. That
+   last one is not harmless: measured on tutorial 43's coax probe in WR90, a
+   line 0.6 mm too long turned a −27 dB match into −15 dB, and 3 mm too long
+   into −1.4 dB.
+   End the line ON the metal's surface at both ends.
+   Since v1.17.0 **Run Solver asks before it solves** when a port is shorted
+   by metal or its line runs into metal: the message, then **Fix it**, **Run
+   anyway** or **Cancel**. Fix it is offered for a line dug in at an end; it
+   turns on that port's `TrimToAir` switch, and the run then uses only the
+   part of the line that is in air. Your drawing is not changed, and turning
+   the switch off (the port's Data tab) gives the drawn line back.
+   **To leave a part out of a run** — to tune a probe without the patch and
+   reflector around it, say — select it and use **Leave Out of Simulation**
+   (the same click again puts it back). The run's notes name what was left
+   out. Hiding a part does not leave it out: EMStudio solves whatever has a
+   material, visible or not. FreeCAD's own Suppress is honoured (a Body with
+   every feature suppressed is left out and named). Do not set a part to air
+   to switch it off: it still sets the size of the model.
 6. Set the frequency sweep on the Analysis object (`FrequencyStart` / `FrequencyStop`).
 7. **Add openEMS Solver** (3-D structures) or **Add NEC2 Solver** (wire-only
    structures) → **Run Solver**.
@@ -786,6 +818,14 @@ pattern for antennas; r–z cross-section, |B| field map, and powers/L/M/k for
 magnetics), and a BOM / construction schedule. Hand it to a wire manufacturer or
 fab shop to have your design built.
 
+The antenna report has three pages for every run — summary with S11 and
+impedance; VSWR and the Smith chart (normalised to the port's own z0); the
+radiation pattern and BOM — plus a **Polarisation** page (co- and cross-polar,
+right- and left-hand circular gain, axial ratio) when the run has field
+components, and a last page repeating the run's own **warnings and notes** word
+for word, so the numbers travel with the sentence that says how far to trust
+them. Polar plots, here and in the results window, have a line every 15°.
+
 ## 6c-2. Polarisation: co/cross-polar, RHCP/LHCP and axial ratio
 
 The **Pattern** tab draws the total gain, which cannot tell a circular antenna
@@ -850,6 +890,79 @@ advance, on two engines:
 
 The arithmetic and the file format are held by `polarization_math.py`, which
 needs no solver.
+
+## 6c-3. Dish feeds: the round waveguide port and the Dish Feed tab
+
+**A round waveguide port (openEMS).** A feed horn or a pipe feed is driven by
+the wave inside its guide, not by a probe. Set a port's `PortType` to
+**CircWaveguide** to launch and absorb the **TE11** mode of a round guide:
+
+1. Draw the guide as metal (a pipe, closed at the back or simply long enough).
+2. Draw a flat **round face** across the bore where the port should sit, a
+   quarter of a guide wavelength or more in front of a closed back wall.
+   Select it → **Lumped Port** → `PortType` = `CircWaveguide`.
+3. `PropagationDirection` is the way the wave travels (along the guide, toward
+   the mouth). `Direction` is the way the electric field points on the axis,
+   and must lie ACROSS the guide: it sets the feed's polarisation.
+4. Sweep above the mode's cut-off. For a bore of diameter D the TE11 cut-off
+   is 175.7 / D GHz with D in millimetres (8.70 GHz for a 20.2 mm bore). As
+   with the rectangular port, samples below cut-off are left out with a NOTE.
+
+The port's reference impedance is the mode's own, so |S11| reads the mismatch
+of whatever the guide feeds (a horn, a lens, an open end) and nothing else. A
+face that is not round within 1 % is refused, naming the rectangular port; so
+is any mode but TE11, which is the one this port is checked for.
+
+What `circ_waveguide_port_openems.py` holds, and what the reference run
+measured inside those limits:
+
+| check | the gate requires | reference run |
+|---|---|---|
+| openEMS's own round port on a matched pipe (run directly, not through EMStudio's deck) | \|S11\| below −15 dB, power carried through within 3 % | −26.5 dB, 99.8 % |
+| a closed pipe, through EMStudio | \|S11\| within 5 % of 1; the cut-off read back within 6 % | within 2 %; 3.1 % low |
+| `Direction` turned by 90°, through EMStudio | the far field's polarisation turns with it, the other component over 30 dB down | 69 dB down |
+| tutorial 42's open pipe, through EMStudio | every row of that tutorial's table | see the tutorial |
+
+**The Dish Feed tab.** When a run has a far field with its field components
+(the same runs that show **Polarisation**), the results window has a **Dish
+Feed** tab. It answers what a feed pattern is *for*: how well it would
+illuminate a parabolic dish.
+
+- Set the dish's **f/D** (focal length over diameter) and the **feed axis**
+  (the pattern's peak by default, or a named axis).
+- The plot shows three curves against f/D, with a marker at yours:
+  **spillover** (the share of the feed's power that lands on the dish),
+  **illumination** (how evenly and how in-phase that power fills the
+  aperture, in the wanted polarisation) and their product, the **aperture
+  efficiency**.
+- The line under the plot gives the rim angle, the three figures, the **edge
+  taper** (how far down the feed is at the rim), the polarisation it used
+  (linear, or the circular hand found at the peak), the f/D this feed suits
+  best, and **where to put the dish's focus**: the feed's phase centre, as a
+  distance along the feed axis and, for an openEMS run on a named axis, as a
+  point in the model's own coordinates.
+
+The pattern must cover the whole sphere: a NEC-2 run over a ground plane has
+no lower half, and the tab says so instead of guessing one. If the feed's
+phase centre cannot be found (the feed axis is usually wrong), the tab says
+that too.
+
+The focus position depends on the sense of the solver's far-field phase. It
+is checked against a source of known position on **openEMS** (tutorial 42's
+pipe) and on **NEC-2** (a dipole drawn off the origin). Palace has no such
+live check yet, and the tab says so on a Palace run.
+
+What the figures leave out, and the tab says so: blockage by the feed and its
+supports, surface error, and the feed's own loss and mismatch. A dish's real
+efficiency is this figure times those. ⚠ A waveguide-fed openEMS run records
+no field behind the port plane, so its back lobe is not in the spillover
+figure; the tab notes it when almost no power was found behind the feed.
+
+The arithmetic is held by `dishfeed.py`, against the closed forms for cosⁿ
+feeds (spillover and aperture efficiency to 0.2 % at three f/D for n = 2, 4
+and 8, the textbook 75 % check case, both circular hands, and feeds moved
+from 12 mm to 8 wavelengths off the origin, each found there with unchanged
+figures).
 
 ## 6d. Interactive 3-D visualization
 
@@ -2952,6 +3065,12 @@ platform-aware and shows Windows-specific guidance when run on native Windows.
 | "the per-load read-out failed its own check at N of M frequencies" | Those frequencies show no number. At a band edge, or at a sharp resonance of a high-Q load, the run usually stopped too early: set `EndCriteriaDB` to −60 or −80 dB (at the default −40 dB the test dipole had no number at its band's bottom edge, 300–380 MHz). Across the band, usually a high-impedance part spread over several cells (the notes say so). The S-parameters do not depend on it |
 | "NEC-2 could not solve the model at X MHz … the input impedance (or the current) of wire (tag) T, NEC segment S (numbered over the whole model, not along the wire), is NaN (not a number)" | NEC-2 found no solution at that frequency (it prints NaN and exits normally), so EMStudio takes nothing from the run. Check the model's loads and wire geometry — a load with no impedance at all is one known cause. S is NEC's segment number counted over every wire, so on a model of several wires it can exceed the named wire's own count. EMStudio 1.14.0 and older showed this as a sweep with ONE point, a dead short (Zin = 0 + j0) at the top frequency, with no error; the Antenna Isolation Matrix said "wire tag 1 has 0 segments" |
 | "The analysis sweep cannot be run by NEC-2: FrequencyStart is 0 MHz …" (or FrequencyStop, or a negative value) | NEC-2 has no solution at 0 Hz (DC) or below: it prints NaN there, and a negative frequency can keep nec2c running until the time limit. Set the analysis's `FrequencyStart` and `FrequencyStop` above 0 Hz. Nothing was run. EMStudio 1.14.0 ran a sweep from 0 Hz and left the 0 Hz point out without a word; from a negative start NEC-2 ran on with nothing to stop it |
+| "WARNING - port N lies INSIDE the metal of 'Part' along its whole length … so it is shorted" (or "lies ON the metal of", for a flat face) | The port was attached to a face or an edge of the conductor itself (or its line was drawn inside it). Metal takes every cell of it and the result is |S11| = 1 everywhere. Leave a small gap where the feed is, draw a line across it from one conductor to the other, and put the port on that line |
+| "WARNING - port N passes THROUGH the metal of 'Part' between its ends" | There is metal standing in the gap the port crosses, so the port is shorted across it. Draw the line across ONE gap with air all the way between its ends |
+| "WARNING - port N's line runs D mm into 'Part' at its … end: only G mm of the L mm drawn is in air" | The line was drawn a little way into the metal, and the result is then wrong, more so the deeper it runs in (measured on tutorial 43's coax probe in WR90: 0.6 mm too far turned a −27 dB match into −15 dB; 3 mm too far, −1.4 dB). End the line ON the metal's surface at both ends and run again — or answer **Fix it** when Run Solver asks (it turns on the port's `TrimToAir`, which uses only the in-air part of the line) |
+| "NOTE - left out of this run: 'Part' (…)" | The part is on the analysis' Leave Out of Simulation list, or it is a Body whose every feature is suppressed in FreeCAD. The solver did not see it. Select it and click **Leave Out of Simulation** again (or un-suppress it) to put it back |
+| "NOTE - material 'M' is air … and is given no finer cells of its own" | The material is exactly free space and takes no space from another part, so it alters nothing; it only sets the size of the model. To leave a part out altogether use **Leave Out of Simulation** |
+| "NOTE - port N's line is drawn D mm into 'Part' … Its TrimToAir switch is on" | The run used only the part of the port line that is in air, as you asked with **Fix it** (or the port's `TrimToAir`). Nothing to do |
 | "WARNING - port N touches no metal at one end / either end: … the nearest metal, 'Part', is D mm away" | The port is drawn in air. A lumped port is simulated exactly where it is drawn, so its S11 and impedance mean nothing. Draw the port edge from one conductor to the other with both ends ON metal (snap to the vertices or faces) |
 | "NOTE - waveguide port N (TE10, …) only carries its mode above its cut-off of X GHz, so the K frequency sample(s) from A to B are left out" | The sweep starts below the port mode's cut-off, where openEMS's waveguide port gives no number. The result starts at the first sample above cut-off. Start the band above the cut-off (TE10: c / 2a; WR-28 21.08 GHz) to keep every sample. A band wholly below the cut-off is refused before anything is written: check the port face (a and b come from its size) and its `WaveguideMode` |
 | "openEMS finished, but the result for port N has no number below X GHz … the TE10 cut-off of waveguide port M" | The deck kept samples below the waveguide cut-off (an edited or old deck). Re-run it from EMStudio, or start the band above X GHz |

@@ -3213,6 +3213,54 @@ def _analysis_roundtrip():
 
     # data-model members survive alongside the container
     _mat = material.makeMaterial(doc, obj, category="Dielectric")
+    # A new dielectric starts BELOW metal (seat_priority, v1.17.0): made by
+    # script, and by the GUI's route (EM Material, then set Category). A
+    # typed Priority is kept. Here, not in a FreeCAD-free gate, because the
+    # category arrives through onChanged on a REAL object.
+    import os as _os
+    import tempfile as _tf
+    _d2 = FreeCAD.newDocument("emstudio_smoke_prio")
+    _a2 = analysis.makeAnalysis(_d2)
+    _met = material.makeMaterial(_d2, _a2)
+    assert (int(_mat.Priority), int(_met.Priority)) == (5, 10), \
+        "new dielectric / metal Priority is %r, want (5, 10)" % (
+            (int(_mat.Priority), int(_met.Priority)),)
+    _met.Category = "Dielectric"
+    assert int(_met.Priority) == 5, "Category -> Dielectric left Priority %d" % _met.Priority
+    _met.Category = "Conductor"
+    assert int(_met.Priority) == 10, "Category -> metal left Priority %d" % _met.Priority
+    _met.Priority = 20
+    _met.Category = "Dielectric"
+    assert int(_met.Priority) == 20, "a typed Priority was overwritten (%d)" % _met.Priority
+    # ...and a SAVED model keeps what it was solved with: a dielectric saved
+    # at 10 (every model before v1.17.0) must come back at 10, not be seated
+    # on load, or an old file's overlaps would change winner silently.
+    _old = material.makeMaterial(_d2, _a2, name="OldLens", category="Dielectric")
+    _old.Priority = 10
+    _d2.recompute()
+    _tmp = _tf.mkdtemp(prefix="emstudio_smoke_prio_")
+    _path = _os.path.join(_tmp, "old.FCStd")
+    try:
+        _d2.saveAs(_path)
+        FreeCAD.closeDocument(_d2.Name)
+        _d3 = FreeCAD.openDocument(_path)
+        _back = _d3.getObject("OldLens")
+        assert _back is not None and str(_back.Category) == "Dielectric" \
+            and int(_back.Priority) == 10, \
+            "a saved dielectric at Priority 10 came back at %r" % (
+                None if _back is None else int(_back.Priority),)
+        # ...and stays there through a later, unrelated edit: another
+        # dielectric PRESET on the old substrate (the review round's case —
+        # the first version of the seat dropped it to 5 here).
+        _back.Preset = "FR-4 (typical)"
+        _back.Preset = "PTFE (Teflon)"
+        assert str(_back.Category) == "Dielectric" and int(_back.Priority) == 10, \
+            "an old dielectric at Priority 10 moved to %d on a preset pick" % _back.Priority
+        FreeCAD.closeDocument(_d3.Name)
+    finally:
+        import shutil as _sh
+        _sh.rmtree(_tmp, ignore_errors=True)
+    FreeCAD.setActiveDocument(doc.Name)
     # k(T) coefficient (v0.52) exists on the material, defaults to constant k
     assert "ThermalConductivityTempCoeff" in _mat.PropertiesList \
         and abs(_mat.ThermalConductivityTempCoeff) < 1e-12, \

@@ -2243,6 +2243,88 @@ def _smith_tab_builds():
         len(circles), len(xs), rad.max())
 
 
+def _dishfeed_tab_builds():
+    """The Dish Feed tab is BUILT, DREW its three curves, and its words carry
+    the closed-form numbers of the feed it was given.
+
+    A cos^4 feed along +z, x-polarised: at f/D 0.45 the textbook figures are
+    spillover 95.9 % and aperture 80.6 % (tests/validation/dishfeed.py holds
+    the engine to them; this holds the TAB to the engine, and to a redraw
+    when either control moves).
+    """
+    import numpy as np
+
+    from emstudio.post.farfield import FarFieldResult
+    from emstudio.post.sparams import SweepResult
+    from emstudio.ui.results_dialog import SweepResultsDialog
+    from PySide import QtGui as QtWidgets  # noqa: N813
+
+    freq = np.linspace(10.0e9, 11.0e9, 21)
+    theta = np.arange(0.0, 180.1, 5.0)
+    phi = np.arange(0.0, 360.0, 5.0)
+    T, P = np.meshgrid(np.deg2rad(theta), np.deg2rad(phi), indexing="ij")
+    amp = np.sqrt(10.0) * np.where(T < np.pi / 2,
+                                   np.cos(np.clip(T, 0, np.pi / 2)) ** 2, 0.0)
+    gain = 10.0 * np.log10(np.maximum(amp ** 2, 1e-30))
+    result = SweepResult(freq, np.full(21, 50.0 + 0j), z0=50.0)
+    ff = FarFieldResult(10.5e9, theta, phi, gain)
+    ff.set_polarization(amp * np.cos(P) + 0j, -amp * np.sin(P) + 0j)
+    result.farfield = ff
+    result.farfields = [ff]
+    dlg = SweepResultsDialog(result)
+    tabs = dlg.findChildren(QtWidgets.QTabWidget)[0]
+    titles = [tabs.tabText(i) for i in range(tabs.count())]
+    assert "Dish Feed" in titles, "no Dish Feed tab among %r" % (titles,)
+    holder = dlg._plot_dishfeed(ff)
+    ax = holder._canvas.figure.axes[0]
+    # spillover, illumination, aperture, the f/D marker line and its dot
+    assert len(ax.get_lines()) == 5, "expected 5 lines, got %d" % len(ax.get_lines())
+    holder._fd.setValue(0.45)
+    text = holder._summary.text()
+    for want in ("At f/D 0.45", "linear", "Not in these figures"):
+        assert want in text, "summary lacks %r: %r" % (want, text)
+    sp = float(text.split("spillover ")[1].split(" %")[0])
+    assert abs(sp - 95.9) < 0.3, "spillover %r, closed form 95.9" % (sp,)
+    ap = float(text.split("Aperture efficiency ")[1].split(" %")[0])
+    assert abs(ap - 80.6) < 0.5, "aperture %r, closed form 80.6" % (ap,)
+    # the other control redraws too: read along +X this feed is no feed at all
+    holder._axis.setCurrentIndex(1)
+    ap_x = float(holder._summary.text().split("Aperture efficiency ")[1]
+                 .split(" %")[0])
+    assert ap_x < 40.0, "a +z feed read along +X still shows %r %%" % (ap_x,)
+    note = dlg._plot_dishfeed(FarFieldResult(10.6e9, theta, phi, gain))
+    assert isinstance(note, QtWidgets.QLabel) and "No dish-feed figures" in note.text()
+    # The picker builds a fresh widget per frequency: the f/D and the axis the
+    # user chose must come with them (they went back to 0.40 and "peak").
+    again = dlg._plot_dishfeed(ff)
+    assert abs(again._fd.value() - 0.45) < 1e-9 and again._axis.currentIndex() == 1, (
+        "a new frequency's tab forgot the controls: f/D %r, axis %r"
+        % (again._fd.value(), again._axis.currentIndex()))
+    # The focus as a MODEL point, on a positive and on a NEGATIVE axis. The
+    # feed stands 12 mm along its own axis from a phase origin at
+    # (1, 2, 30) mm: along +Z that is z = 42, and the same feed mirrored to
+    # point along -Z stands at z = 18 (a sign slip there puts the focus 24 mm
+    # away, on the wrong side of the origin).
+    k = 2.0 * np.pi * 10.5e9 / 299792458.0
+    ramp = np.exp(1j * k * 0.012 * np.cos(T))
+    up = FarFieldResult(10.5e9, theta, phi, gain, meta={"phase_origin_mm": [1.0, 2.0, 30.0]})
+    up.set_polarization(amp * np.cos(P) * ramp, -amp * np.sin(P) * ramp)
+    down = FarFieldResult(10.5e9, theta, phi, gain[::-1], meta={"phase_origin_mm": [1.0, 2.0, 30.0]})
+    down.set_polarization(-(amp * np.cos(P) * ramp)[::-1], (-amp * np.sin(P) * ramp)[::-1])
+    for pat, idx, want in ((up, 5, "the model point (1.0, 2.0, 42.0) mm"),
+                           (down, 6, "the model point (1.0, 2.0, 18.0) mm")):
+        h = dlg._plot_dishfeed(pat)
+        h._axis.setCurrentIndex(idx)
+        assert want in h._summary.text(), "summary lacks %r: %r" % (want, h._summary.text())
+    half = FarFieldResult(10.5e9, theta[:19], phi, gain[:19])
+    half.set_polarization((amp * np.cos(P))[:19] + 0j, (-amp * np.sin(P))[:19] + 0j)
+    said = dlg._plot_dishfeed(half)._summary.text()
+    assert "No dish-feed figures" in said and "whole sphere" in said, said
+    dlg.close()
+    return ("5 lines, aperture %.1f %% at f/D 0.45 (closed form 80.6), +X %.1f %%; controls kept "
+            "across frequencies; focus named at z = 42 (+Z) and 18 (-Z); a half sphere refused" % (ap, ap_x))
+
+
 def _polarisation_tab_builds():
     """The Polarisation tab is BUILT and DREW, for a pattern with components,
     and is ABSENT for one without.
@@ -11496,8 +11578,11 @@ def _openems_gap_load(doc, warnings):
 #: must not gain a tab, and a loaded one gains exactly "Loads".
 #: "Polarisation" joined the list on 2026-12-27, when NEC-2 patterns began
 #: to carry the field components their RP block always printed.
+#: "Dish Feed" joined with the dish-feed efficiencies: it is offered wherever
+#: Polarisation is, since it reads the same field components.
 _NEC2_TABS_NO_LOAD = ["S-Parameters", "VSWR", "Impedance", "Smith",
-                      "Pattern", "Pattern 3D", "Polarisation", "Currents"]
+                      "Pattern", "Pattern 3D", "Polarisation", "Dish Feed",
+                      "Currents"]
 
 
 def _loads_tab_reads_the_run():
@@ -14524,6 +14609,8 @@ def main():
           _smith_tab_builds)
     check("results dialog builds a Polarisation tab that drew its three panels",
           _polarisation_tab_builds)
+    check("results dialog builds a Dish Feed tab whose words carry the "
+          "closed-form figures", _dishfeed_tab_builds)
     check("results dialogs construct", _dialogs_construct)
     check("About + Legal notice dialogs (intended use / liability / brand)",
           _about_and_legal_dialogs)

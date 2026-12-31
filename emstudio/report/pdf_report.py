@@ -238,13 +238,185 @@ def litz_report(construction, path, freq_min_hz=1e3, freq_max_hz=1e6,
 
 
 # ------------------------------------------------------------------ antenna report
+def _report_notes(result):
+    """(warnings, notes) a run recorded about itself, each a list of strings.
+
+    The results window shows these beside the plots (a truncated time signal,
+    a port touching no metal, samples left out below a waveguide cut-off). A
+    report that drops them hands a reader the numbers WITHOUT the sentence
+    that says how far to trust them — which is what the two-page report did
+    until v1.17.0.
+    """
+    meta = getattr(result, "meta", None) or {}
+
+    def lines(key):
+        # As the results window reads them (results_dialog._run_note_lines,
+        # which is Qt-side and cannot be imported here): a lone string is ONE
+        # line, not a list of characters; the "EMStudio: WARNING - " tag is
+        # dropped, because the heading already says which it is; exact
+        # repeats (one per excitation of a full-matrix run) are dropped.
+        value = meta.get(key)
+        if not value:
+            return []
+        out = []
+        for item in (value if isinstance(value, (list, tuple)) else [value]):
+            text = " ".join(str(item).split())
+            for tag in _NOTE_TAGS:
+                if text.startswith(tag):
+                    text = text[len(tag):]
+                    break
+            if text and text not in out:
+                out.append(text)
+        return out
+
+    return lines("warnings"), lines("notes")
+
+
+#: The tags a deck's notes carry; the same two the results window strips.
+_NOTE_TAGS = ("EMStudio: WARNING - ", "EMStudio: NOTE - ")
+#: The notes page: where its text starts and must stop (figure fractions; the
+#: footer sits below 0.05), and the step per wrapped line.
+_NOTES_TOP, _NOTES_FLOOR, _NOTES_STEP = 0.88, 0.07, 0.016
+
+
+def _notes_pages(warnings, notes):
+    """The warnings and notes laid out as PAGES of rows
+    ``(x, y, text, colour, bold)``.
+
+    ⚠ Laid out before anything is drawn, so the page count in every header
+    is right and nothing can run off the sheet. The first version drew as it
+    went and "stopped" at the foot of the page with a ``break`` that left
+    only the inner loop: fourteen long port warnings (one per port of a
+    multi-port model) printed a stack of "more in the solver log" lines over
+    the footer and lost every note (the one review round, measured). A long
+    list now simply continues on the next page.
+    """
+    import textwrap
+
+    pages, rows, y = [], [], _NOTES_TOP
+
+    def room(lines_needed):
+        nonlocal rows, y
+        if y - lines_needed * _NOTES_STEP < _NOTES_FLOOR and rows:
+            pages.append(rows)
+            rows, y = [], _NOTES_TOP
+
+    for head, items, colour in (("Warnings", warnings, "#a04000"),
+                                ("Notes", notes, "#222222")):
+        if not items:
+            continue
+        room(3)                         # a heading with at least one line under it
+        rows.append((0.10, y, head, colour, True))
+        y -= 0.022
+        for item in items:
+            for n, line in enumerate(textwrap.wrap(item, 108) or [""]):
+                room(1)
+                rows.append((0.10 if n == 0 else 0.115, y,
+                             ("• " if n == 0 else "") + line, colour, False))
+                y -= _NOTES_STEP
+            y -= 0.006
+        y -= 0.014
+    if rows:
+        pages.append(rows)
+    return pages
+
+
+def _draw_smith(ax, result):
+    """The impedance locus on a Smith chart normalised to the PORT's z0.
+
+    The grid comes from ``emstudio.post.smith`` (Qt-free, gated by
+    tests/validation/smith.py) and the locus IS ``result.s11``, with the star
+    on the sample where |S11| is least — exactly what the results window's
+    Smith tab draws, so the report and the screen cannot show two charts.
+
+    ⚠ Not recomputed from Zin and one z0. The first version did that, and on
+    a result whose reference changes with frequency (a waveguide port's modal
+    impedance) the locus moved by up to 0.09 in |gamma| and the star sat one
+    sample away from the best match page 1 names (the one review round).
+    """
+    from matplotlib.patches import Circle
+
+    from emstudio.post import smith as smith_mod
+
+    ax.set_aspect("equal")
+    ax.axis("off")
+    disc = Circle((0.0, 0.0), 1.0, fill=False, linewidth=1.2, zorder=2)
+    ax.add_patch(disc)
+    for r in smith_mod.DEFAULT_R_GRID:
+        (cx, cy), rad = smith_mod.r_circle(r)
+        ax.add_patch(Circle((cx, cy), rad, fill=False, linewidth=0.5,
+                            alpha=0.45, zorder=1))
+    for x in smith_mod.DEFAULT_X_GRID:
+        for sign in (1.0, -1.0):
+            (cx, cy), rad = smith_mod.x_circle(sign * x)
+            arc = Circle((cx, cy), rad, fill=False, linewidth=0.5,
+                         alpha=0.45, zorder=1)
+            arc.set_clip_path(disc)
+            ax.add_patch(arc)
+    ax.plot([-1.0, 1.0], [0.0, 0.0], linewidth=0.5, alpha=0.45, zorder=1)
+    for v in smith_mod.DEFAULT_VSWR_RINGS:
+        ax.add_patch(Circle((0.0, 0.0), smith_mod.gamma_radius_for_vswr(v),
+                            fill=False, linewidth=0.7, linestyle=":",
+                            alpha=0.8, zorder=3))
+    z0 = float(np.real(np.ravel(result.z0)[0])) if np.ndim(result.z0) else float(result.z0)
+    gam = np.asarray(result.s11, dtype=complex)
+    ok = np.isfinite(gam)
+    ax.plot(np.real(gam[ok]), np.imag(gam[ok]), "-", lw=1.8, color="C0", zorder=5)
+    if ok.any():
+        k = int(np.nanargmin(np.where(ok, np.abs(gam), np.nan)))
+        ax.plot([np.real(gam[k])], [np.imag(gam[k])], "*", ms=11, color="C3",
+                zorder=6)
+        first = int(np.flatnonzero(ok)[0])
+        ax.plot([np.real(gam[first])], [np.imag(gam[first])], "o", ms=4,
+                color="C0", zorder=6)
+    ax.set_xlim(-1.08, 1.08)
+    ax.set_ylim(-1.08, 1.08)
+    ax.set_title("Smith chart, normalised to z0 = {0:.0f} Ω  "
+                 "(dot: first sample, star: best match; rings: VSWR 2, 1.5, 1.2)"
+                 .format(z0), fontsize=8)
+
+
+def _pattern_cut_full(ff, arr, phi_deg):
+    """One principal cut as a full circle through the pole (angle in degrees,
+    values), or the half that exists when the grid has no opposite column."""
+    phi = np.asarray(ff.phi, dtype=float)
+    theta = np.asarray(ff.theta, dtype=float)
+    jj = int(np.argmin(np.abs(phi - phi_deg)))
+    off = np.abs((phi - (phi_deg + 180.0) + 180.0) % 360.0 - 180.0)
+    jo = int(np.argmin(off))
+    if off[jo] > 1.0:
+        return theta, arr[:, jj]
+    return (np.concatenate([-theta[::-1], theta]),
+            np.concatenate([arr[::-1, jo], arr[:, jj]]))
+
+
 def antenna_report(result, path, title="Antenna Analysis", geometry_png=None,
                    bom_rows=None, project="", author=""):
-    """Write an antenna/S-parameter report from a SweepResult. Returns the path."""
+    """Write an antenna/S-parameter report from a SweepResult. Returns the path.
+
+    Pages: (1) summary, S11 and impedance; (2) VSWR and the Smith chart;
+    (3) the radiation pattern and the BOM; then, only when the run has them,
+    (4) polarisation — right- and left-hand circular gain, co- and
+    cross-polar, axial ratio — and (5) what the run said about itself, its
+    warnings and notes. Until v1.17.0 the report stopped at what are now
+    pages 1 and 3, and a forum user (2026-12-30) pointed out that it "doesn't
+    include all the data": the window had a VSWR tab, a Smith tab and a
+    Polarisation tab the report knew nothing of, and it left out the run's
+    own warnings.
+    """
+    from emstudio.post.farfield import polar_spokes
+
     f_min, s11_min = result.min_s11()
+    ff = getattr(result, "farfield", None)
+    has_pol = bool(ff is not None and getattr(ff, "has_polarization", False))
+    warnings, notes = _report_notes(result)
+    note_pages = _notes_pages(warnings, notes)
+    total = 3 + (1 if has_pol else 0) + len(note_pages)
+    sub = result.meta.get("analysis", "")
     with PdfPages(path) as pdf:
+        # --- page 1: summary, S11, impedance --------------------------------
         fig = _new_page()
-        _header(fig, title, result.meta.get("analysis", ""), 1, 2)
+        _header(fig, title, sub, 1, total)
         rows = [
             ("Project", project or "—"),
             ("Prepared by", author or "—"),
@@ -256,7 +428,6 @@ def antenna_report(result, path, title="Antenna Analysis", geometry_png=None,
         res = result.resonances()
         if res:
             rows.append(("Resonance(s)", ", ".join("{0:.3f} GHz".format(r / 1e9) for r in res[:3])))
-        ff = getattr(result, "farfield", None)
         if ff is not None:
             g, th, _ = ff.peak()
             # "Peak directivity" where an openEMS band edge could not measure
@@ -264,6 +435,8 @@ def antenna_report(result, path, title="Antenna Analysis", geometry_png=None,
             from emstudio.post.farfield import pattern_quantity
             rows.append(("Peak " + pattern_quantity(ff).lower(),
                          "{0:.2f} dBi @ θ={1:.0f}°".format(g, th)))
+        if warnings:
+            rows.append(("Run warnings", "{0} — see the last page".format(len(warnings))))
         _table(fig, rows, y0=0.88, title="Summary")
 
         ax = fig.add_axes([0.12, 0.36, 0.78, 0.20])
@@ -283,9 +456,35 @@ def antenna_report(result, path, title="Antenna Analysis", geometry_png=None,
         ax2.legend(fontsize=7)
         pdf.savefig(fig)
 
-        # --- page 2: pattern + BOM ---
+        # --- page 2: VSWR + Smith chart -------------------------------------
         fig = _new_page()
-        _header(fig, title + " — Pattern & BOM", result.meta.get("analysis", ""), 2, 2)
+        _header(fig, title + " — VSWR & Smith chart", sub, 2, total)
+        ax = fig.add_axes([0.12, 0.66, 0.78, 0.20])
+        vswr = np.asarray(result.vswr(), dtype=float)
+        ax.plot(result.freq / 1e9, vswr, "-", lw=2)
+        for level in (2.0, 1.5):
+            ax.axhline(level, ls="--", lw=0.8, color="#888888")
+        # ⚠ The scale follows the DATA. Clamped to 1..10, a real antenna whose
+        # best VSWR was 411 drew an empty grid in the results window (v0.91.0);
+        # log above 10 keeps both a good match and a poor one readable.
+        finite = vswr[np.isfinite(vswr)]
+        if finite.size and finite.min() > 10.0:
+            ax.set_yscale("log")
+        else:
+            ax.set_ylim(1.0, 10.0)
+        ax.set_ylabel("VSWR", fontsize=8)
+        ax.set_xlabel("Frequency (GHz)", fontsize=8)
+        ax.grid(True, alpha=0.4)
+        # A sweep with no finite sample says so; "min nan" explains nothing.
+        ax.set_title("VSWR (min {0:.2f} at {1:.4f} GHz)".format(
+            float(finite.min()), f_min / 1e9) if finite.size
+            else "VSWR: no usable sample in this sweep", fontsize=9)
+        _draw_smith(fig.add_axes([0.17, 0.08, 0.66, 0.50]), result)
+        pdf.savefig(fig)
+
+        # --- page 3: pattern + BOM ------------------------------------------
+        fig = _new_page()
+        _header(fig, title + " — Pattern & BOM", sub, 3, total)
         if ff is not None:
             ax = fig.add_axes([0.15, 0.45, 0.7, 0.45], projection="polar")
             for phi, style in ((0.0, "-"), (90.0, "--")):
@@ -295,6 +494,8 @@ def antenna_report(result, path, title="Antenna Analysis", geometry_png=None,
                 if theta.max() <= 180.0:
                     ax.plot(-np.deg2rad(theta), gain, style, lw=1, alpha=0.6)
             ax.set_theta_zero_location("N")
+            polar_spokes(ax)                # a line every 15 degrees
+            ax.tick_params(labelsize=7)
             g, _, _ = ff.peak()
             ax.set_rmin(g - 40.0)
             ax.set_title("Radiation pattern (dBi) @ {0:.3f} GHz".format(ff.freq / 1e9),
@@ -306,11 +507,79 @@ def antenna_report(result, path, title="Antenna Analysis", geometry_png=None,
         if bom_rows:
             _multicol_table(fig, ["Item", "Detail", "Qty/Value"], bom_rows, 0.36)
         pdf.savefig(fig)
+        page = 3
+
+        # --- page 4: polarisation (only when the run has field components) ---
+        if has_pol:
+            from emstudio.post.farfield import AXIAL_RATIO_CAP_DB
+
+            page += 1
+            fig = _new_page()
+            _header(fig, title + " — Polarisation", sub, page, total)
+            co, cross, ref = ff.co_cross()
+            rh, lh = ff.component_gain("rhcp"), ff.component_gain("lhcp")
+            ar = ff.axial_ratio_db()
+            g_pk, th_pk, ph_pk = ff.peak()
+            i, j = np.unravel_index(int(np.argmax(ff.gain)), ff.gain.shape)
+            floor = g_pk - 40.0          # under the PEAK, as on the screen
+            cuts = ((0.0, "-", "φ=0°"), (90.0, "--", "φ=90°"))
+            for k, (a, b, la, lb, name) in enumerate((
+                    (co, cross, "co", "cross", "Co / cross-polar (dBi)"),
+                    (rh, lh, "RHCP", "LHCP", "Circular (dBic)"))):
+                ax = fig.add_axes([0.08 + 0.46 * k, 0.43, 0.38, 0.28],
+                                  projection="polar")
+                for phi_deg, style, tag in cuts:
+                    ang, va = _pattern_cut_full(ff, np.maximum(a, floor), phi_deg)
+                    _, vb = _pattern_cut_full(ff, np.maximum(b, floor), phi_deg)
+                    ax.plot(np.deg2rad(ang), va, style, color="C0", lw=1.8,
+                            label="{0}, {1}".format(la, tag))
+                    ax.plot(np.deg2rad(ang), vb, style, color="C3", lw=1.3,
+                            label="{0}, {1}".format(lb, tag))
+                ax.set_theta_zero_location("N")
+                polar_spokes(ax)
+                ax.set_rmin(floor)
+                ax.set_title(name, fontsize=9)
+                ax.tick_params(labelsize=6)
+                ax.legend(loc="lower center", bbox_to_anchor=(0.5, -0.30),
+                          ncol=2, fontsize=6)
+            ax = fig.add_axes([0.12, 0.08, 0.78, 0.19])
+            for phi_deg, style, tag in cuts:
+                ang, va = _pattern_cut_full(ff, ar, phi_deg)
+                ax.plot(ang, va, style, color="C2", lw=1.8, label=tag)
+            ax.axhline(3.0, color="#888888", lw=0.8, ls=":")
+            ax.set_xlim(-180.0, 180.0)
+            ax.set_ylim(0.0, 40.0)
+            ax.set_xlabel("θ (deg)", fontsize=8)
+            ax.set_ylabel("dB", fontsize=8)
+            ax.set_title("Axial ratio (dB) — 0 = circular, dotted line 3 dB", fontsize=9)
+            ax.grid(True, alpha=0.4)
+            ax.legend(fontsize=7, ncol=2)
+            capped = ar[i, j] >= AXIAL_RATIO_CAP_DB
+            _table(fig, [
+                ("Pattern frequency", "{0:.4f} GHz".format(ff.freq / 1e9)),
+                ("At the peak", "θ={0:.0f}°, φ={1:.0f}°: {2}".format(th_pk, ph_pk, ref)),
+                ("Cross-polar", "{0:.1f} dB below co-polar".format(co[i, j] - cross[i, j])),
+                ("RHCP / LHCP", "{0:.2f} / {1:.2f} dBic".format(rh[i, j], lh[i, j])),
+                ("Axial ratio", "{0}{1:.1f} dB ({2})".format(
+                    "≥ " if capped else "", ar[i, j],
+                    "linear" if capped else ff.sense(i, j))),
+            ], y0=0.90, fontsize=8)
+            pdf.savefig(fig)
+
+        # --- last page(s): what the run said about itself ------------------
+        for n_page, rows in enumerate(note_pages):
+            page += 1
+            fig = _new_page()
+            _header(fig, title + " — Run warnings & notes"
+                    + (", continued" if n_page else ""), sub, page, total)
+            for x, y, text, colour, bold in rows:
+                fig.text(x, y, text, fontsize=10 if bold else 7.5,
+                         weight="bold" if bold else "normal", color=colour)
+            pdf.savefig(fig)
         _set_metadata(pdf, "EMStudio " + title, author)
     return path
 
 
-# ---------------------------------------------------------------- magnetics report
 def _fmt_freq(f):
     if f >= 1e9:
         return "{0:.4g} GHz".format(f / 1e9)

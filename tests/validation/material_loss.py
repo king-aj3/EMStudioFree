@@ -310,6 +310,70 @@ def check_presets():
     check("an unknown preset is refused, not guessed",
           M.apply_preset(o, "Unobtainium") is False)
 
+    # -- a new dielectric starts BELOW metal (seat_priority, v1.17.0) --------
+    # Every material used to start at Priority 10, so a lens pushed into a
+    # pipe was a tie with no rule for the winner. The seat moves ONLY a
+    # Priority that is still one of the two defaults: a typed number is the
+    # user's, and a restored document never reaches this code at all (smoke
+    # holds that half under FreeCAD).
+    check("the two default priorities: metal 10, dielectric 5",
+          M.METAL_PRIORITY == 10 and M.DIELECTRIC_PRIORITY == 5
+          and M.default_priority("Dielectric") == 5
+          and all(M.default_priority(c) == 10 for c in (
+              "Metal (PEC)", "Conductor", "")))
+    got = []
+    for was, cat, start in (("Metal (PEC)", "Dielectric", 10),   # new lens
+                            ("Dielectric", "Conductor", 5),      # and back
+                            ("Conductor", "Metal (PEC)", 10),    # metal to metal
+                            ("Metal (PEC)", "Dielectric", 20),   # typed
+                            ("Dielectric", "Metal (PEC)", 0),    # typed
+                            ("Metal (PEC)", "Dielectric", 7),    # typed
+                            # A model saved before v1.17.0: its dielectric is
+                            # at 10 (the only default there was). Re-picking a
+                            # category it already has, or leaving Dielectric
+                            # with a Priority that is not Dielectric's
+                            # default, moves nothing.
+                            ("Dielectric", "Dielectric", 10),
+                            ("Dielectric", "Conductor", 10),
+                            ("Metal (PEC)", "Metal (PEC)", 5),
+                            # a metal the user typed DOWN to 5 so a lens
+                            # would win: 5 is not metal's default, so making
+                            # it a lossy Conductor must not put it back at 10
+                            ("Metal (PEC)", "Conductor", 5),
+                            (None, "Dielectric", 10)):
+        q = _Stub()
+        q.Category, q.Priority = cat, start
+        M.seat_priority(q, was)
+        got.append(q.Priority)
+    check("seat_priority: a Priority still at the OLD category's default "
+          "follows a real change of category (10 -> 5, 5 -> 10); a typed one "
+          "(20, 0, 7) never moves; and NO change of category moves nothing — "
+          "an old model's dielectric at 10 stays at 10",
+          got == [5, 10, 10, 20, 0, 7, 10, 10, 5, 5, 10], str(got))
+    q = _Stub()
+    q.Category = "Dielectric"
+    M.seat_priority(q, "Metal (PEC)")   # no Priority at all: mid-construction
+    check("seat_priority on an object with no Priority yet does nothing",
+          not hasattr(q, "Priority"))
+    # ⚠ THE REVIEW ROUND'S CASE: an old model's substrate, at 10, given
+    # another dielectric preset. The category does not change, so neither
+    # may the Priority (the first version dropped it to 5).
+    q = _Stub()
+    q.Category, q.Priority = "Dielectric", 10
+    M.apply_preset(q, "FR-4 (typical)")
+    M.apply_preset(q, "PTFE (Teflon)")
+    check("an old model's dielectric at Priority 10 keeps it through a "
+          "change of dielectric PRESET", q.Priority == 10, str(q.Priority))
+    q = _Stub()
+    q.Category, q.Priority = "Metal (PEC)", 10
+    q.Preset = "Custom"
+    M.apply_preset(q, "PTFE (Teflon)")
+    was = q.Priority
+    M.apply_preset(q, "Copper (annealed, 100% IACS)")
+    check("picking a dielectric preset seats the material at 5, and picking "
+          "a metal after it puts it back at 10", (was, q.Priority) == (5, 10),
+          str((was, q.Priority)))
+
 
 def _freecad_geometry_available():
     """Can the deck half run here at all? ``ImportError`` ONLY — nothing else.

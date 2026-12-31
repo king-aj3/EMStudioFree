@@ -76,6 +76,7 @@ FAST = {
     "propagation": None,
     "small_antenna": None,
     "smith": None,
+    "dishfeed": None,
     "solid_setup": None,
     "solve_estimate": None,
     # The openEMS grid preflight, pure half (limits, RAM branch, the pasted
@@ -138,7 +139,9 @@ SOLVER = [
     "preflight_live_openems", "solenoid3d_elmer",
     "stl_mesh_openems", "n_port_live_palace",
     "team7_elmer", "two_port_openems", "two_port_palace", "waveguide_palace",
-    "waveguide_port_openems",
+    "waveguide_port_openems", "circ_waveguide_port_openems",
+    "coax_probe_waveguide_openems",
+    "leave_out_openems",
     "whitney3d_elmer",
     "wire_current_sharing", "wire_fasthenry", "wire_from_solid",
     "wire_junction_nec2", "wpt_elmer",
@@ -219,6 +222,8 @@ SOLVER_REQS = {
     "polarization_openems": "openems_python",
     "two_port_openems": "openems_python",
     "waveguide_port_openems": "openems_python",
+    "circ_waveguide_port_openems": "openems_python",
+    "coax_probe_waveguide_openems": "openems_python",
     # ⚠ These five were tiered SOLVER but never declared a backend, so on a box
     # without the solver they returned 0 from their own skip branch and the
     # battery printed "ok". A gate that reports a pass it did not earn is worse
@@ -461,6 +466,14 @@ NEEDS_FREECAD = {
     # Draws a crossed dipole and the tutorial patch, two live FDTD runs.
     "polarization_openems",
     "patch_stl_openems", "two_port_openems", "waveguide_port_openems",
+    # A pipe, a port face and three product runs: needs FreeCAD throughout.
+    "circ_waveguide_port_openems",
+    # Tutorial 43's blocks, built and solved four times: FreeCAD throughout.
+    "coax_probe_waveguide_openems",
+    # Leave Out of Simulation, FreeCAD's Suppress, idle air and the port
+    # fix, at the deck: documents and PartDesign bodies, nothing solved (no
+    # openEMS needed — in this tier only because it needs FreeCAD).
+    "leave_out_openems",
     "n_port_live_palace",
     # ⚠ These eight SELF-SKIP under python3 with exit 0 — `--all` printed
     # "ok" for runs that tested NOTHING (the 2026-08-05 defect class, found

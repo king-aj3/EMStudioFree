@@ -22,6 +22,7 @@ CMD_ANTENNA_FROM_SEL = "EMStudio_AntennaFromSelection"
 CMD_MATERIAL = "EMStudio_Material"
 CMD_PORT = "EMStudio_LumpedPort"
 CMD_LOAD = "EMStudio_LumpedLoad"
+CMD_LEAVE_OUT = "EMStudio_LeaveOut"
 CMD_WAVE_PORTS = "EMStudio_WavePortsFromSelection"
 CMD_COIL = "EMStudio_Coil"
 CMD_SOLVER_NEC2 = "EMStudio_SolverNEC2"
@@ -78,6 +79,7 @@ ALL_COMMANDS = [
     CMD_LOAD,
     CMD_WAVE_PORTS,
     CMD_COIL,
+    CMD_LEAVE_OUT,
     CMD_SOLVER_NEC2,
     CMD_SOLVER_OPENEMS,
     CMD_SOLVER_ELMER,
@@ -136,6 +138,7 @@ COMMAND_GROUPS = [
     ("Analysis", [
         CMD_ANTENNA_FROM_SEL, "Separator",
         CMD_ANALYSIS, CMD_MATERIAL, CMD_PORT, CMD_LOAD, CMD_WAVE_PORTS, CMD_COIL,
+        CMD_LEAVE_OUT,
         "Separator",
         CMD_SOLVER_NEC2, CMD_SOLVER_OPENEMS, CMD_SOLVER_ELMER, CMD_SOLVER_PALACE,
         CMD_SOLVER_OPENFOAM, CMD_CONVECTION, CMD_CONVECTION_FIELD,
@@ -797,6 +800,78 @@ class _WavePortsFromSelection:
                                for n, f in made),
                     "" if not skipped else
                     "\n\nIgnored {0} non-face selection(s).".format(len(skipped))))
+
+
+class _LeaveOut:
+    """Leave the selected parts out of the simulation, or put them back.
+
+    WHY A COMMAND (2026-12-31). A forum user wanted his patch and reflector
+    out of a run to tune a probe faster. Hiding them did nothing (EMStudio
+    solves what has a material, visible or not), FreeCAD's Suppress left the
+    Body's old solid behind, and setting them to air made the run eight times
+    bigger; he ended up deleting them from a copy of his file. This is the
+    switch he asked for: the drawing and the materials stay as they are, and
+    the analysis keeps a list of the parts every solver passes over
+    (analysis.LeftOut; emstudio.objects.analysis.toggle_left_out).
+    """
+
+    def GetResources(self):
+        return {
+            "Pixmap": icon_path("emstudio_leave_out.svg"),
+            "MenuText": "Leave Out of Simulation",
+            "ToolTip": "Leave the selected parts out of the simulation, or "
+                       "put them back (click again). The drawing and the "
+                       "materials are not changed: every solver simply "
+                       "passes over a part that is left out, and the run's "
+                       "notes name it. Select bodies, or a material to "
+                       "switch every part it holds.",
+        }
+
+    def IsActive(self):
+        return FreeCAD.ActiveDocument is not None
+
+    def Activated(self):
+        from emstudio.objects import analysis as analysis_mod
+
+        from emstudio.objects import query
+
+        picked = list(FreeCADGui.Selection.getSelection())
+        doc = FreeCAD.ActiveDocument
+        parts = analysis_mod.parts_of_selection(picked)
+        # WHICH analysis: every one whose materials hold a picked part (a
+        # body is in no analysis' group itself). Only when none does — a
+        # part with no material yet — the usual "active analysis" rule.
+        targets = analysis_mod.analyses_using(doc, parts) if parts else []
+        if not targets:
+            ana = _active_analysis(create=False)
+            targets = [ana] if ana is not None else []
+        if not targets:
+            _warn("There is no EM Analysis in this document yet, so there is "
+                  "no simulation to leave a part out of.")
+            return
+        if not parts:
+            _warn("Select the parts to leave out of the simulation first: "
+                  "one or more bodies, or a material (for every part it "
+                  "holds). Selecting them again puts them back.")
+            return
+        several = len(query.find_analyses(doc)) > 1
+        doc.openTransaction("Leave Out of Simulation")
+        try:
+            said = []
+            for ana in targets:
+                t = analysis_mod.toggle_left_out(ana, parts)
+                said.append(("in '{0}': ".format(ana.Label) if several else "") + t)
+            doc.commitTransaction()
+        except Exception:
+            doc.abortTransaction()
+            raise
+        text = " ".join(said)
+        FreeCAD.Console.PrintMessage("EMStudio: " + text + "\n")
+        try:
+            FreeCADGui.getMainWindow().statusBar().showMessage(
+                "EMStudio: " + text, 15000)
+        except Exception:                                  # noqa: BLE001
+            pass
 
 
 class _CreateCoil:
@@ -2504,6 +2579,7 @@ def register():
     FreeCADGui.addCommand(CMD_LOAD, _CreateLoad())
     FreeCADGui.addCommand(CMD_WAVE_PORTS, _WavePortsFromSelection())
     FreeCADGui.addCommand(CMD_COIL, _CreateCoil())
+    FreeCADGui.addCommand(CMD_LEAVE_OUT, _LeaveOut())
     FreeCADGui.addCommand(CMD_SOLVER_NEC2, _AddSolverNEC2())
     FreeCADGui.addCommand(CMD_SOLVER_OPENEMS, _AddSolverOpenEMS())
     FreeCADGui.addCommand(CMD_SOLVER_ELMER, _AddSolverElmer())

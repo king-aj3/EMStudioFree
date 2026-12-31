@@ -53,8 +53,11 @@ def check(name, ok, detail=""):
         FAILURES.append(name)
 
 
-def make_turnstile(doc, phase_y_deg, with_y=True):
-    """Crossed half-wave dipoles on X and Y. Returns (analysis, solver)."""
+def make_turnstile(doc, phase_y_deg, with_y=True, z_off_mm=0.0):
+    """Crossed half-wave dipoles on X and Y. Returns (analysis, solver).
+
+    ``z_off_mm`` lifts the whole antenna up the Z axis (the phase-sense
+    check at the end of main needs a source that is NOT at the origin)."""
     import FreeCAD
     import Part
 
@@ -67,13 +70,13 @@ def make_turnstile(doc, phase_y_deg, with_y=True):
     half = HALF_LEN_FRAC * lam
     dz = Z_SPLIT_FRAC * lam / 2.0
     wx = doc.addObject("Part::Feature", "DipoleX")
-    wx.Shape = Part.makeLine(FreeCAD.Vector(-half, 0, dz),
-                             FreeCAD.Vector(half, 0, dz))
+    wx.Shape = Part.makeLine(FreeCAD.Vector(-half, 0, dz + z_off_mm),
+                             FreeCAD.Vector(half, 0, dz + z_off_mm))
     wires = [wx]
     if with_y:
         wy = doc.addObject("Part::Feature", "DipoleY")
-        wy.Shape = Part.makeLine(FreeCAD.Vector(0, -half, -dz),
-                                 FreeCAD.Vector(0, half, -dz))
+        wy.Shape = Part.makeLine(FreeCAD.Vector(0, -half, -dz + z_off_mm),
+                                 FreeCAD.Vector(0, half, -dz + z_off_mm))
         wires.append(wy)
 
     ana = analysis_mod.makeAnalysis(doc)
@@ -267,6 +270,30 @@ def main():
               label in ("co-polar = linear, Ludwig-3, 0 deg from +X",
                         "co-polar = linear, Ludwig-3, 180 deg from +X")
               and worst <= -30.0, "{0}; worst {1:.1f} dB".format(label, worst))
+
+    # -- the SENSE of NEC-2's far-field phase ----------------------------------
+    # The Dish Feed tab tells a builder where to put the dish's focus: the
+    # feed's phase centre, found from how the far field's phase bends across
+    # the dish (emstudio/post/dishfeed.py). That stands on the solver's phase
+    # sense, and a solver with the other sense would put the focus the same
+    # distance on the WRONG side of the origin with every efficiency right.
+    # openEMS's is pinned by a pipe feed (circ_waveguide_port_openems 5e);
+    # this pins NEC-2's with a source whose position is not in doubt.
+    from emstudio.post import dishfeed
+
+    doc = FreeCAD.newDocument("pol_nec_offset")
+    ana, solver = make_turnstile(doc, 0.0, with_y=False, z_off_mm=250.0)
+    ff_off = getattr(nec2.run(ana, solver), "farfield", None)
+    want = 0.250 + Z_SPLIT_FRAC * (C0 / F0) / 2.0
+    try:
+        got = dishfeed.phase_centre(ff_off, 0.45, axis="+z")[0]
+        detail = "%.1f mm (drawn at %.1f)" % (1e3 * got, 1e3 * want)
+    except Exception as exc:                                    # noqa: BLE001
+        got, detail = float("nan"), str(exc)[:120]
+    check("a dipole drawn 250 mm up the Z axis is found there, on the +Z "
+          "side, by the dish-feed phase-centre search (NEC-2's far-field "
+          "phase has the sense the Dish Feed tab assumes)",
+          abs(got - want) < 0.005, detail)
 
     if FAILURES:
         print("POLARIZATION NEC2 GATE FAILED: {0}".format(FAILURES))

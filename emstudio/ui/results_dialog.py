@@ -29,7 +29,8 @@ from matplotlib.patches import Circle  # noqa: E402  (Smith-chart grid)
 import numpy as np  # noqa: E402
 
 from emstudio.ui import enter_keys
-from emstudio.post.farfield import AXIAL_RATIO_CAP_DB, pattern_quantity  # noqa: E402
+from emstudio.post.farfield import (  # noqa: E402
+    AXIAL_RATIO_CAP_DB, pattern_quantity, polar_spokes)
 
 #: Top of the familiar linear VSWR view. A curve that fits under this is drawn
 #: exactly as it always was; one that does not gets a log axis instead of being
@@ -637,6 +638,12 @@ class SweepResultsDialog(QtWidgets.QDialog):
                    for ff in self._farfields):
                 tabs.addTab(self._pattern_tab(self._plot_polarization),
                             "Polarisation")
+                # Dish Feed: the same field components, read as a feed for a
+                # parabolic dish. Offered wherever Polarisation is (it needs
+                # exactly the same data), because whether an antenna is "a
+                # feed" is the user's intent and nothing in a pattern says so.
+                tabs.addTab(self._pattern_tab(self._plot_dishfeed),
+                            "Dish Feed")
             if len(self._farfields) >= 2:
                 # Land every cursor on the starting selection so the plots
                 # open already annotated, not waiting for a first drag.
@@ -2056,6 +2063,7 @@ class SweepResultsDialog(QtWidgets.QDialog):
                 ax.plot(-np.deg2rad(theta), gain, style, linewidth=1, alpha=0.6)
         g, th, phv = ff.peak()
         ax.set_theta_zero_location("N")
+        polar_spokes(ax)                # a line every 15 degrees
         ax.set_title(
             "{4} (dBi) at {0:.3f} GHz — peak {1:.2f} dBi @ θ={2:.0f}° φ={3:.0f}°".format(
                 ff.freq / 1e9, g, th, phv, pattern_quantity(ff)
@@ -2123,6 +2131,7 @@ class SweepResultsDialog(QtWidgets.QDialog):
                 ax.plot(np.deg2rad(ang), vb, style, color="C3", linewidth=1.5,
                         label="{0}, {1}".format(lb, tag))
             ax.set_theta_zero_location("N")
+            polar_spokes(ax)            # a line every 15 degrees
             ax.set_rmin(floor)
             ax.set_title(title, fontsize=9)
             ax.tick_params(labelsize=7)
@@ -2152,6 +2161,168 @@ class SweepResultsDialog(QtWidgets.QDialog):
         fig.subplots_adjust(left=0.04, right=0.98, top=0.8, bottom=0.2,
                             wspace=0.3)
         return canvas
+
+    #: The feed-axis choices of the Dish Feed tab: label, dishfeed's ``axis``.
+    _DISH_AXES = (("the pattern's peak", "peak"), ("+X", "+x"), ("−X", "-x"),
+                  ("+Y", "+y"), ("−Y", "-y"), ("+Z", "+z"), ("−Z", "-z"))
+    #: f/D values the curves are drawn over: a deep prime-focus dish (0.25,
+    #: rim at 90 degrees) to a shallow offset one (0.8).
+    _DISH_FD = tuple(round(0.25 + 0.05 * k, 2) for k in range(12))
+
+    def _plot_dishfeed(self, ff):
+        """Spillover, illumination and aperture efficiency against f/D, and
+        where on the feed to put the dish's focus (emstudio/post/dishfeed).
+
+        Two controls and no more: the dish's f/D (the one number a builder
+        knows about their dish) and which way the feed points (the pattern's
+        peak unless told otherwise — a feed's peak IS its axis in every
+        ordinary case, and the drop-down is for the squinted ones).
+        """
+        if not getattr(ff, "has_polarization", False):
+            note = QtWidgets.QLabel(
+                "No dish-feed figures at {0:.4g} MHz: this run has no usable "
+                "field components at this frequency.".format(ff.freq / 1e6))
+            note.setWordWrap(True)
+            note.setAlignment(QtCore.Qt.AlignCenter)
+            return note
+        from emstudio.post import dishfeed
+
+        holder = QtWidgets.QWidget(self)
+        box = QtWidgets.QVBoxLayout(holder)
+        box.setContentsMargins(0, 0, 0, 0)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Dish f/D:"))
+        fd = QtWidgets.QDoubleSpinBox(holder)
+        fd.setRange(0.25, 1.50)
+        fd.setDecimals(2)
+        fd.setSingleStep(0.05)
+        # ⚠ ONE f/D and ONE axis for the whole dialog, not per frequency. The
+        # pattern tabs build a fresh widget for every frequency the picker
+        # lands on; with the values held in the widget, f/D 0.60 along +Z at
+        # 10.25 GHz went back to 0.40 and "peak" at 10.5 GHz and the model
+        # point vanished from the focus line (review, 2026-12-30).
+        state = getattr(self, "_dish_state", None)
+        if state is None:
+            state = self._dish_state = {"fd": 0.40,   # the common prime-focus dish
+                                        "axis": 0}    # the pattern's peak
+        fd.setValue(state["fd"])
+        fd.setKeyboardTracking(False)  # redraw on Enter / focus-out, not per digit
+        row.addWidget(fd)
+        row.addWidget(QtWidgets.QLabel("Feed points along:"))
+        axis = QtWidgets.QComboBox(holder)
+        for label, _key in self._DISH_AXES:
+            axis.addItem(label)
+        axis.setCurrentIndex(state["axis"])
+        row.addWidget(axis)
+        row.addStretch(1)
+        box.addLayout(row)
+        summary = QtWidgets.QLabel(holder)
+        summary.setWordWrap(True)
+        summary.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        box.addWidget(summary)
+        fig, canvas = self._canvas()
+        box.addWidget(canvas, 1)
+        ax = fig.add_subplot(1, 1, 1)
+        holder._canvas = canvas._canvas     # the figure, for gui_smoke
+        holder._summary = summary
+        holder._fd, holder._axis = fd, axis
+        swept = {}                          # axis key -> the curves, computed once
+
+        def redraw(*_):
+            state["fd"], state["axis"] = fd.value(), axis.currentIndex()
+            key = self._DISH_AXES[axis.currentIndex()][1]
+            try:
+                if key not in swept:
+                    swept[key] = dishfeed.sweep(ff, self._DISH_FD, axis=key)
+                one = dishfeed.efficiencies(ff, fd.value(), axis=key)
+            except Exception as exc:                            # noqa: BLE001
+                # Never a blank plot with no reason: say what the engine said.
+                ax.clear()
+                canvas._canvas.draw_idle()
+                summary.setText("No dish-feed figures: {0}".format(exc))
+                return
+            rows = swept[key]
+            x = [r["f_over_d"] for r in rows]
+            ax.clear()
+            ax.plot(x, [100 * r["spillover"] for r in rows], "--", color="C0",
+                    marker="D", markersize=4, label="spillover")
+            ax.plot(x, [100 * r["illumination"] for r in rows], "--",
+                    color="C3", marker="^", markersize=5, label="illumination")
+            ax.plot(x, [100 * r["aperture"] for r in rows], "-", color="k",
+                    marker="s", markersize=5, linewidth=2,
+                    label="aperture = spillover × illumination")
+            ax.axvline(one["f_over_d"], color="#888888", linewidth=1.0,
+                       linestyle=":")
+            ax.plot([one["f_over_d"]], [100 * one["aperture"]], "o",
+                    color="C2", markersize=9, zorder=5)
+            ax.set_xlim(0.2, max(0.85, one["f_over_d"] + 0.05))
+            ax.set_ylim(0.0, 100.0)
+            ax.set_xlabel("dish f/D")
+            ax.set_ylabel("efficiency (%)")
+            ax.set_title("{0:.4g} GHz — this pattern as the feed of a "
+                         "prime-focus dish".format(ff.freq / 1e9), fontsize=10)
+            ax.grid(True, alpha=0.3)
+            ax.legend(loc="lower center", ncol=3, fontsize=8)
+            canvas._canvas.draw_idle()
+            best = max(rows, key=lambda r: r["aperture"])
+            pol = {"linear": "linear", "rhcp": "right-hand circular",
+                   "lhcp": "left-hand circular"}[one["polarization"]]
+            pc = one["phase_centre_m"] * 1e3
+            where = ("{0:.1f} mm {1} the pattern's phase origin, along the "
+                     "feed's axis".format(abs(pc), "in front of" if pc >= 0
+                                          else "behind"))
+            origin = (ff.meta or {}).get("phase_origin_mm")
+            if origin is not None and key != "peak":
+                sign = -1.0 if key[0] == "-" else 1.0
+                i = "xyz".index(key[1])
+                pt = list(origin)
+                pt[i] += sign * pc
+                where += " — the model point ({0:.1f}, {1:.1f}, {2:.1f}) mm".format(*pt)
+            text = (
+                "At f/D {fd:.2f} the dish's rim is {rim:.1f}° off the feed's "
+                "axis.  Aperture efficiency {ap:.1f} % = spillover {sp:.1f} % "
+                "× illumination {il:.1f} %;  the feed is {tp:.1f} dB down at "
+                "the rim ({pol}).\n"
+                "Put the dish's focus {where}.  This feed suits f/D "
+                "{bfd:.2f} best ({bap:.1f} %).\n"
+                "Not in these figures: blockage by the feed and its struts, "
+                "surface error, and the feed's own loss and mismatch."
+                .format(fd=one["f_over_d"], rim=one["rim_deg"],
+                        ap=100 * one["aperture"], sp=100 * one["spillover"],
+                        il=100 * one["illumination"], tp=one["taper_db"],
+                        pol=pol, where=where, bfd=best["f_over_d"],
+                        bap=100 * best["aperture"]))
+            if one["behind"] < 0.002:
+                # Either a feed with a perfect front-to-back ratio or — far
+                # more often — a waveguide-fed openEMS run, whose far-field
+                # box is cut at the port plane and records nothing behind it.
+                text += ("\nAlmost no power was recorded behind the feed. If "
+                         "this is a waveguide-fed openEMS model that is the "
+                         "recording box, not the feed: its back lobe is "
+                         "missing, and the spillover reads slightly high.")
+            backend = str((getattr(getattr(self, "result", None), "meta", None)
+                           or {}).get("backend", "")).lower()
+            if backend == "palace":
+                # The focus position stands on the sense of the solver's
+                # far-field phase. openEMS's and NEC-2's are each pinned by a
+                # source of known position; Palace's has no such live check.
+                text += ("\nOn a Palace run the SIDE the focus lies on is not "
+                         "yet checked against a known feed: confirm it on one "
+                         "before building to it.")
+            if not one.get("phase_centre_found", True):
+                # The engine searched 64 wavelengths either side of the
+                # pattern's origin and the best point was still the edge of
+                # that window: what it returned is the edge, not the feed.
+                text = ("⚠ The feed's phase centre was NOT found within 64 "
+                        "wavelengths of the pattern's phase origin, so the "
+                        "focus position and the efficiencies below are not "
+                        "this feed's. Check the feed axis.\n" + text)
+            summary.setText(text)
+
+        fd.valueChanged.connect(redraw)
+        axis.currentIndexChanged.connect(redraw)
+        redraw()
+        return holder
 
     # -- export ---------------------------------------------------------------
     def _maybe_pro_hint(self, layout, result):

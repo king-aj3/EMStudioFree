@@ -344,6 +344,32 @@ class _DeckWatch(object):
                 crit=crit))
 
 
+def _phase_origin_mm(deck_path):
+    """Where the far field's phase is referred to, as a MODEL point in mm.
+
+    The deck hands openEMS ``CalcNF2FF(..., center=[x, y, z])`` in METRES (the
+    middle of the simulation domain), and every far-field phase is measured
+    from that point. The Dish Feed tab finds the feed's phase centre as a
+    distance from it; without the point itself it could only say "12 mm in
+    front of the pattern's phase origin", which nobody can find on a drawing.
+    Read back from the deck that RAN, never recomputed, so it cannot disagree
+    with the phases beside it; and read here, not written into the far-field
+    meta file, so no shipped deck changes by a byte. None when the deck has no
+    such line (no far field asked for) or cannot be read: the tab then keeps
+    its plainer wording, which is right for a result whose origin is unknown.
+    """
+    import re
+    try:
+        with open(deck_path, "r", encoding="utf-8") as fh:
+            m = re.search(r"CalcNF2FF\([^\n]*center=\[([^\]]+)\]", fh.read())
+        if not m:
+            return None
+        xyz = [float(v) * 1e3 for v in m.group(1).split(",")]
+    except (OSError, ValueError):
+        return None
+    return xyz if len(xyz) == 3 else None
+
+
 def _note_directivity(result, solver):
     """Say in the result WHICH patterns are directivity, not gain, and why.
 
@@ -1141,8 +1167,12 @@ def run(analysis, solver, workdir=None, line_callback=None, full_smatrix=False):
             meta_rows = list(_np.atleast_2d(
                 _np.loadtxt(meta_path, delimiter=",", skiprows=1)))
 
+        origin_mm = _phase_origin_mm(deck)
+
         def _meta_for(freq_hz):
             m = {"backend": "openEMS"}
+            if origin_mm is not None:   # the Dish Feed tab names the focus by it
+                m["phase_origin_mm"] = list(origin_mm)
             if not len(meta_rows):
                 return m
             row = min(meta_rows, key=lambda r: abs(float(r[0]) - freq_hz))

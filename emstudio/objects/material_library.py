@@ -135,6 +135,62 @@ PRESETS = ([PEC_PRESET, "Custom"]
            + sorted(k for k in MATERIAL_LIBRARY if k != PEC_PRESET))
 
 
+#: Where two materials fill the same volume openEMS keeps the one with the
+#: higher Priority. A new METAL starts at 10 and a new DIELECTRIC at 5, so a
+#: plastic part that reaches into a metal one (a lens pushed into a pipe, a
+#: substrate drawn through its ground plane) loses to the metal without the
+#: user knowing there is a rule. Until v1.17.0 every material started at 10
+#: and such a model was a tie: a WARNING, and no rule for which one won. A
+#: forum user had to ask what Priority was and which way round it went.
+METAL_PRIORITY = 10
+DIELECTRIC_PRIORITY = 5
+
+
+def default_priority(category):
+    """The Priority a NEW material of this category starts with."""
+    return DIELECTRIC_PRIORITY if str(category) == "Dielectric" else METAL_PRIORITY
+
+
+def seat_priority(obj, was):
+    """Move ``obj``'s Priority to its new category's default — only when its
+    Category has just CHANGED from ``was``, and only when its Priority was
+    still the default of the category it is leaving, i.e. nobody chose it.
+
+    Called where a category is set: a new material (which starts as
+    "Metal (PEC)" at 10), a preset picked, the Category changed by hand.
+
+    ⚠⚠ ``was`` IS THE WHOLE SAFETY OF THIS. The first version asked only "is
+    the Priority 5 or 10?", and the one review round showed what that does to
+    a model saved before v1.17.0, where every dielectric sits at 10 because
+    10 was the only default: picking another dielectric PRESET on it (FR-4 to
+    a Rogers grade — no category change at all) dropped it to 5, and a metal
+    the user had typed down to 8 so the dielectric would win then won
+    instead, without a word. Now:
+
+    * the category did not change -> nothing moves, whatever the Priority;
+    * it changed, but the Priority is not the OLD category's default (a
+      typed 0, 7, 20; an old dielectric still at 10 becoming a metal) ->
+      it is the user's, or history's, and stays;
+    * it changed and the Priority was the old category's default -> the new
+      category's default.
+
+    ⚠ NEVER reached on a document being restored (``material.onChanged``
+    returns first, and smoke saves a dielectric at 10 and reads 10 back): a
+    saved model keeps the priorities it was solved with.
+    """
+    try:
+        now = int(obj.Priority)
+        new = str(obj.Category)
+    except (AttributeError, TypeError, ValueError):
+        return                          # mid-construction: nothing to seat
+    if was is None or str(was) == new:
+        return
+    if now == default_priority(was):
+        want = default_priority(new)
+        if now != want:
+            obj.Priority = want
+
+
 def apply_preset(obj, name):
     """Copy a library material's properties onto ``obj``. No-op for Custom.
 
@@ -168,6 +224,7 @@ def apply_preset(obj, name):
     entry = MATERIAL_LIBRARY.get(str(name))
     if entry is None:
         return False
+    was = getattr(obj, "Category", None)    # for seat_priority, below
     obj.Category = entry["category"]
     if entry["category"] == "Metal (PEC)":
         # PEC carries no sigma by definition. Zero it so a material switched
@@ -200,4 +257,5 @@ def apply_preset(obj, name):
     # a B-H table, so there is nothing to overwrite them WITH, and they are
     # measured user data rather than a nominal constant. Clearing them needs its
     # own decision — do not "finish the sweep" here without making it.
+    seat_priority(obj, was)     # only if the category really changed
     return True

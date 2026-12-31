@@ -187,6 +187,20 @@ class _Taker(object):
                 it._leaves = exc
         if hasattr(obj, "Group"):
             it.Group = [self.item(m) for m in (getattr(obj, "Group", []) or [])]
+        if query.is_em_type(obj, "EMStudio::Analysis"):
+            # What this run leaves out, read ONCE on the live document with
+            # the references above: a copy has no Tip to walk for FreeCAD's
+            # suppression, and the note a writer prints must name exactly
+            # what the resolution passed over (query.left_out_report).
+            try:
+                it._left_out = [tuple(x) for x in query.left_out_report(obj)]
+            except Exception:                                  # noqa: BLE001
+                it._left_out = []
+            try:
+                it._left_out_unhonoured = [
+                    tuple(x) for x in query.left_out_unhonoured(obj)]
+            except Exception:                                  # noqa: BLE001
+                it._left_out_unhonoured = []
         return it
 
     def _leaf(self, rec):

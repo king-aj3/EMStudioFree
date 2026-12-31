@@ -88,6 +88,255 @@ def get_parent_analysis(obj):
     return None
 
 
+# --------------------------------------------------------------------------- left out of a run
+#: The objects whose References are GEOMETRY the solver fills space with.
+#: Only these honour "left out": a port or a load that names an edge of a
+#: left-out body still reads where that edge IS (the port did not move), and
+#: the port-contact check then says its end is in air — which is the truth.
+_SOLVED_TYPES = ("EMStudio::Material", "EMStudio::Coil")
+
+#: The two reasons a referenced part is not in the model the solver sees.
+LEFT_OUT = "switched off with Leave Out of Simulation"
+SUPPRESSED = "every feature of it is suppressed in FreeCAD"
+
+
+def fully_suppressed(obj):
+    """True for a PartDesign Body whose EVERY solid feature is suppressed.
+
+    ⚠⚠ WHY THIS EXISTS (2026-12-31, FreeCAD 26.3, measured on a forum user's
+    model). FreeCAD's "Suppressed" on a feature built on top of another works
+    as anyone expects: the Body's shape loses that feature, and EMStudio,
+    which reads the Body's shape, follows. But suppress a Body's FIRST or
+    ONLY feature and the feature's own shape goes null while the BODY KEEPS
+    ITS LAST GOOD SOLID (state 'Invalid', still a valid shape with its old
+    volume). EMStudio then simulated a part the user had just switched off,
+    without a word — he ran with and without his patch and reflector, got
+    the same pattern twice, and concluded "suppressing parts doesn't remove
+    them from the simulation".
+
+    So: walk from the Tip back through each feature's BaseFeature; if every
+    one is Suppressed, nothing of the body is left and its Shape is stale.
+    A feature with no Suppressed property (FreeCAD 0.21 has none, and a
+    Body's own BaseFeature — a solid it was started from — never has) ends
+    the walk as "not suppressed", so nothing changes on a build or a body
+    this cannot judge. A body with no Tip is an EMPTY body, not a suppressed
+    one, and keeps the "reaches no geometry" warning it always had.
+    """
+    if str(getattr(obj, "TypeId", "") or "") != "PartDesign::Body":
+        return False
+    try:
+        feat = getattr(obj, "Tip", None)
+        if feat is None:
+            return False
+        for _ in range(100000):         # a chain cannot loop; a bound anyway
+            if not bool(getattr(feat, "Suppressed", False)):
+                return False
+            feat = getattr(feat, "BaseFeature", None)
+            if feat is None:
+                return True
+    except Exception:                                        # noqa: BLE001
+        pass
+    return False
+
+
+def left_out_entry(obj):
+    """The ``LeftOut`` entry for ``obj``: ``"Name|ID"`` where the object has
+    FreeCAD's document-wide ID, else its bare Name.
+
+    ⚠ WHY THE ID (the one review round, 2026-12-31). A Name is unique at any
+    moment but FreeCAD REUSES it: leave out 'Box', delete it, add a new box,
+    and the new box is called 'Box' again — and was born left out, with a
+    note saying the user had switched it off. The ID is never reused in a
+    document and is saved with it, so an entry stops matching when its
+    object is gone. A bare Name (typed by hand, written by a script, or
+    from a model whose bodies have no ID) matches by name alone."""
+    name = str(getattr(obj, "Name", "") or "")
+    oid = getattr(obj, "ID", None)
+    return "{0}|{1}".format(name, int(oid)) if isinstance(oid, int) else name
+
+
+def _entry_name(entry):
+    return str(entry).split("|", 1)[0]
+
+
+def _entry_matches(entry, obj):
+    """Does a ``LeftOut`` entry still mean ``obj``?"""
+    name, _bar, oid = str(entry).partition("|")
+    if name != str(getattr(obj, "Name", "") or ""):
+        return False
+    if not oid:
+        return True
+    have = getattr(obj, "ID", None)
+    return (not isinstance(have, int)) or str(have) == oid
+
+
+def live_left_out(analysis):
+    """``[(entry, object)]`` for every ``LeftOut`` entry whose object still
+    exists AND is still the one that was listed (see left_out_entry)."""
+    out = []
+    doc = getattr(analysis, "Document", None)
+    for entry in (getattr(analysis, "LeftOut", None) or ()):
+        obj = None
+        try:
+            obj = doc.getObject(_entry_name(entry)) if doc is not None else None
+        except Exception:                                    # noqa: BLE001
+            obj = None
+        if obj is not None and _entry_matches(entry, obj):
+            out.append((str(entry), obj))
+    return out
+
+
+def left_out_names(owner):
+    """The Names of the parts the analysis holding ``owner`` leaves out.
+
+    ``owner._left_out_names`` wins when set: a caller that resolves an item
+    with no FreeCAD document behind it hands the names in that way."""
+    pre = getattr(owner, "_left_out_names", None)
+    if pre is not None:
+        return frozenset(_entry_name(n) for n in pre)
+    try:
+        analysis = get_parent_analysis(owner)
+    except Exception:                                        # noqa: BLE001
+        analysis = None
+    if analysis is None:
+        return frozenset()
+    return frozenset(str(obj.Name) for _entry, obj in live_left_out(analysis))
+
+
+def why_left_out(obj, names):
+    """:data:`LEFT_OUT`, :data:`SUPPRESSED` or None for one referenced
+    object, ``names`` being :func:`left_out_names` of what references it."""
+    if obj is None:
+        return None
+    if str(getattr(obj, "Name", "") or "") in names:
+        return LEFT_OUT
+    if fully_suppressed(obj):
+        return SUPPRESSED
+    return None
+
+
+def _honours_left_out(owner):
+    return em_type(owner) in _SOLVED_TYPES
+
+
+def _passed_over(owner):
+    """``[(object, reason)]`` — what :func:`reference_leaves` passes over
+    for one material or coil: a referenced object itself, or a part reached
+    through a referenced group. The same walk, so the note a run prints
+    names exactly what the run did not solve."""
+    out = []
+    if not _honours_left_out(owner):
+        return out
+    names = left_out_names(owner)
+    for link_obj, subnames in getattr(owner, "References", []) or []:
+        if link_obj is None:
+            continue
+        why = why_left_out(link_obj, names)
+        if why:
+            out.append((link_obj, why))
+            continue
+        for sub in (list(subnames or ()) or [""]):
+            try:
+                recs, _problem, _hidden = _resolve_one(link_obj, sub or "")
+            except Exception:                                # noqa: BLE001
+                continue
+            for r in recs:
+                for o in (r.get("objs") or ()):
+                    why = why_left_out(o, names)
+                    if why:
+                        out.append((o, why))
+                        break
+    return out
+
+
+def left_out_report(analysis):
+    """``[(label, reason)]`` — every part this run leaves out, once each:
+    exactly what the resolution passed over (:func:`_passed_over`), for
+    every material and coil of the analysis.
+
+    ⚠ NOT "every name on the list" (the one review round, 2026-12-31). The
+    first version reported each listed name, and so said "the solver does
+    not see it" of a child of a fused solid that was solved whole, and of a
+    loose sketch nothing referenced; and it missed a suppressed Body reached
+    through a group. What is listed but NOT honoured is
+    :func:`left_out_unhonoured`'s to say, as a WARNING.
+    A run's copy answers from what :func:`emstudio.model.snapshot.take`
+    stored when the run started (``_left_out``).
+    """
+    pre = getattr(analysis, "_left_out", None)
+    if pre is not None:
+        return [tuple(x) for x in pre]
+    out, seen = [], set()
+    for owner in get_members(analysis):
+        for obj, why in _passed_over(owner):
+            key = str(getattr(obj, "Name", "") or id(obj))
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append((_label(obj), why))
+    return out
+
+
+def left_out_unhonoured(analysis):
+    """``[(label, holder label)]`` — parts on the Leave Out list that are
+    STILL SOLVED, because each is an ingredient of a solid a material
+    references whole (an arm of a Fusion, the tool of a Cut): FreeCAD hands
+    over the finished solid and there is no part to pass over.
+
+    A run's copy answers from ``_left_out_unhonoured`` (snapshot.take)."""
+    pre = getattr(analysis, "_left_out_unhonoured", None)
+    if pre is not None:
+        return [tuple(x) for x in pre]
+    listed = [obj for _entry, obj in live_left_out(analysis)]
+    if not listed:
+        return []
+    passed, holders = set(), []
+    for owner in get_members(analysis):
+        if not _honours_left_out(owner):
+            continue
+        for obj, _why in _passed_over(owner):
+            passed.add(str(obj.Name))
+        names = left_out_names(owner)
+        for link_obj, _subs in getattr(owner, "References", []) or []:
+            if link_obj is not None and not why_left_out(link_obj, names):
+                holders.append(link_obj)
+    out = []
+    for obj in listed:
+        if str(obj.Name) in passed:
+            continue
+        for h in holders:
+            try:
+                inside = any(o is obj or getattr(o, "Name", None) == obj.Name
+                             for o in (getattr(h, "OutListRecursive", None) or ()))
+            except Exception:                                # noqa: BLE001
+                inside = False
+            if inside:
+                out.append((_label(obj), _label(h)))
+                break
+    return out
+
+
+def left_out_warnings(analysis):
+    """One WARNING per :func:`left_out_unhonoured` part."""
+    return [("EMStudio: WARNING - '{0}' is on the Leave Out of Simulation "
+             "list but it is NOT left out: it is an ingredient of '{1}', "
+             "which FreeCAD hands over as one finished solid, so the solver "
+             "still sees it. Leave out '{1}' as a whole, or take '{0}' out "
+             "of it in the drawing.".format(lab, holder))
+            for lab, holder in left_out_unhonoured(analysis)]
+
+
+def left_out_note(analysis):
+    """The one NOTE a run prints about :func:`left_out_report`, or None."""
+    rep = left_out_report(analysis)
+    if not rep:
+        return None
+    return ("EMStudio: NOTE - left out of this run: {0}. The solver does not "
+            "see {1}; everything else is solved as drawn.".format(
+                ", ".join("'{0}' ({1})".format(lab, why) for lab, why in rep),
+                "it" if len(rep) == 1 else "them"))
+
+
 def resolved_references(obj, subobjects=False):
     """Yield (document_object, subelement_shape_or_None, subname) for References.
 
@@ -115,8 +364,35 @@ def resolved_references(obj, subobjects=False):
         for hit in pre[bool(subobjects)]:
             yield hit
         return
+    # A part LEFT OUT of the run (the analysis' LeftOut list, or a Body with
+    # every feature suppressed) is passed over as if the material or coil did
+    # not reference it: see fully_suppressed and left_out_report. Asked only
+    # for materials and coils, so every other object reads byte for byte as
+    # before, and a model with nothing left out pays one attribute lookup.
+    names = left_out_names(obj) if _honours_left_out(obj) else None
     for link_obj, subnames in getattr(obj, "References", []) or []:
+        if names is not None and why_left_out(link_obj, names):
+            continue
         if not subnames or subnames == ("",):
+            # ⚠ A GROUP referenced whole, with a part left out INSIDE it (the
+            # one review round). The group's own Shape is every visible
+            # child, the left-out one included, so this plain reading (Elmer,
+            # Palace, NEC-2) went on solving a part the note called left out.
+            # Only then — a container, and something in it really passed
+            # over — the remaining parts are yielded one by one in its place;
+            # every other reference reads exactly as it always did.
+            if names is not None and link_obj is not None and not _is_leaf(link_obj):
+                try:
+                    recs = _resolve_one(link_obj, "")[0]
+                except Exception:                            # noqa: BLE001
+                    recs = []
+                kept = [r for r in recs
+                        if not any(why_left_out(o, names)
+                                   for o in (r.get("objs") or ()))]
+                if len(kept) != len(recs):
+                    for r in kept:
+                        yield r.get("leaf") or link_obj, r.get("shape"), ""
+                    continue
             yield link_obj, getattr(link_obj, "Shape", None), ""
             continue
         for sub in subnames:
@@ -543,11 +819,23 @@ def reference_leaves(obj):
         return [dict(r) for r in leaves], list(issues)
     leaves, issues = [], []
     picked, expansions, hidden_all = [], [], []
+    # Left out of the run (see resolved_references): the reference itself,
+    # or a part reached THROUGH a referenced group — a body switched off
+    # inside 'Feed' is off whether 'Feed' or the body was picked.
+    names = left_out_names(obj) if _honours_left_out(obj) else None
     for link_obj, subnames in getattr(obj, "References", []) or []:
         if link_obj is None:
             continue
+        if names is not None and why_left_out(link_obj, names):
+            continue
         for sub in (list(subnames or ()) or [""]):
             recs, problem, hidden = _resolve_one(link_obj, sub or "")
+            if names is not None and recs:
+                recs = [r for r in recs
+                        if not any(why_left_out(o, names)
+                                   for o in (r.get("objs") or ()))]
+                if not recs and not problem:
+                    continue            # all of it is left out: no warning
             hidden_all.extend(hidden)
             if problem:
                 # The REMEDY lives in each problem text, not here: "re-pick

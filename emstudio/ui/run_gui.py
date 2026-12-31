@@ -289,6 +289,7 @@ def confirm_solve(parent, backend, analysis, solver_obj=None, label=""):
     Never blocks a solve on its own failure: anything unexpected here returns
     True, because a broken estimate must not stop work.
     """
+    _say_left_out(backend, analysis)
     try:
         from emstudio.solvers import estimate as est
 
@@ -310,6 +311,179 @@ def confirm_solve(parent, backend, analysis, solver_obj=None, label=""):
             "EMStudio: pre-solve estimate unavailable ({0}); running anyway.\n"
             .format(exc))
         return True
+
+
+def port_fix(analysis, names):
+    """Turn TrimToAir on for the ports named (their object Names); returns
+    the labels of those it switched. One loop for a FreeCAD document's ports
+    and a run's plain copies alike: both take a plain attribute. On a
+    FreeCAD document it is ONE undo step of its own ("Trim port to air")."""
+    from emstudio.objects import query
+
+    doc = getattr(analysis, "Document", None)
+    tx = doc is not None and hasattr(doc, "openTransaction")
+    if tx:
+        doc.openTransaction("Trim port to air")
+    done = []
+    try:
+        for port in query.get_ports(analysis):
+            if str(getattr(port, "Name", "")) in names:
+                port.TrimToAir = True
+                done.append(str(getattr(port, "Label", "") or port.Name))
+    except Exception:
+        if tx:
+            doc.abortTransaction()
+        raise
+    if tx:
+        doc.commitTransaction()
+    return done
+
+
+def _ask_ports(parent, found, fixable):
+    """The dialog itself: "fix" | "run" | "cancel"."""
+    ports = sorted({f["nr"] for f in found})
+    texts = ["Port {0}: {1}".format(f["nr"], _port_words(f["text"]))
+             for f in found]
+    cured = sorted({f["nr"] for f in found if f["fixable"]})
+    box = QtWidgets.QMessageBox(parent)
+    box.setWindowTitle("EMStudio — check the port before running")
+    box.setIcon(QtWidgets.QMessageBox.Warning)
+    box.setText("A port needs attention before this run." if len(ports) == 1
+                else "{0} ports need attention before this run.".format(len(ports)))
+    tail = ""
+    if fixable:
+        tail = ("\n\nFix it: the run uses only the part of the line that is "
+                "in air (TrimToAir is turned on for port {0}; your drawing "
+                "is not changed).".format(", ".join(str(n) for n in cured)))
+        if len(cured) < len(ports):
+            # said BEFORE the click: Fix it does not cure a shorted port,
+            # and the question comes back for those
+            tail += (" It cannot cure port {0}: that one is asked about "
+                     "again.".format(", ".join(str(n) for n in ports
+                                               if n not in cured)))
+    box.setInformativeText("\n\n".join(texts) + tail)
+    fix_btn = (box.addButton("Fix it", QtWidgets.QMessageBox.AcceptRole)
+               if fixable else None)
+    run_btn = box.addButton("Run anyway", QtWidgets.QMessageBox.DestructiveRole)
+    cancel_btn = box.addButton(QtWidgets.QMessageBox.Cancel)
+    # Enter takes the SAFE answer: the cure when there is one, else Cancel —
+    # never "run a model the check just called wrong".
+    box.setDefaultButton(fix_btn if fix_btn is not None else cancel_btn)
+    box.exec_()
+    hit = box.clickedButton()
+    return ("fix" if fix_btn is not None and hit is fix_btn
+            else "run" if hit is run_btn else "cancel")
+
+
+def confirm_ports(parent, analysis, solver_obj, ask=None):
+    """openEMS: say what is wrong with a lumped port BEFORE the run, and
+    offer the cure. Returns True to go on with the solve.
+
+    WHY (2026-12-31). A port line that metal shorts returns |S11| = 1; one
+    drawn a little way into the metal returns a plausible, WRONG match
+    (0.6 mm too far: -27 dB became -15 dB, measured). Both were caught by
+    the deck writer — as a line in the notes of a run that had already cost
+    its hour. The user those warnings were written for asked for the check
+    "before running", and the owner's rule for it is: warn first, then offer
+    to change it, ignore it or cancel.
+
+    * "Fix it" (offered only when a line is merely dug in at an end): turns
+      on those ports' TrimToAir, so the run uses the in-air part of each
+      line. The drawing is not edited; the switch is in the port's
+      properties and can be turned off again. ⚠ Then the model is CHECKED
+      AGAIN: a second port that metal shorts is not cured by this, and the
+      first version ran straight on with a port the same dialog had just
+      called shorted (the one review round). What is still wrong is asked
+      about once more, with no fix on offer.
+    * "Run anyway": the run goes ahead as drawn; its notes repeat the
+      warnings.
+    * Cancel: nothing runs.
+
+    ``ask(texts, fixable) -> "fix" | "run" | "cancel"`` replaces the dialog
+    (the gates drive it that way). The CHECK never blocks a solve on its own
+    failure — a model it cannot read is left to the run, which refuses it in
+    its own words — but a failure AFTER the user answered Fix it stops the
+    run: "fix" must never turn into a run of the line as drawn.
+    """
+    try:
+        from emstudio.solvers import estimate as est
+
+        if (str(getattr(solver_obj, "EMStudioType", "") or "")
+                != est.OPENEMS_SOLVER_TYPE):
+            return True
+        from emstudio.solvers.openems import writer
+
+        found = writer.port_findings(analysis)
+    except Exception as exc:                               # noqa: BLE001
+        Console.PrintWarning(
+            "EMStudio: pre-run port check unavailable ({0}); running "
+            "anyway.\n".format(exc))
+        return True
+    for _round in range(2):             # the question, then at most one more
+        if not found:
+            return True
+        fixable = sorted({f["name"] for f in found if f["fixable"] and f["name"]})
+        if ask is not None:
+            choice = ask(["Port {0}: {1}".format(f["nr"], _port_words(f["text"]))
+                          for f in found], bool(fixable))
+        else:
+            try:
+                choice = _ask_ports(parent, found, bool(fixable))
+            except Exception as exc:                       # noqa: BLE001
+                Console.PrintWarning(
+                    "EMStudio: pre-run port question unavailable ({0}); "
+                    "running anyway.\n".format(exc))
+                return True
+        if choice == "run":
+            return True
+        if choice != "fix" or not fixable:
+            return False
+        try:
+            done = port_fix(analysis, fixable)
+            Console.PrintMessage(
+                "EMStudio: TrimToAir turned on for {0}: the run uses only "
+                "the part of the port line that is in air.\n".format(
+                    ", ".join("'{0}'".format(d) for d in done)))
+            found = writer.port_findings(analysis)
+        except Exception as exc:                           # noqa: BLE001
+            Console.PrintError(
+                "EMStudio: the port could not be fixed ({0}); nothing was "
+                "run.\n".format(exc))
+            return False
+    return not found
+
+
+def _port_words(text):
+    """A finding's text without its leading "port N" — the dialog numbers
+    each line itself: "port 1's line runs ..." -> "its line runs ...",
+    "port 2 lies ON ..." -> "it lies ON ..."."""
+    import re
+
+    m = re.match(r"^port \d+('s line)?\s+", text)
+    if not m:
+        return text
+    return ("its line " if m.group(1) else "it ") + text[m.end():]
+
+
+def _say_left_out(backend, analysis):
+    """Print what this run leaves out (query.left_out_note) to the Report
+    view, for the backends whose own notes do not carry it.
+
+    Here because confirm_solve is the one call every GUI solve makes, in the
+    workbench and outside FreeCAD alike, BEFORE its "don't ask again"
+    short cut. openEMS is passed over: its deck writer puts the same note
+    first among the run's notes (and so in the results dialog), and a second
+    copy would only bury the first. Never stops a solve."""
+    try:
+        if str(backend).lower().startswith("openems"):
+            return
+        from emstudio.objects import query
+
+        note = query.left_out_note(analysis)
+        if note:
+            Console.PrintWarning(note + "\n")
+    except Exception:                                      # noqa: BLE001
+        pass
 
 
 def _load_guard_caveat(analysis, solver_obj):
@@ -376,6 +550,13 @@ def run_solver_gui(analysis, solver_obj, run_fn, parent=None):
     """
     backend = str(getattr(solver_obj, "Backend", "") or
                   getattr(solver_obj, "Label", "solver"))
+    # A port metal shorts, or a line dug into it: asked FIRST, before the
+    # "how long will it take" box — nobody should weigh the cost of a run
+    # that the check already knows is wrong.
+    if not confirm_ports(parent, analysis, solver_obj):
+        Console.PrintMessage("EMStudio: solve cancelled at the port check, "
+                             "before it started.\n")
+        return _JobState()
     if not confirm_solve(parent, backend, analysis, solver_obj,
                          label=getattr(solver_obj, "Label", backend)):
         Console.PrintMessage("EMStudio: solve cancelled before it "
