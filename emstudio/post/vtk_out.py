@@ -140,6 +140,12 @@ def geometry_extent_mm(objects):
         # exactly what makes it look like an unrelated intermittent fault.
         if str(getattr(obj, "TypeId", "")).startswith("Fem::FemPost"):
             continue
+        # ...AND THE BALLOON'S FRAME, for the same reason and with the same
+        # symptom (review, 2027-01-01): it is a Part object 2.2 balloon radii
+        # across, so measured with the geometry it grew the next balloon on
+        # every press — 100 mm to 24,944 mm in eight, with eight frames.
+        if str(getattr(obj, "Name", "")).startswith(FRAME_NAME):
+            continue
         shape = getattr(obj, "Shape", None)
         bb = getattr(shape, "BoundBox", None) if shape is not None else None
         if bb is None or not getattr(bb, "isValid", lambda: False)():
@@ -205,7 +211,7 @@ def analysis_geometry(analysis):
 
 
 def write_pattern_vtu(farfield, path, radius_mm=100.0, floor_db=-30.0,
-                      center_mm=(0.0, 0.0, 0.0)):
+                      center_mm=(0.0, 0.0, 0.0), step_deg=None):
     """Gain balloon: r = normalized (gain - floor), colored by gain in dBi.
 
     Needs a far field sampled over a (theta, phi) GRID (full-sphere sweeps from
@@ -215,6 +221,13 @@ def write_pattern_vtu(farfield, path, radius_mm=100.0, floor_db=-30.0,
     to the origin, which is where NEC2 patterns belong; an antenna modelled away
     from the origin needs the real centre, or the overlay sits beside its own
     geometry looking perfectly plausible and meaning nothing.
+
+    ``step_deg`` draws the balloon on a grid no coarser than that
+    (``farfield.fine_grid``): a solver's 5-degree patches show as facets,
+    and a 3-D view is where that is seen. None (the default) writes the
+    solver's own samples, point for point — what a caller that READS the
+    file back as data wants. Every caller that only DRAWS it passes
+    ``farfield.DRAW_STEP_DEG``.
     """
     ff = farfield
     cx, cy, cz = (float(v) for v in center_mm)
@@ -253,8 +266,30 @@ def write_pattern_vtu(farfield, path, radius_mm=100.0, floor_db=-30.0,
                 "nothing to draw. The solve produced no usable pattern.")
         gain = np.where(np.isfinite(gain), gain, finite.min())
 
+    phi_deg = np.asarray(ff.phi, dtype=float)
+    if step_deg:
+        from emstudio.post.farfield import fine_grid
+
+        # AFTER the NaN repair above (one NaN would spread into every point
+        # interpolated from it) and before the radius law, so the drawn
+        # surface is the law applied to the fine gains, not a chord across
+        # the coarse balloon's corners.
+        theta_deg, phi_deg, gain = fine_grid(ff.theta, phi_deg, gain, step_deg)
+        theta, phi = np.deg2rad(theta_deg), np.deg2rad(phi_deg)
+        nt, npnts = gain.shape
+
     g_max = gain.max()
     r_norm = np.clip((gain - (g_max + floor_db)) / (-floor_db), 0.0, 1.0)
+
+    if step_deg:
+        # The drawn balloon has about fifteen times the solver grid's points
+        # and is rewritten on every step of the frequency slider: built in
+        # Python loops it took 70 ms against the slider's 60 ms timer
+        # (review, 2027-01-01). Whole-array arithmetic instead. ⚠ Only on
+        # this path: the loops below give the default file its bytes, which
+        # recorded references are compared with.
+        return _write_fine_vtu(path, theta, phi, gain, r_norm, radius_mm,
+                               (cx, cy, cz))
 
     pts = np.zeros((nt * npnts, 3))
     scal = np.zeros(nt * npnts)
@@ -268,7 +303,10 @@ def write_pattern_vtu(farfield, path, radius_mm=100.0, floor_db=-30.0,
             scal[i * npnts + j] = gain[i, j]
 
     cells = []
-    closed = abs((ff.phi[-1] + (ff.phi[1] - ff.phi[0])) % 360.0 - ff.phi[0] % 360.0) < 1e-6
+    # (a fine grid carries its own closing column, phi0 + 360, so it reads as
+    # "not closed" here and is closed by that column's duplicate points)
+    closed = abs((phi_deg[-1] + (phi_deg[1] - phi_deg[0])) % 360.0
+                 - phi_deg[0] % 360.0) < 1e-6
     for i in range(nt - 1):
         for j in range(npnts if closed else npnts - 1):
             j2 = (j + 1) % npnts
@@ -285,6 +323,52 @@ def write_pattern_vtu(farfield, path, radius_mm=100.0, floor_db=-30.0,
     # titles and the result's note say what the values are.
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(_vtu(pts, cells, 5, {"Gain_dBi": scal}))
+    return path
+
+
+def _write_fine_vtu(path, theta, phi, gain, r_norm, radius_mm, centre):
+    """The fine balloon's file, array-built (see write_pattern_vtu).
+
+    The grid comes from ``farfield.fine_grid``: where it closes the circle
+    it carries its own last column (phi0 + 360) on top of the first, so the
+    cells simply join neighbouring columns — no wrap, no doubled seam.
+    """
+    nt, npnts = gain.shape
+    r = radius_mm * r_norm
+    st, ct = np.sin(theta)[:, None], np.cos(theta)[:, None]
+    pts = np.stack([centre[0] + r * st * np.cos(phi)[None, :],
+                    centre[1] + r * st * np.sin(phi)[None, :],
+                    centre[2] + r * ct * np.ones((1, npnts))], axis=-1)
+    i, j = np.meshgrid(np.arange(nt - 1), np.arange(npnts - 1), indexing="ij")
+    a = (i * npnts + j).ravel()
+    b, c, d = a + 1, a + npnts, a + npnts + 1
+    tris = np.stack([np.stack([a, b, d], axis=1),
+                     np.stack([a, d, c], axis=1)], axis=1).reshape(-1, 3)
+    ncell = tris.shape[0]
+
+    def text(arr, fmt):
+        return " ".join((fmt % v) for v in arr.ravel().tolist())
+
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(
+            '<?xml version="1.0"?>\n'
+            '<VTKFile type="UnstructuredGrid" version="0.1" byte_order="LittleEndian">\n'
+            '<UnstructuredGrid><Piece NumberOfPoints="{np}" NumberOfCells="{nc}">\n'
+            '<Points><DataArray type="Float32" NumberOfComponents="3" format="ascii">'
+            '{pts}</DataArray></Points>\n'
+            '<Cells>\n'
+            '<DataArray type="Int32" Name="connectivity" format="ascii">{conn}</DataArray>\n'
+            '<DataArray type="Int32" Name="offsets" format="ascii">{offs}</DataArray>\n'
+            '<DataArray type="UInt8" Name="types" format="ascii">{types}</DataArray>\n'
+            '</Cells>\n'
+            '<PointData Scalars="Gain_dBi">\n'
+            '<DataArray type="Float32" Name="Gain_dBi" format="ascii">{g}</DataArray>\n'
+            '</PointData>\n'
+            '</Piece></UnstructuredGrid></VTKFile>\n'.format(
+                np=nt * npnts, nc=ncell, pts=text(pts, "%.6g"),
+                conn=text(tris, "%d"),
+                offs=text(np.arange(3, 3 * ncell + 1, 3), "%d"),
+                types=" ".join(["5"] * ncell), g=text(gain, "%.6g")))
     return path
 
 
@@ -347,10 +431,112 @@ def show_pattern(farfield, label, extent_mm=None, center_mm=(0.0, 0.0, 0.0),
     if not workdir or not os.path.isdir(workdir):
         workdir = tempfile.mkdtemp(prefix="emstudio_vis_")
     radius = auto_radius_mm(extent_mm) if extent_mm else 100.0
+    from emstudio.post.farfield import DRAW_STEP_DEG
+
     path = write_pattern_vtu(farfield, os.path.join(workdir, "pattern3d.vtu"),
                              radius_mm=radius, floor_db=floor_db,
-                             center_mm=center_mm)
-    return show_in_freecad(path, label, doc, transparency=transparency)
+                             center_mm=center_mm, step_deg=DRAW_STEP_DEG)
+    obj = show_in_freecad(path, label, doc, transparency=transparency)
+    show_pattern_frame(obj.Document, center_mm, radius)
+    return obj
+
+
+#: The frame object's internal Name (FreeCAD numbers later ones:
+#: EMPatternFrame001 ...). geometry_extent_mm passes over anything named so.
+FRAME_NAME = "EMPatternFrame"
+
+#: The frame object's Label. ONE per document and per place: a second
+#: balloon on the same centre and radius reuses it (see show_pattern_frame).
+FRAME_LABEL = "Pattern frame (theta / phi rings)"
+
+#: How far past the rings the three axes reach, as a multiple of the
+#: balloon's radius: far enough to be seen outside a full-radius lobe.
+FRAME_AXIS_REACH = 1.2
+
+
+def pattern_frame_wires(center_mm, radius_mm):
+    """The frame's geometry as point lists (mm): three closed rings and three
+    axis lines — ``[("ring" | "axis", name, [(x, y, z), ...]), ...]``.
+
+    Plain numbers, so a view outside FreeCAD and a gate can use them without
+    a CAD kernel. The rings are the principal great circles AT THE PEAK'S
+    RADIUS (phi = 0: the x-z plane; phi = 90: y-z; theta = 90: x-y), which is
+    what makes a balloon readable: a lobe's direction is read against them,
+    and the lobe that touches a ring is the peak.
+    """
+    cx, cy, cz = (float(v) for v in center_mm)
+    r = float(radius_mm)
+    t = [2.0 * math.pi * k / 72.0 for k in range(73)]
+    out = [
+        ("ring", "phi = 0", [(cx + r * math.sin(a), cy, cz + r * math.cos(a)) for a in t]),
+        ("ring", "phi = 90", [(cx, cy + r * math.sin(a), cz + r * math.cos(a)) for a in t]),
+        ("ring", "theta = 90", [(cx + r * math.cos(a), cy + r * math.sin(a), cz) for a in t]),
+    ]
+    reach = FRAME_AXIS_REACH * r
+    for name, (dx, dy, dz) in (("x", (1, 0, 0)), ("y", (0, 1, 0)), ("z", (0, 0, 1))):
+        out.append(("axis", name, [(cx, cy, cz),
+                                   (cx + reach * dx, cy + reach * dy, cz + reach * dz)]))
+    return out
+
+
+def show_pattern_frame(doc, center_mm, radius_mm):
+    """Put the balloon's frame — three rings and three axes — in ``doc``.
+
+    WHY (2027-01-01). A balloon alone has no "up": set beside a commercial
+    tool's picture of the same antenna, ours lacked the theta / phi circles
+    that let a lobe's direction be read off the view. One ordinary Part
+    object, so FreeCAD's own navigation, visibility and delete apply.
+
+    ⚠ ONE frame per place. The results window can show a balloon many times
+    (every press of Show in 3-D View) and the frequency slider rewrites it
+    in place; a frame per press would stack identical rings for ever. A
+    frame already in the document at this centre and radius is returned as
+    it is. Returns None (and draws nothing) where Part is not available —
+    the frame is an aid, never a reason to lose the balloon.
+    """
+    try:
+        import Part
+    except Exception:                                        # noqa: BLE001
+        return None
+    try:
+        cx, cy, cz = (float(v) for v in center_mm)
+        rr = float(radius_mm)
+        tol = 1e-6 * max(rr, 1.0)
+        for old in doc.Objects:
+            if not str(getattr(old, "Label", "")).startswith(FRAME_LABEL):
+                continue
+            # "The same place" is read off the frame itself (its rings reach
+            # r each way from the centre, its axes 1.2 r the positive way) —
+            # nothing extra is stored on the object to go stale.
+            bb = old.Shape.BoundBox
+            if all(abs(a - b) <= tol for a, b in (
+                    (bb.XMin, cx - rr), (bb.YMin, cy - rr), (bb.ZMin, cz - rr),
+                    (bb.XMax, cx + FRAME_AXIS_REACH * rr))):
+                return old
+        import FreeCAD
+
+        V = FreeCAD.Vector
+        c = V(*(float(v) for v in center_mm))
+        r = float(radius_mm)
+        edges = [Part.makeCircle(r, c, V(0, 1, 0)),      # phi = 0   (x-z)
+                 Part.makeCircle(r, c, V(1, 0, 0)),      # phi = 90  (y-z)
+                 Part.makeCircle(r, c, V(0, 0, 1))]      # theta = 90 (x-y)
+        for d in (V(1, 0, 0), V(0, 1, 0), V(0, 0, 1)):
+            edges.append(Part.makeLine(c, c + d * (FRAME_AXIS_REACH * r)))
+        obj = doc.addObject("Part::Feature", FRAME_NAME)
+        obj.Label = FRAME_LABEL
+        obj.Shape = Part.makeCompound(edges)
+        if FreeCAD.GuiUp:
+            try:
+                obj.ViewObject.LineColor = (0.25, 0.25, 0.25)
+                obj.ViewObject.LineWidth = 1.0
+                obj.ViewObject.PointSize = 1.0
+            except Exception:                                # noqa: BLE001
+                pass
+        doc.recompute()
+        return obj
+    except Exception:                                        # noqa: BLE001
+        return None
 
 
 #: How see-through the boundary patches are. ⚠ NOT cosmetic: the enclosure

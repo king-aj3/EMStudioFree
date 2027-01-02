@@ -4790,6 +4790,11 @@ def write_nec(analysis, solver, path, report=None, engine=None):
                                                           engine)
     if report is not None:
         labels = _edge_labels(analysis)
+        # How many ports the deck drives at once. The parser keeps the FIRST
+        # port's input parameters only, so anything that reads the result's
+        # S11 as "the feed's match" needs to know when that is one of several
+        # (results_dialog's Dish Feed tab, 1.18.0).
+        report["excited"] = len(feeds)
         report["thin_wire"] = thin_wire_report(wires)
         report["loads"] = load_report(wires)
         report["junctions"] = junction_report(

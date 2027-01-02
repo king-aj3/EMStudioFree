@@ -913,6 +913,80 @@ def facing_planes(solid):
     return out
 
 
+#: A curved face whose tightest radius is within this many times the part's
+#: 2V/A is the part's OWN roundness, not a wall: a round rod's is exactly 1
+#: (2V/A of a rod is its radius), a wire bent into a ring or wound into a
+#: helix the same, a ball's 1.5. A tube that passes the writer's box test
+#: (diameter over four walls) has an outer radius of at least 2, and real
+#: tubes far more (12 for a 22 mm pipe with a 0.9 mm wall).
+WALL_TIGHT_RADIUS_RATIO = 2.0
+
+#: A flat face off the grid axes is a wall's face when it is wider than this
+#: many times the part's 2V/A. A square bar's faces are 2 wide (2V/A is half
+#: its side) and a hexagon rod's 1.3, so a tilted bar is not a wall; a tilted
+#: strip five times as wide as it is thick is. The same 4 the writer's box
+#: test uses (AUTO_FINE_WALL_BOX_RATIO), for the same shapes.
+WALL_FLAT_WIDTH_RATIO = 4.0
+
+#: ...and the part is a wall when such faces carry at least this share of
+#: its surface. Half: a tube's two cylinders carry nearly all of it, a
+#: bracket bent square to the grid nearly none (its bends only).
+WALL_AREA_SHARE = 0.5
+
+
+def off_axis_wall(solid, feature_mm):
+    """True if ``solid`` is a thin WALL whose thinness lies along no grid
+    axis — a tube, a cone, a dish, a tilted sheet — False if it is not, None
+    if its faces cannot be read (the caller keeps its bounding-box verdict).
+
+    WHY (2026-12-31, v1.18.0). Auto-Fine Mesh puts TWO cells across such a
+    wall: at one cell a staircased wall can leave a cell-wide hole (a hemi
+    lens's feed tube read -10.6 dBi on axis against 8.3 dBi). The writer's
+    first test was the bounding box alone (every side over four times 2V/A),
+    and that also caught three shapes that are thin by 2V/A and are NOT
+    walls: a rod that runs off the axes, a wire wound into a helix, and a
+    bracket bent square to the grid. None of them can leak — a rod is solid,
+    and the bracket's faces lie IN grid planes, where one cell holds them —
+    so the rule cost them cells for nothing. The faces tell them apart:
+
+    * a flat face square to the grid is held by the grid as it is;
+    * a curved face that curls round the part's own thickness
+      (:data:`WALL_TIGHT_RADIUS_RATIO`) is a wire's skin;
+    * a flat face off the axes no wider than the part is thick
+      (:data:`WALL_FLAT_WIDTH_RATIO`) is a tilted bar's side.
+
+    What is left is wall, and the part is one when that is at least
+    :data:`WALL_AREA_SHARE` of its surface.
+    ⚠ A flat face's width is read as its area over the longest side of its
+    bounding box: exact for a strip along an axis, up to 1.7 times over for
+    one on a space diagonal — which errs toward calling a tilted bar a wall
+    (cells), never toward missing one (the answer).
+    """
+    f = float(feature_mm or 0.0)
+    if solid is None or f <= 0.0:
+        return None
+    try:
+        total = wall = 0.0
+        for face in kernel.faces(solid):
+            a = float(kernel.area(face))
+            total += a
+            if kernel.is_plane(face):
+                n = kernel.normal_at(face, 0, 0)
+                if max(abs(n.x), abs(n.y), abs(n.z)) >= 1.0 - 1e-9:
+                    continue                    # in a grid plane
+                lo, hi = _bbox_tuple(face)
+                longest = max(hi[i] - lo[i] for i in range(3))
+                if longest > 0.0 and a / longest > WALL_FLAT_WIDTH_RATIO * f:
+                    wall += a
+            elif kernel.curvature_radius(face) > WALL_TIGHT_RADIUS_RATIO * f:
+                wall += a
+    except Exception:                                        # noqa: BLE001
+        return None
+    if total <= 0.0:
+        return None
+    return wall >= WALL_AREA_SHARE * total
+
+
 def axis_profile(solid, axis):
     """Where along ``axis`` a solid's cross-section changes: (fills, planes).
 

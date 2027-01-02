@@ -340,6 +340,29 @@ def main():
           and abs(down["aperture"] - D.efficiencies(_feed(4), 0.45)["aperture"]) < 0.003,
           "%.3f mm, %.4f" % (1e3 * down["phase_centre_m"], down["aperture"]))
 
+    # -- 10. the feed's own match, a figure of its own (v1.18.0) ------------
+    f = np.array([10.0e9, 10.2e9, 10.4e9])
+    s = np.array([0.5 + 0j, 0.0 + 0j, 0.0 - 0.5j])
+    m = [D.mismatch_efficiency(x, f, s) for x in (10.0e9, 10.2e9, 10.4e9, 10.1e9)]
+    check("10a. the feed accepts 1 - |S11|^2 of the power offered: 0.75 at "
+          "|S11| 0.5 (whatever its phase), 1 at a perfect match, and halfway "
+          "between two sweep points the mean of the two POWERS (0.875)",
+          np.allclose(m, [0.75, 1.0, 0.75, 0.875], atol=1e-12), repr(m))
+    check("10b. no match is given outside the sweep (never extrapolated), for "
+          "an empty sweep, or where the sweep holds no finite value",
+          D.mismatch_efficiency(9.9e9, f, s) is None
+          and D.mismatch_efficiency(10.5e9, f, s) is None
+          and D.mismatch_efficiency(10.2e9, [], []) is None
+          and D.mismatch_efficiency(10.1e9, f, [0.5, float("nan"), 0.5]) is None)
+    check("10c. a port reading |S11| > 1 is clamped to accepting nothing, "
+          "never a negative efficiency; an unsorted sweep reads the same",
+          D.mismatch_efficiency(10.0e9, f, [1.2, 0.0, 0.0]) == 0.0
+          and abs(D.mismatch_efficiency(10.1e9, f[::-1], s[::-1]) - 0.875) < 1e-12)
+    base = D.efficiencies(_feed(4), 0.45)
+    check("10d. the match is NOT in the pattern's figures: efficiencies() "
+          "returns no such key, so nothing can fold it into 'aperture'",
+          not any("match" in k for k in base), ", ".join(sorted(base)))
+
     if FAILURES:
         print("DISH FEED GATE FAILED (%d)" % len(FAILURES))
         return 1

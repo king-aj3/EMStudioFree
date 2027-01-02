@@ -438,6 +438,9 @@ def _deck_section(work):
     ana = horn_tpl.makeHorn()
     solver = [o for o in ana.Group
               if "Solver" in str(getattr(o, "EMStudioType", ""))][0]
+    # With Auto-Fine Mesh (v1.18.0) off: with it on the rectangular port's
+    # two planes go on the grid too, by that switch's own rule.
+    ana.AutoFineMesh = False
     deck = _deck(ana, solver, work, "horn")
     check("1n. CONTROL: the shipped horn's deck still uses the rectangular "
           "port and gets no extra grid line from this change",

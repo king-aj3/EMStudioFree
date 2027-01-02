@@ -406,7 +406,24 @@ def antenna_report(result, path, title="Antenna Analysis", geometry_png=None,
     """
     from emstudio.post.farfield import polar_spokes
 
-    f_min, s11_min = result.min_s11()
+    # ⚠ The best match is taken over the FINITE samples only. min_s11() is a
+    # raw argmin, and argmin returns the first NaN's index: ONE unusable
+    # sample (a port below its cut-off, a frequency the solver dropped) made
+    # page 1 read "Best match nan dB" and "Min VSWR nan" over a sweep whose
+    # other points were fine (open until 1.18.0; page 2 was fixed in 1.17.0).
+    # min_s11() itself is left alone: it has many callers.
+    _db = np.asarray(result.s11_db(), dtype=float)
+    _ok = np.isfinite(_db)
+    if _ok.any():
+        _i = int(np.flatnonzero(_ok)[np.argmin(_db[_ok])])
+        f_min, s11_min = float(result.freq[_i]), float(_db[_i])
+        _vs = np.asarray(result.vswr(), dtype=float)
+        _vs = _vs[np.isfinite(_vs)]
+        best_text = "{0:.2f} dB @ {1:.4f} GHz".format(s11_min, f_min / 1e9)
+        vswr_text = "{0:.2f}".format(float(_vs.min())) if _vs.size else "—"
+    else:
+        f_min, s11_min = float(result.freq[0]), float("nan")
+        best_text, vswr_text = "no usable sample in this sweep", "—"
     ff = getattr(result, "farfield", None)
     has_pol = bool(ff is not None and getattr(ff, "has_polarization", False))
     warnings, notes = _report_notes(result)
@@ -422,8 +439,8 @@ def antenna_report(result, path, title="Antenna Analysis", geometry_png=None,
             ("Prepared by", author or "—"),
             ("Solver", result.meta.get("backend", "—")),
             ("Port impedance", "{0:.0f} Ω".format(result.z0)),
-            ("Best match", "{0:.2f} dB @ {1:.4f} GHz".format(s11_min, f_min / 1e9)),
-            ("Min VSWR", "{0:.2f}".format(float(result.vswr().min()))),
+            ("Best match", best_text),
+            ("Min VSWR", vswr_text),
         ]
         res = result.resonances()
         if res:

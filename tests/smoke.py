@@ -3260,6 +3260,50 @@ def _analysis_roundtrip():
     finally:
         import shutil as _sh
         _sh.rmtree(_tmp, ignore_errors=True)
+    # ...and the guard that promise rests on is PINNED (1.18.0). FreeCAD does
+    # not deliver "Preset changed" to onChanged while a document is restored,
+    # so the open/save round trip above passes with or without the
+    # `Restoring` guard in Material.onChanged: the mutant that deleted it
+    # survived (PROJECT_MEMORY 2026-12-31). A later FreeCAD may deliver it,
+    # and then a saved model's hand-typed numbers would be replaced by its
+    # preset's on load. So the handler is called DIRECTLY, with a stand-in
+    # that is the real object in every way but its document's Restoring flag.
+    class _RestDoc(object):
+        def __init__(self, restoring):
+            self.Restoring = restoring
+
+    class _AsIf(object):
+        def __init__(self, real, restoring):
+            object.__setattr__(self, "_real", real)
+            object.__setattr__(self, "Document", _RestDoc(restoring))
+
+        def __getattr__(self, name):
+            return getattr(object.__getattribute__(self, "_real"), name)
+
+        def __setattr__(self, name, value):
+            setattr(object.__getattribute__(self, "_real"), name, value)
+
+    _cust = material.makeMaterial(doc, obj, name="Restored", category="Dielectric")
+    _cust.Preset = "PTFE (Teflon)"
+    _lib_eps = float(_cust.RelPermittivity)
+    _cust.RelPermittivity = _lib_eps + 1.25      # the user's own number
+    _cust.Priority = 10
+    _mp = _cust.Proxy
+    _mp.onChanged(_AsIf(_cust, True), "Preset")
+    assert abs(float(_cust.RelPermittivity) - (_lib_eps + 1.25)) < 1e-9, \
+        "a Preset change DURING A RESTORE overwrote a saved permittivity (%r)" % (
+            float(_cust.RelPermittivity),)
+    _mp._was_category = "Metal (PEC)"
+    _mp.onChanged(_AsIf(_cust, True), "Category")
+    assert int(_cust.Priority) == 10, \
+        "a Category change DURING A RESTORE re-seated a saved Priority (%d)" % _cust.Priority
+    # control: the same call outside a restore DOES move the number, so the
+    # two asserts above are about the guard and not about a dead handler
+    _mp.onChanged(_AsIf(_cust, False), "Preset")
+    assert abs(float(_cust.RelPermittivity) - _lib_eps) < 1e-9, \
+        "control: a Preset change outside a restore did not apply (%r)" % (
+            float(_cust.RelPermittivity),)
+    doc.removeObject(_cust.Name)
     FreeCAD.setActiveDocument(doc.Name)
     # k(T) coefficient (v0.52) exists on the material, defaults to constant k
     assert "ThermalConductivityTempCoeff" in _mat.PropertiesList \
@@ -5326,6 +5370,7 @@ def _geometry_kernel_builds_like_part():
             V(0, 0, 0), V(0, 1, 0), 360),
     }
     kinds = set()
+    curved = set()
     try:
         for name, s in shapes.items():
             for face in s.Faces:
@@ -5336,6 +5381,16 @@ def _geometry_kernel_builds_like_part():
                 assert (kind, tuple(d) if d is not None else None) == (want_kind, want_d), \
                     "{0}: surface_axis {1} != Part {2}".format(name, (kind, d), (want_kind, want_d))
                 kinds.add(kind)
+                # curvature_radius: Part's own principal curvatures at the
+                # middle of the face's parameter range, the tighter one.
+                u1, u2, v1, v2 = face.ParameterRange
+                ks = _outcome(lambda: max(abs(c) for c in face.curvatureAt(
+                    0.5 * (u1 + u2), 0.5 * (v1 + v2))))
+                want_r = (1.0 / ks[1]) if ks[0] == "ok" and ks[1] > 0.0 else float("inf")
+                assert kernel.curvature_radius(face) == want_r, \
+                    "{0}: curvature_radius {1} != Part {2}".format(
+                        name, kernel.curvature_radius(face), want_r)
+                curved.add(kernel.curvature_radius(face) < float("inf"))
             for e in s.Edges:
                 c = _outcome(lambda: getattr(e, "Curve", None))
                 want = _outcome(lambda: (tuple(c[1].Direction)
@@ -5357,6 +5412,11 @@ def _geometry_kernel_builds_like_part():
         assert {"plane", "cylinder", "cone", "torus", "sphere", "extrusion",
                 "revolution"} <= kinds, \
             "coverage shrank: surface kinds read {0}".format(sorted(kinds))
+        assert curved == {True, False}, \
+            "coverage shrank: curvature_radius read only {0}".format(curved)
+        rod = Part.makeCylinder(2, 10).Faces[0]
+        assert abs(kernel.curvature_radius(rod) - 2.0) < 1e-12, \
+            "a 2 mm rod's skin has curvature radius {0}".format(kernel.curvature_radius(rod))
         assert kernel.is_null(Part.Shape()) is True, "an empty shape is not null"
         a, b = V(1, 2, 3), V(-4.5, 7.25, 0.1)
         same_bytes(kernel.vertex(a), Part.Vertex(a), "vertex")

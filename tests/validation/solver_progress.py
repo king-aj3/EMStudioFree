@@ -137,6 +137,137 @@ def gate_primitives():
     check("a counter that restarts never drags the bar backwards",
           all(b >= a for a, b in zip(rec.vals, rec.vals[1:])), rec.vals)
 
+    # 5b. DecayProgress (2027-01-01): an openEMS run ends when its energy has
+    # decayed to EndCriteria, not at NrTS. Measured against NrTS the dialog
+    # counted down to the CAP ("an hour left", then done in minutes).
+    class Rec2(Rec):
+        def __init__(self):
+            Rec.__init__(self)
+            self.notes = []
+
+        def progress(self, done, total, note=""):
+            Rec.progress(self, done, total, note)
+            self.notes.append(note)
+
+    # ⚠ The RUNNER'S OWN reader, not a copy of its patterns: with a copy
+    # here, a pattern broken in the runner (the one review round broke both)
+    # passed this gate while every real run fell back to counting to the cap.
+    from emstudio.solvers.openems import runner as _oer
+
+    def decay(rec):
+        return _oer.fdtd_progress(rec)
+
+    def line(ts, db):
+        return ("[@ 4s] Timestep: {0} || Speed: 6.2 MC/s (1e-3 s/TS) || "
+                "Energy: ~7.62e-16 (-{1:5.2f}dB)".format(ts, db))
+
+    rec = Rec2()
+    dp = decay(rec)
+    dp("EMStudio: starting openEMS run (NrTS=100000, EndCriteria=0.0001)...")
+    dp(line(500, 0.0))                       # the pulse is still going in
+    check("before the energy falls, the fraction is step / cap and the note "
+          "says it is an upper limit",
+          len(rec.vals) == 1 and abs(rec.vals[0] - 0.0045) < 1e-9
+          and progress.is_upper_limit(rec.notes[-1])
+          and "energy 0 dB of -40 dB" in rec.notes[-1], (rec.vals, rec.notes))
+    # 1 dB per 100 steps from 3 dB at step 1000: -40 dB is met at step 4700
+    for ts in (1000, 1100, 1200, 1300, 2000):
+        dp(line(ts, 3.0 + (ts - 1000) / 100.0))
+    want = round(0.9 * 2000 / 4700.0, 4)
+    check("once it decays, the stop is projected from the measured rate "
+          "(4700 of a 100000 cap), not the cap",
+          abs(rec.vals[-1] - want) < 2e-4
+          and not progress.is_upper_limit(rec.notes[-1])
+          and "energy -13 dB of -40 dB" in rec.notes[-1],
+          (rec.vals[-1], want, rec.notes[-1]))
+    check("two readings are not a rate: the third one is",
+          progress.is_upper_limit(rec.notes[2])
+          and not progress.is_upper_limit(rec.notes[3]), rec.notes[1:4])
+    # the ring-down: the last readings fall at a tenth of the first rate
+    before = rec.vals[-1]
+    for k in range(1, 9):
+        dp(line(2000 + 100 * k, 13.0 + 0.1 * k))
+    slow_stop = dp.projected_stop(2800, 13.8)
+    check("a decay that slows is projected on the SLOWER recent rate",
+          slow_stop is not None and slow_stop > 25000, slow_stop)
+    # ⚠ The bar STEPS BACK to the longer projection. Held at its old value,
+    # the dialog's time-left (worked out from the fraction) read "about 4
+    # min" with 24 truly left (the one review round's experiment).
+    check("and the fraction follows it down, so the time left stays true",
+          abs(rec.vals[-1] - round(0.9 * 2800 / slow_stop, 4)) < 2e-4
+          and rec.vals[-1] < before and not progress.is_upper_limit(rec.notes[-1]),
+          (before, rec.vals[-1], slow_stop))
+    # a plateau after a projection: no rate, so step / cap and "upper limit"
+    # TOGETHER — never the words on a projected fraction
+    for k in range(1, 10):
+        dp(line(2800 + 100 * k, 13.8))
+    check("energy that stops falling after a projection: the cap again, and "
+          "the words say upper limit",
+          progress.is_upper_limit(rec.notes[-1])
+          and abs(rec.vals[-1] - round(0.9 * 3700 / 100000.0, 4)) < 2e-4,
+          (rec.vals[-1], rec.notes[-1]))
+    # under 3 dB the pulse may still be feeding the model: not a decay yet
+    rec = Rec2()
+    dp = decay(rec)
+    dp("EMStudio: starting openEMS run (NrTS=100000, EndCriteria=0.0001)...")
+    for k in range(6):
+        dp(line(1000 + 100 * k, 1.0 + 0.3 * k))
+    check("a fall of under 3 dB is not yet a decay, however many readings",
+          all(progress.is_upper_limit(n) for n in rec.notes), rec.notes[-1])
+    # openEMS's line exactly as captured from a run (2027-01-01), through
+    # the runner's reader: the step, the decay and the target are all read
+    rec = Rec2()
+    dp = decay(rec)
+    dp("EMStudio: starting openEMS run (NrTS=30000, EndCriteria=0.0001)...")
+    for ts, db in ((9844, "-18.31"), (10807, "-22.47"), (11877, "-27.96"),
+                   (12840, "-32.18")):
+        dp("[@       54s] Timestep:        {0} || Speed:  372.7 MC/s "
+           "(3.942e-03 s/TS) || Energy: ~3.95e-20 ({1}dB)".format(ts, db))
+    check("the runner's reader takes openEMS's real line: step, decay and "
+          "target, and projects from them",
+          not progress.is_upper_limit(rec.notes[-1])
+          and "energy -32 dB of -40 dB" in rec.notes[-1]
+          and 0.9 * 12840 / 15500 < rec.vals[-1] < 0.9 * 12840 / 13500,
+          (rec.vals[-1], rec.notes[-1]))
+    rec = Rec2()
+    dp = decay(rec)
+    dp("EMStudio: starting openEMS run (NrTS=100000, EndCriteria=0.0001)...")
+    for k in range(6):
+        dp(line(1000 + 100 * k, 10.0 - 0.5 * k))   # energy RISING again
+    check("energy that is not falling gets no projection: the cap, and "
+          "'upper limit'",
+          progress.is_upper_limit(rec.notes[-1])
+          and abs(rec.vals[-1] - 0.9 * 1500 / 100000.0) < 1e-4,
+          (rec.vals[-1], rec.notes[-1]))
+    rec = Rec2()
+    dp = decay(rec)
+    dp("EMStudio: starting openEMS run (NrTS=100000, EndCriteria=0.0001)...")
+    for ts in (1000, 1100, 1200, 1300):
+        dp(line(ts, 3.0 + (ts - 1000) / 100.0))
+    dp(line(50, 0.0))                           # a second run begins
+    check("a counter that restarts forgets the first run's decay",
+          progress.is_upper_limit(rec.notes[-1]), rec.notes[-1])
+    # energy that climbs back above the 3 dB mark is being DRIVEN again (a
+    # second pulse, a beat): the readings taken before it say nothing about
+    # the decay that follows, so the count starts over
+    rec = Rec2()
+    dp = decay(rec)
+    dp("EMStudio: starting openEMS run (NrTS=100000, EndCriteria=0.0001)...")
+    for ts, db in ((1000, 3.0), (1100, 4.0), (1200, 5.0), (1300, 1.0),
+                   (1400, 3.0), (1500, 4.0)):
+        dp(line(ts, db))
+    check("readings from before the energy rose again are not used: two "
+          "readings since are still not a rate",
+          not progress.is_upper_limit(rec.notes[2])
+          and progress.is_upper_limit(rec.notes[-1]), rec.notes[2:])
+    rec = Rec2()
+    dp = decay(rec)
+    dp("EMStudio: starting openEMS run (NrTS=3000, EndCriteria=0.0001)...")
+    for ts in (1000, 1100, 1200, 1300):
+        dp(line(ts, 3.0 + (ts - 1000) / 100.0))
+    check("a projection beyond the cap is the cap",
+          abs(rec.vals[-1] - 0.9 * 1300 / 3000.0) < 1e-4, rec.vals[-1])
+
 
 def gate_file_watcher():
     """The NEC2 mechanism: progress polled from a file, not a stream."""
@@ -190,6 +321,9 @@ def gate_file_watcher():
 
 
 # --- the WIRING: each runner must actually call the API ---------------------
+    import shutil
+
+    shutil.rmtree(d, ignore_errors=True)    # it used to leave one folder per run
 
 def gate_label():
     """The dialog label must carry all FOUR numbers AJ asked for.
@@ -225,6 +359,14 @@ def gate_label():
     check("no ETA is offered before there is evidence for one",
           "left" not in early and "elapsed" in early, early)
 
+    st.t_start = _t.time() - 300.0
+    check("an upper-limit fraction reads 'at most', never 'about'",
+          "at most 58 min left" in eta(st, 0.08, 1.0, upper=True)
+          and "about 58 min left" in eta(st, 0.08, 1.0),
+          (eta(st, 0.08, 1.0, upper=True), eta(st, 0.08, 1.0)))
+    check("the dialog asks the note whether its fraction is an upper limit",
+          "upper=_progress.is_upper_limit(note)" in src, "")
+
     check("durations are human-readable, not raw seconds",
           [ns["_clock"](x) for x in (45, 187, 7325)]
           == ["45 s", "3 min 07 s", "2 h 02 m"],
@@ -243,7 +385,8 @@ def gate_wiring():
         "nec2/runner.py": ["progress.FileWatcher", "progress.report"],
         "elmer/runner.py": ["progress.report"],
         "elmer/runner3d.py": ["progress.report"],
-        "openems/runner.py": ["progress.StreamProgress", "progress.report"],
+        "openems/runner.py": ["cb = fdtd_progress(line_callback)",
+                              "return progress.DecayProgress(", "progress.report"],
         "palace/runner.py": ["progress.report"],
     }
     for rel, needles in sorted(wired.items()):

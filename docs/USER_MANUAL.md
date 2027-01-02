@@ -263,7 +263,12 @@ Requires openEMS (see README for the one-time build).
    **To leave a part out of a run** — to tune a probe without the patch and
    reflector around it, say — select it and use **Leave Out of Simulation**
    (the same click again puts it back). The run's notes name what was left
-   out. Hiding a part does not leave it out: EMStudio solves whatever has a
+   out, and **the 3-D view shows it: a left-out part is drawn grey,
+   see-through and with dashed edges** (v1.18.0), and gets its own colour
+   back when you put it back in; one Undo takes back both. How see-through
+   it is drawn is yours to set: **Analysis ▸ Left-Out Parts' Look…** (20 to
+   90 per cent, 60 unless you change it). Hiding a part does
+   not leave it out: EMStudio solves whatever has a
    material, visible or not. FreeCAD's own Suppress is honoured (a Body with
    every feature suppressed is left out and named). Do not set a part to air
    to switch it off: it still sets the size of the model.
@@ -315,6 +320,79 @@ in RAM falls back to the pre-v1.14.0 mesh with a NOTE. ⚠ One cell across a
 metal wall is a deliberate choice (fields inside metal are zero; it is what
 makes the wall present): a small curved metal STL part is meshed coarser than
 before v1.14.0 (a 1 mm solid wire: 2 cells across, was 6).
+
+**Auto-Fine Mesh (openEMS, v1.18.0).** The analysis has an `AutoFineMesh`
+switch, **on for every new analysis**. It adds grid lines in the three places
+where one cell, or a cell sized for air, was measured to give a wrong answer
+that still looked plausible:
+
+- **A thin metal wall that is curved or slanted** (a tube, a cone, a tilted
+  sheet) gets **two cells across the wall**. At one cell such a wall is drawn
+  as a staircase one point thick, and the staircase has holes: the wall leaks.
+  Measured on a forum user's lens feed (a 22 mm pipe with a 0.9 mm wall, at
+  10.5 GHz, MeshResolution 20): without it the pattern had a null on its own
+  axis (-10.6 dBi, dish efficiency 14 %); with it 8.28 dBi and 74.6 %, against
+  8.30 dBi and 74.5 % at MeshResolution 40 - and the run was shorter (164 s
+  against 333 s), because the leaking model rings for longer. A flat plate
+  lying in a grid plane, and a solid rod along a grid axis, keep one cell:
+  they cannot leak. Nor can three other shapes that are thin by the same
+  measure, and they keep one cell too: a rod lying off the grid axes and a
+  wire wound into a helix (solid metal, whichever way it points), and a
+  bracket or a waveguide body whose flat faces lie in grid planes (the next
+  rule puts those faces on the grid). The mesher tells them apart by the
+  part's own faces: a wall's are wide and gently curved or tilted, a wire's
+  curl round its own thickness. A part with no faces to read (an imported
+  STL mesh) is judged by its bounding box alone, which errs toward refining.
+- **The flat walls inside an irregular metal solid go on the grid.** openEMS
+  lays grid lines round a box by itself, but a part cut from one block (a
+  waveguide body, a cavity, a bracket) is written as a polyhedron and gets
+  lines on its bounding box only. Its INNER walls then fall wherever the grid
+  happens to be, up to half a cell off, and the answer does not settle as
+  MeshResolution rises. Measured on a coax probe in a WR-90 guide cut from one
+  block, frequency of best match: 10.88 GHz at MeshResolution 20 and still
+  10.98 GHz at 80 without these lines; 11.40 GHz at 20 with them, and 11.26,
+  11.44 and 11.30 GHz at 30, 40 and 60. Lines only: no cell is made finer.
+- **A small metal part** (a post, a tab, a stub: under about eight cells in
+  its longest direction) gets **two cells across its smallest width**, the
+  sampling floor for a feature. A long thin part (a rod, a whip) is refined at
+  its two ends only; a flat strip keeps one cell through its thickness; and a
+  conductor that a lumped port or load sits on keeps its grid, because the
+  element's read-out was measured there. (No separate measurement stands
+  behind this rule: on the probe above its effect is inside the scatter.)
+- **Inside a dielectric** the cell shrinks by the square root of its
+  permittivity (times its permeability), so MeshResolution is cells per
+  wavelength **in the material**, not only in air; and a box-shaped part it
+  refines gets a grid line on each face. Measured against transmission-line
+  theory on a slab in WR-90, drawn as a plain box: at permittivity 9.8 its
+  three resonances were +0.61, -0.24 and -1.33 % off without it and within
+  0.15-0.34 % with it; at 2.7, +1.47 and +1.22 % without, 0.12-0.22 % with.
+  Two errors are being removed there. Under 7 cells per wavelength in the
+  ceramic puts the resonances 1.3-3.1 % low; and a box dielectric had no grid
+  line on its faces, so it was solved a fraction of a cell too long or short,
+  an error that did not shrink as MeshResolution rose (still +0.5 % at 60).
+  A face in the plane of a metal box's face, or a hair from another part's,
+  gets no line of its own.
+
+**What it costs.** More cells and a shorter timestep wherever a rule applies:
+the 2.4 GHz patch template goes from 44,733 to 54,653 cells, and a dielectric that fills the
+domain's cross-section at permittivity 9.8 costs about 40 times the work (the
+same as reaching that accuracy by MeshResolution alone). The run prints its
+grid before it starts, as always. With the switch on, a rectangular
+waveguide port's two planes are put on the grid (the round port's always
+were), and a port plane a hair from a metal edge is refused in words rather
+than run with a sliver of a cell.
+
+**Two kinds of model keep the earlier mesher whatever the switch says.** A
+model in microstrip mode (an MSL port, `MicrostripMeshMode` Auto) has its own
+trace-aware grid, and a model holding a lumped load has a stability guard and
+a read-out that were measured on the earlier grid; on both, the new rules
+were measured to make calibrated results worse, so they are not applied.
+
+**A model saved before v1.18.0 starts with the switch off**, so it keeps the
+grid its results were computed on. If the rules would change its grid, the
+run prints one NOTE naming the parts (the pipe, the pin, the dielectric) and
+how to turn the switch on: select the analysis and set `AutoFineMesh` to
+true. Turning it off on a new analysis gives the pre-v1.18.0 grid.
 
 **Air gaps between facing metal faces (openEMS, v1.16.3).** Where two flat
 metal faces look at each other across air — an air-spaced patch over its
@@ -941,6 +1019,16 @@ illuminate a parabolic dish.
   best, and **where to put the dish's focus**: the feed's phase centre, as a
   distance along the feed axis and, for an openEMS run on a named axis, as a
   point in the model's own coordinates.
+- **The feed's match is shown as a figure of its own** (v1.18.0): a fourth
+  curve, *aperture × the feed's match*, and a sentence giving the share of
+  the offered power the feed reflects and takes in at this frequency
+  (1 − |S11|², from the run's own sweep; with other ports in the model some
+  of what it takes in leaves by them, and the sentence says so). ⚠ The three figures above describe the **pattern** and do
+  not include the match: a pattern does not change when the match does, and
+  "aperture efficiency" has no mismatch in it in any textbook. Read the tab
+  at the frequency the feed is matched at, or read the fourth curve. If the
+  sweep does not reach the pattern's frequency, no match is shown rather
+  than a guessed one.
 
 The pattern must cover the whole sphere: a NEC-2 run over a ground plane has
 no lower half, and the tab says so instead of guessing one. If the feed's
@@ -970,10 +1058,20 @@ Every results window offers two levels of 3-D:
 
 - **Pattern 3D tab** — the classic gain balloon, colored by dBi. Drag to rotate,
   right-drag or scroll to zoom; every tab also has the matplotlib toolbar for
-  pan/zoom/save.
+  pan/zoom/save. Since v1.18.0 it is drawn smooth and lit, with the three
+  principal planes as rings (phi = 0 red, phi = 90 green, theta = 90 blue), the
+  axes, and the peak named on the colour bar. ⚠ The smoothness is drawing
+  only: the surface is interpolated (in power) between the solver's pattern
+  samples, every one of which is on it unchanged, and every number the
+  window prints is read from the solver's samples, never from the picture.
+  The analysed model's edges are drawn over the balloon, like an X-ray, at
+  the size they have inside the balloon in the 3-D view; a model of more
+  than 600 edges is left out of the picture.
 - **Show in 3D View** — puts the results into FreeCAD's own 3-D viewport *next to
   your geometry*, with full native rotate/zoom/pan/tilt navigation: the gain
-  balloon, the wire path colored by current magnitude, and the near-field |E|
+  balloon (since v1.18.0 with a **Pattern frame** object beside it — the
+  three principal rings at the peak's radius and the axes; hide or delete it
+  like any other object), the wire path colored by current magnitude, and the near-field |E|
   plane. Each arrives as a colored surface object in the model tree; select it to
   adjust the color scale in its view properties, toggle visibility with the
   spacebar, or delete it. Because they are ordinary document objects, one camera
@@ -2831,6 +2929,28 @@ you back out; it also says that progress is a live percentage with an ETA and
 that Cancel works, because "how long is this?" and "can I stop it?" are the
 same question asked twice.
 
+**openEMS: what "time left" means (v1.18.0).** An openEMS run does not end at
+a fixed number of steps: it ends when the field energy has decayed to the
+solver's end criterion (−40 dB unless you changed it). While the excitation
+pulse is still going in there is no decay to measure, so the figure is the
+time to the step limit and reads **"at most … left"**, with the label ending
+"stops earlier once the energy has decayed". Once the energy is falling, the
+stop is projected from the measured decay rate and the figure reads
+**"about … left"**; the label shows the decay itself ("energy -23 dB of
+-40 dB"). A model that rings for a long time (a high-Q resonator) decays
+slowly, and the figure is long because the run will be. Until v1.18.0 the
+figure always counted down to the step limit, so a well-matched antenna read
+"an hour left" and finished in minutes.
+
+**The solver time limit (v1.18.0).** A run is stopped when it has gone on
+longer than the limit in **Setup ▸ Solver Setup** ("Stop a solver after …
+hours"): 24 hours unless you change it, and 0 ("never") for no limit. The
+same limit applies to openEMS, NEC-2, Palace, Elmer and FastHenry; the CFD
+runs keep their own. A run stopped at the limit is lost, so set it longer
+than your longest run. Cancel stops a run at any time. (Until v1.18.0 the
+limits were fixed and hidden: 4 hours for openEMS and NEC-2, 1 hour for the
+others.)
+
 **Enter typed in an input does not press a sweep or solve button** in the
 System Matching Designer, the Array Designer, RF Direction Finding, or the
 Conjugate Heat Transfer, Wind Loading and Convection dialogs (the Convection
@@ -2958,9 +3078,11 @@ WSL route that depends on the exit code `wsl.exe` passes on, which is not
 measured.
 
 **Time limits.** Every solver run also has a wall-clock limit, after which it
-is stopped and the error says so: 4 hours for each NEC-2 run (sweep, pattern
-pass, a designer's run) and for openEMS, 1 hour for an Elmer or Palace solve
-and for FastHenry, 10–15 minutes for meshing. NEC-2 prints nothing while it
+is stopped and the error says so: the solver time limit for each NEC-2 run
+(sweep, pattern pass, a designer's run), openEMS, Elmer, Palace and FastHenry
+(24 hours unless you change it in Solver Setup; see "The solver time limit"
+above — until v1.18.0 these were fixed at 4 hours and 1 hour), and 10–15
+minutes for meshing. NEC-2 prints nothing while it
 works, and until the release after v1.14.0 its limit could never fire. When a
 NEC-2 run fails, the error ends with the last lines of its output file (for
 Run Solver's sweep, `case.out`), because nec2c writes the reason there and

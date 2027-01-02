@@ -39,11 +39,11 @@ import os
 from emstudio.meshing import gmsh_box, gmsh_brep, gmsh_coax
 from emstudio.setup import solvers as solver_setup
 from emstudio.solvers import progress
-from emstudio.solvers.base import SolverError, SolverJob, make_workdir
+from emstudio.solvers.base import SOLVE_LIMIT, SolverError, SolverJob, make_workdir
 
 from . import parser, writer
 
-_SOLVE_TIMEOUT_S = 3600
+_SOLVE_TIMEOUT_S = SOLVE_LIMIT   # the user's limit (was a fixed 1 h)
 _C0 = 299792458.0
 
 
@@ -395,6 +395,48 @@ def _solve_excitations(info, workdir, build_cfg, ports, line_callback,
     return freqs, smat, farfields
 
 
+#: |Snn| above this is not a match, it is a port with no travelling mode. A
+#: passive guide cannot reflect more than it is offered; +0.5 dB leaves room
+#: for a coarse mesh's error on a port that IS carrying its mode (the
+#: shipped guides read within 0.1 dB of 0 dB or below).
+_NO_MODE_S_DB = 0.5
+
+
+def _no_mode_warning(result, freqs, smat):
+    """Say so when a WAVE port reads |Snn| > 1: below its mode's cut-off.
+
+    WHY (open since 2026-12-29, closed in 1.18.0). Palace normalises a wave
+    port by its mode, and below the mode's cut-off there is no travelling
+    mode to normalise by: a 20.2 mm pipe (TE11 cut-off 8.70 GHz) read |S11|
+    = +46 to +59 dB from 8.0 to 8.7 GHz, then -34 dB at 8.8. Nothing said
+    so, and Best match, VSWR and the Smith chart took those samples as
+    real. The samples are KEPT — |S21| below cut-off is a true figure and a
+    gate reads it — and the run now carries the sentence that says which of
+    its numbers are not a match. Lumped ports (the coax) are not touched.
+    """
+    import numpy as _np
+
+    f = _np.asarray(freqs, dtype=float)
+    lines = []
+    for (to_p, from_p), col in sorted(smat.items()):
+        if to_p != from_p:
+            continue
+        mag = _np.abs(_np.asarray(col, dtype=complex))
+        bad = _np.isfinite(mag) & (mag > 10.0 ** (_NO_MODE_S_DB / 20.0))
+        if bad.any() and bad.size == f.size:
+            lines.append(
+                "port {0} reads |S{0}{0}| above 0 dB at {1} of {2} frequencies "
+                "({3:.4g} to {4:.4g} GHz): the port's mode does not travel "
+                "there (below its cut-off), so S{0}{0}, VSWR and the input "
+                "impedance at those frequencies are not a match. The "
+                "transmission figures are still meaningful.".format(
+                    to_p, int(bad.sum()), f.size,
+                    f[bad].min() / 1e9, f[bad].max() / 1e9))
+    if lines:
+        result.meta["warnings"] = list(result.meta.get("warnings") or []) + lines
+    return lines
+
+
 def run_waveguide(size_mm, axis=2, f1_ghz=8.0, f2_ghz=12.0, step_ghz=0.5, order=3,
                   eps_r=1.0, mu_r=1.0, loss_tan=0.0, elem_mm=None, workdir=None,
                   line_callback=None, fast_sweep=False, adaptive_tol=1.0e-3,
@@ -457,6 +499,7 @@ def run_waveguide(size_mm, axis=2, f1_ghz=8.0, f2_ghz=12.0, step_ghz=0.5, order=
         "analysis_type": "driven",
     })
     result.s_others = {k: np.array(v) for k, v in smat.items() if k != (1, 1)}
+    _no_mode_warning(result, freqs, smat)
     _attach_farfields(result, farfields, line_callback)
     result.save_csv(os.path.join(workdir, "port_1.csv"))
     return result
@@ -551,6 +594,7 @@ def run_waveguide_brep(brep_path, axis, bbox_mm, f1_ghz=8.0, f2_ghz=12.0,
         "analysis_type": "driven_brep",
     })
     result.s_others = {k: np.array(v) for k, v in smat.items() if k != (1, 1)}
+    _no_mode_warning(result, freqs, smat)
     _attach_farfields(result, farfields, line_callback)
     result.save_csv(os.path.join(workdir, "port_1.csv"))
     return result

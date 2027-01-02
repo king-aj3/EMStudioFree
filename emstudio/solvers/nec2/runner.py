@@ -172,6 +172,8 @@ def run(analysis, solver, workdir=None, line_callback=None):
     result.meta.update(
         {"workdir": workdir, "duration_s": job.duration_s, "analysis": analysis.Label}
     )
+    if deck_report.get("excited"):
+        result.meta["excited_ports"] = int(deck_report["excited"])
     if deck_report.get("thin_wire"):
         result.meta["thin_wire"] = deck_report["thin_wire"]
     notes = []

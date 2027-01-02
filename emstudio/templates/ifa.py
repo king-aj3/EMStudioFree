@@ -128,6 +128,9 @@ def _build(doc, d, label):
     #     mesh 30 -> Zin  49.13 -  0.77j   S11 -38.64 dB   2.4524 GHz (200000 steps)
     #     mesh 40 -> Zin  49.28 +  0.45j   S11 -41.40 dB   2.4573 GHz
     #     mesh 60 -> Zin  53.49 +  1.49j   S11 -28.71 dB   2.4229 GHz  <- chosen
+    #     mesh 60 -> Zin  52.70 +  0.50j   S11 -31.32 dB   2.4377 GHz  (v1.18.0,
+    #                Auto-Fine Mesh on, as a new analysis has it: 1.47 M cells
+    #                against 0.66 M, 62 s against 26 s)
     #     mesh100 -> Zin  53.42 +  2.06j   S11 -28.28 dB   2.4278 GHz
     # 60 is the cheapest value that agrees with the mesh-100 run in BOTH
     # resonance and impedance (26 s against 156 s). 40 matches best but sits

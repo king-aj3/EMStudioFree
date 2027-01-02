@@ -2555,6 +2555,16 @@ class ElementDesignerDialog(QtWidgets.QDialog):
         # the closed document twice (nec2.run's pattern deck, then this
         # dialog's own), each a ReferenceError "deleted object" (measured,
         # 0.21.2). on_cancel_done waits for the worker to end.
+        # ⚠ The pre-run port check, as Run Solver makes it (run_solver_gui).
+        # Verify built its model and ran it without asking until 1.18.0: the
+        # check was written for "before the run" and this was a run it never
+        # saw. Our own designs read "no findings" (measured on the shipped
+        # patch, n78 patch, IFA, PIFA), so this changes nothing today; it is
+        # here for the design that one day puts a port end in metal. True at
+        # once for a NEC-2 verify.
+        if not run_gui.confirm_ports(self, ana, solver):
+            self._close_verify_doc()
+            return
         # A live full-wave verify — openEMS on a patch is minutes, not seconds.
         if not run_gui.confirm_solve_work(
                 self, "element_verify", 1000.0,

@@ -94,6 +94,7 @@ FAST = {
     "thermal": None,
     "touchstone_export": None,
     "two_port_excitation": None,
+    "auto_fine_mesh": None,
     "n_port_smatrix": None,
     "wind_transient": None,
     "ui_attr_collisions": None,
@@ -141,6 +142,7 @@ SOLVER = [
     "team7_elmer", "two_port_openems", "two_port_palace", "waveguide_palace",
     "waveguide_port_openems", "circ_waveguide_port_openems",
     "coax_probe_waveguide_openems",
+    "auto_fine_openems",
     "leave_out_openems",
     "whitney3d_elmer",
     "wire_current_sharing", "wire_fasthenry", "wire_from_solid",
@@ -224,6 +226,7 @@ SOLVER_REQS = {
     "waveguide_port_openems": "openems_python",
     "circ_waveguide_port_openems": "openems_python",
     "coax_probe_waveguide_openems": "openems_python",
+    "auto_fine_openems": "openems_python",
     # ⚠ These five were tiered SOLVER but never declared a backend, so on a box
     # without the solver they returned 0 from their own skip branch and the
     # battery printed "ok". A gate that reports a pass it did not earn is worse
@@ -470,6 +473,7 @@ NEEDS_FREECAD = {
     "circ_waveguide_port_openems",
     # Tutorial 43's blocks, built and solved four times: FreeCAD throughout.
     "coax_probe_waveguide_openems",
+    "auto_fine_openems",
     # Leave Out of Simulation, FreeCAD's Suppress, idle air and the port
     # fix, at the deck: documents and PartDesign bodies, nothing solved (no
     # openEMS needed — in this tier only because it needs FreeCAD).

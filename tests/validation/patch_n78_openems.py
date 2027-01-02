@@ -40,10 +40,11 @@ have meant comparing different antennas.
 
 MEASURED, AND THE ONE RESULT WORTH READING TWICE
 ------------------------------------------------
-On the reference box the synthesized n78 patch matches to **-10.71 dB at
-3.3950 GHz**. The SAME synthesis at 2.4 GHz (``patch_auto_openems``) matches to
-**-10.71 dB at 2.3328 GHz** — the same depth to two decimals, and the same
--3 % resonance offset. That is not a coincidence and it is not a solver fault:
+On the reference box the synthesized n78 patch matches to **-10.57 dB at
+3.4020 GHz**. The SAME synthesis at 2.4 GHz (``patch_auto_openems``) matches to
+**-10.70 dB at 2.3424 GHz** — the same depth to about a tenth of a dB, and the
+same -3 % resonance offset. (v1.18.0, Auto-Fine Mesh on as a new analysis has
+it; on the v1.17.0 grid both read -10.71 dB, at 3.3950 and 2.3328 GHz.) That is not a coincidence and it is not a solver fault:
 the two-slot edge resistance the feed offset is derived from barely moves
 between the two designs (282.25 ohm at 2.4 GHz, 280.79 ohm at 3.5 GHz, 0.5 %
 apart), so the synthesizer commits the SAME proportional feed-placement error

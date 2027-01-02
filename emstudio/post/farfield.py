@@ -13,6 +13,8 @@ Qt-free and FreeCAD-free: usable from solver decks and plain pytest.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 # Gain floor used for pattern nulls (NEC2 prints -999.99 dB at exact nulls).
@@ -67,6 +69,90 @@ def pattern_quantity(ff):
         return "Directivity" if eta is not None and float(eta) != float(eta) else "Gain"
     except (TypeError, ValueError):
         return "Gain"                   # an unreadable mark is no evidence either way
+
+
+#: The angular step a 3-D pattern is DRAWN on. A solver's own grid is
+#: usually 5 degrees, and a balloon built straight from it shows every patch
+#: as a facet — the one thing that made our 3-D pictures look cruder than a
+#: commercial tool's on the very same data (a forum user set the two side by
+#: side, 2027-01-01). 2.5 gives four drawn patches per solver patch: the
+#: facets go, and a full sphere is still only 73 x 145 points, cheap enough
+#: to rebuild as a frequency slider is dragged.
+DRAW_STEP_DEG = 2.5
+
+#: The fewest phi columns a pattern must have before its phi is refined.
+#: Eight is a column every 45 degrees: below that the "pattern" is a
+#: handful of principal cuts, and the space between them is not known.
+FINE_MIN_PHI = 8
+
+
+def fine_pattern(ff, step_deg=DRAW_STEP_DEG):
+    """``(theta_deg, phi_deg, gain_dbi)`` of ``ff`` on a grid no coarser
+    than ``step_deg`` — for DRAWING only.
+
+    ⚠ Nothing is computed from this: peak gain, beamwidths and every number
+    a dialog prints are read from the solver's own samples. Interpolating
+    adds no information; it only stops the picture showing the sampling.
+
+    Interpolated in linear POWER, not in dB: halfway between 0 dBi and a
+    -40 dBi null the truth is near -3 dBi, and the mean of the two dB values
+    (-20) would draw every null twice as wide as it is. Phi wraps when the
+    solver's cut closes the circle, so the seam is as smooth as anywhere
+    else, and the closing column (phi0 + 360) is ADDED so a drawn surface
+    has no slit. A grid already as fine as asked is returned as it is.
+    """
+    return fine_grid(ff.theta, ff.phi, ff.gain, step_deg)
+
+
+def fine_grid(theta_deg, phi_deg, gain_dbi, step_deg=DRAW_STEP_DEG):
+    """:func:`fine_pattern` on bare arrays (the balloon writer has already
+    replaced a pattern's NaNs by the time it asks)."""
+    theta = np.asarray(theta_deg, dtype=float)
+    phi = np.asarray(phi_deg, dtype=float)
+    gain = np.asarray(gain_dbi, dtype=float)
+    if theta.size < 2 or phi.size < 2:
+        return theta, phi, gain
+    power = 10.0 ** (gain / 10.0)
+    steps = np.diff(phi)
+    dphi = float(np.median(steps))
+    span = float(phi[-1] - phi[0])
+    # ⚠ THREE KINDS OF PHI LIST ARE LEFT EXACTLY AS THEY CAME (review,
+    # 2027-01-01). (1) An uneven one: "the step" has no meaning, and a
+    # resample changed the spacing the balloon writer reads to decide
+    # whether the cut closes — a list ending at 355 gained a slit. (2) One
+    # that does not ascend. (3) Fewer than FINE_MIN_PHI columns: two or four
+    # principal cuts interpolated round the circle draw a smooth, closed,
+    # entirely invented pattern between them.
+    even = steps.size > 0 and dphi > 0.0 and \
+        float(np.max(np.abs(steps - dphi))) < 1e-6
+    refine_phi = even and phi.size >= FINE_MIN_PHI
+    wraps = abs(span + dphi - 360.0) < 1e-6        # 0..355: the circle, open
+    closed = abs(span - 360.0) < 1e-6              # 0..360: already closed
+    if refine_phi and (dphi > step_deg + 1e-9 or wraps):
+        n = max(1, int(math.ceil(dphi / step_deg)))
+        end = phi[0] + 360.0 if (wraps or closed) else phi[-1]
+        count = int(round((end - phi[0]) / (dphi / n))) + 1
+        new_phi = np.linspace(phi[0], end, count)
+        if wraps or closed:
+            src = phi[:-1] if closed else phi
+            rows = power[:, :-1] if closed else power
+            power = np.vstack([np.interp(new_phi, src, row, period=360.0)
+                               for row in rows])
+        else:
+            power = np.vstack([np.interp(new_phi, phi, row) for row in power])
+        phi = new_phi
+    tsteps = np.diff(theta)
+    dth = float(np.median(tsteps))
+    if dth > step_deg + 1e-9 and float(np.max(np.abs(tsteps - dth))) < 1e-6:
+        n = int(math.ceil(dth / step_deg))
+        count = int(round((theta[-1] - theta[0]) / (dth / n))) + 1
+        new_theta = np.linspace(theta[0], theta[-1], count)
+        power = np.vstack([np.interp(new_theta, theta, col)
+                           for col in power.T]).T
+        theta = new_theta
+    with np.errstate(divide="ignore"):
+        out = 10.0 * np.log10(power)
+    return theta, phi, np.clip(out, GAIN_FLOOR_DBI, None)
 
 
 class FarFieldResult:

@@ -164,6 +164,163 @@ def main():
     check("default centre is still the origin (unchanged behaviour)",
           np.allclose(_points(p), pts))
 
+    # ------------------------------------------- the fine DRAWING grid (1.18.0)
+    # A 3-D view shows a 5-degree solver grid as facets. Callers that draw
+    # pass step_deg; the file then holds interpolated points, and these are
+    # the properties that keep an interpolated picture honest.
+    from emstudio.post import farfield as FF
+
+    step = FF.DRAW_STEP_DEG
+    pf = vtk_out.write_pattern_vtu(ff, os.path.join(tmp, "pattern_fine.vtu"),
+                                   radius_mm=100.0, floor_db=-30.0, step_deg=step)
+    ptsf = _points(pf)
+    gf = _point_data(pf)["Gain_dBi"]
+    fth, fph, fg = FF.fine_pattern(ff, step)
+    check("fine grid: the drawn balloon has more points than the solver's grid, on a grid "
+          "no coarser than DRAW_STEP_DEG in both angles",
+          ptsf.shape[0] == fth.size * fph.size > nt * npn
+          and np.max(np.diff(fth)) <= step + 1e-9 and np.max(np.diff(fph)) <= step + 1e-9,
+          "{0} x {1} against {2} x {3}".format(fth.size, fph.size, nt, npn))
+    check("fine grid: the solver's own samples are IN it, unchanged (interpolation adds "
+          "points between them and moves none)",
+          all(np.any(np.abs(fth - t) < 1e-9) for t in ff.theta)
+          and np.allclose(fg[np.ix_([int(np.argmin(np.abs(fth - t))) for t in ff.theta],
+                                    [int(np.argmin(np.abs(fph - q))) for q in ff.phi])],
+                          np.clip(ff.gain, FF.GAIN_FLOOR_DBI, None), atol=1e-9))
+    check("fine grid: nothing drawn is above the solver's peak or below its lowest sample "
+          "(no overshoot: a picture must not show gain that was never computed)",
+          gf.max() <= ff.gain.max() + 1e-3 and gf.min() >= max(ff.gain.min(), FF.GAIN_FLOOR_DBI) - 1e-3,
+          "{0:.4f}..{1:.4f} against {2:.4f}..{3:.4f}".format(gf.min(), gf.max(),
+                                                           ff.gain.min(), ff.gain.max()))
+    rf = np.linalg.norm(ptsf, axis=1)
+    check("fine grid: the radius law holds on the fine gains, point by point",
+          np.allclose(rf, 100.0 * np.clip((gf - (gf.max() - 30.0)) / 30.0, 0.0, 1.0), atol=2e-3))
+    check("fine grid: the balloon closes in phi — the added last column (phi0 + 360) lies "
+          "on the first, so there is no slit",
+          abs(fph[-1] - fph[0] - 360.0) < 1e-9
+          and np.allclose(ptsf.reshape(fth.size, fph.size, 3)[:, 0],
+                          ptsf.reshape(fth.size, fph.size, 3)[:, -1], atol=1e-3))
+    # power, not dB: halfway between 0 dBi and a -40 dBi null is -3 dBi
+    # (along theta; eight phi columns, the fewest that are refined at all)
+    ph8 = np.arange(0.0, 360.0, 45.0)
+    half = FF.fine_grid([0.0, 10.0], ph8, np.vstack([np.zeros(8), np.full(8, -40.0)]), 5.0)
+    mid = float(half[2][1, 0])
+    check("fine grid: interpolated in POWER — halfway between 0 and -40 dBi is -3.01 dBi, "
+          "not the -20 the mean of the dB values would draw",
+          half[0].size == 3 and abs(mid - 10.0 * np.log10(0.5 * (1.0 + 1e-4))) < 1e-9,
+          "{0:.3f} dBi".format(mid))
+
+    # -- a pattern that VARIES IN PHI (the lobe above peaks on the axis, so it
+    # has no phi variation at all: a mutant review, 2027-01-01, dropped the
+    # wrap, took the nearest sample, and repaired NaNs after interpolating,
+    # and the checks above passed every one)
+    side = _pattern(peak_theta=90.0, peak_phi=357.5 - 2.5)       # peak AT the seam's last column
+    sth, sph, sg = FF.fine_pattern(side, step)
+    exact = _pattern(peak_theta=90.0, peak_phi=355.0, step=step)  # the same lobe, sampled finely
+    err = np.abs(10.0 ** (sg[:, :-1] / 10.0) - 10.0 ** (exact.gain / 10.0))
+    k = int(np.argmin(np.abs(sth - 90.0)))
+    check("fine grid, a lobe on the phi seam: the interpolated surface follows the true lobe "
+          "(worst error under 3 % of the peak power — a nearest-sample 'interpolation' is "
+          "about 7 % out) and is CONTINUOUS through the seam (the wrap is used)",
+          err.max() < 0.03 * 10.0 and abs(sg[k, -1] - sg[k, 0]) < 1e-9
+          and abs(sg[k, -2] - 0.5 * (10 * np.log10(0.5 * (10 ** (side.gain[18, -1] / 10)
+                                                          + 10 ** (side.gain[18, 0] / 10))))
+                  - 0.5 * sg[k, -2]) < 1e-6,
+          "worst power error {0:.3f} of 10".format(float(err.max())))
+    between = 0.5 * (10.0 ** (side.gain[18, -1] / 10.0) + 10.0 ** (side.gain[18, 0] / 10.0))
+    check("fine grid: the point halfway across the seam (357.5 deg) is the mean of the LAST "
+          "and the FIRST column's powers — not the last column held flat",
+          abs(10.0 ** (sg[k, -2] / 10.0) - between) < 1e-9 * between,
+          "{0:.6f} against {1:.6f}".format(10.0 ** (sg[k, -2] / 10.0), between))
+    holed = np.array(side.gain)
+    holed[18, 10] = np.nan
+    ph_nan = vtk_out.write_pattern_vtu(
+        type("F", (), {"theta": side.theta, "phi": side.phi, "gain": holed,
+                       "freq": side.freq})(), os.path.join(tmp, "nan.vtu"), step_deg=step)
+    g_nan = _point_data(ph_nan)["Gain_dBi"]
+    check("fine grid: ONE NaN in the solver's pattern costs one sample, not every point "
+          "interpolated from it (repaired BEFORE the fine grid is made)",
+          np.all(np.isfinite(g_nan)) and np.all(np.isfinite(_points(ph_nan))))
+    deep = np.array(side.gain)
+    deep[:, :] = np.where(deep < -20.0, -300.0, deep)
+    check("fine grid: the drawn gain never falls below the pattern's own floor "
+          "(GAIN_FLOOR_DBI), however deep a null is between two samples",
+          FF.fine_grid(side.theta, side.phi, deep, step)[2].min() >= FF.GAIN_FLOOR_DBI)
+    # an OPEN cut stays open, and few or uneven cuts are left as they came
+    quarter = FF.fine_grid(side.theta, np.arange(0.0, 90.1, 5.0), side.gain[:, :19], step)
+    check("fine grid: a cut that spans 0..90 deg is refined but NOT closed into a circle",
+          abs(quarter[1][0]) < 1e-9 and abs(quarter[1][-1] - 90.0) < 1e-9
+          and quarter[1].size == 37)
+    four = FF.fine_grid(side.theta, [0.0, 90.0, 180.0, 270.0], side.gain[:, ::18], step)
+    uneven_phi = np.array([0.0, 5.0, 10.0, 20.0, 40.0, 80.0, 160.0, 320.0, 355.0])
+    uneven = FF.fine_grid(side.theta, uneven_phi, side.gain[:, :9], step)
+    check("fine grid: four principal cuts, and an uneven phi list, keep their phi columns "
+          "exactly (nothing is invented between cuts; the writer's own closing test still "
+          "sees the list it always saw)",
+          four[1].size == 4 and np.allclose(four[1], [0.0, 90.0, 180.0, 270.0])
+          and uneven[1].size == uneven_phi.size and np.allclose(uneven[1], uneven_phi),
+          "{0} and {1} columns".format(four[1].size, uneven[1].size))
+    tf, _, _ = _cells(pf)
+    check("fine grid: exactly two triangles per drawn patch — no doubled cells on the seam",
+          tf.size == 2 * (fth.size - 1) * (fph.size - 1),
+          "{0} vs {1}".format(tf.size, 2 * (fth.size - 1) * (fph.size - 1)))
+
+    # -- the frame's geometry (plain numbers; the FreeCAD object is gui_smoke's)
+    wires = vtk_out.pattern_frame_wires((10.0, -20.0, 30.0), 50.0)
+    cen = np.array([10.0, -20.0, 30.0])
+    rings = [np.asarray(w) for kind, _n, w in wires if kind == "ring"]
+    axes = [np.asarray(w) for kind, _n, w in wires if kind == "axis"]
+    check("the frame: three closed rings AT the balloon's radius about its centre, each in "
+          "one principal plane, and three axes from the centre to FRAME_AXIS_REACH radii",
+          len(rings) == 3 and len(axes) == 3
+          and all(np.allclose(np.linalg.norm(r - cen, axis=1), 50.0) and np.allclose(r[0], r[-1])
+                  for r in rings)
+          and [int(np.argmin(np.ptp(r, axis=0))) for r in rings] == [1, 0, 2]
+          and all(np.allclose(a[0], cen)
+                  and abs(np.linalg.norm(a[1] - cen) - vtk_out.FRAME_AXIS_REACH * 50.0) < 1e-9
+                  for a in axes))
+
+    # -- the results window's picture is drawn from the FINE grid (matplotlib
+    # without a display; skipped, and SAID, where matplotlib is not installed)
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        from matplotlib.figure import Figure
+
+        from emstudio.post import pattern_plot
+    except ImportError:
+        print("  skip - the 3-D picture checks: no matplotlib in this Python")
+    else:
+        fig = Figure()
+        ax3 = pattern_plot.draw_balloon(fig, side, outline=[np.zeros((2, 3))])
+        surf = [c for c in ax3.collections if type(c).__name__ == "Poly3DCollection"]
+        want_t, want_p, _ = FF.fine_pattern(side, pattern_plot.PLOT_STEP_DEG)
+        npoly = len(surf[0].get_facecolors()) if surf else 0
+        check("the 3-D picture: its surface is the fine grid's ({0} x {1} patches, not the "
+              "solver's {2} x {3}), three rings and three axes are drawn, and the model's "
+              "outline is one artist".format(want_t.size - 1, want_p.size - 1,
+                                             side.theta.size - 1, side.phi.size),
+              len(surf) == 1 and npoly == (want_t.size - 1) * (want_p.size - 1)
+              and len(ax3.lines) == 6
+              and sum(type(c).__name__ == "Line3DCollection" for c in ax3.collections) == 1,
+              "{0} patches, {1} lines".format(npoly, len(ax3.lines)))
+        one_row = FF.FarFieldResult(2.4e9, [90.0], side.phi, side.gain[18:19])
+        try:
+            pattern_plot.draw_balloon(Figure(), one_row)
+            said = "drew it"
+        except ValueError as exc:
+            said = str(exc)
+        check("the 3-D picture: a single theta row (an azimuth cut) is REFUSED in words the "
+              "window can show ('a single cut'), not by an error from inside the lighting",
+              "single cut" in said and "1 x" in said, said)
+
+    same = FF.fine_grid(fth, fph, fg, step)
+    check("fine grid: a grid already as fine as asked is returned as it is",
+          same[0].size == fth.size and same[1].size == fph.size and np.allclose(same[2], fg))
+    check("the default (no step_deg) still writes the solver's own samples, point for point",
+          _points(vtk_out.write_pattern_vtu(ff, os.path.join(tmp, "again.vtu"))).shape
+          == (nt * npn, 3))
+
     # -------------------------------------------- geometry centre and extent
     # The balloon must sit ON the antenna. A far field is referenced to the
     # SOLVER's origin, and a template built from x=0 puts that origin at one END

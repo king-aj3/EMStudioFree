@@ -179,7 +179,85 @@ def nec2_engine(exe, version=""):
 #: silent hang. It does NOT save memory from nec2c's near-miss-junction hang,
 #: which grew ~450 MB/s here — refusing that geometry before the run does.
 #: AJ's call, 2026-10-18.
-NEC2_TIMEOUT_S = 4 * 3600
+#: ⚠ Since 1.18.0 this is the USER'S solver limit (SOLVE_LIMIT below, 24 h
+#: unless changed in Solver Setup), not the fixed 4 h this comment argues
+#: for: a legitimate 4.3 h openEMS run was stopped at 4 h and lost (patch at
+#: Mesh Resolution 300, 2026-12-29), and the owner's ruling is one limit for
+#: every solver, changeable, 24 h by default. The name stays because every
+#: NEC-2 call site passes it (solver_timeout holds them to that).
+#: (Defined after SOLVE_LIMIT, below.)
+
+
+class _SolveLimit(object):
+    """The value to pass as ``run_blocking(timeout=...)`` for a SOLVE: "as
+    long as the user allows". Resolved when the run starts, so a limit
+    changed in Solver Setup applies to the next run without a restart."""
+
+    def __repr__(self):
+        return "SOLVE_LIMIT"
+
+
+SOLVE_LIMIT = _SolveLimit()
+NEC2_TIMEOUT_S = SOLVE_LIMIT
+
+#: Hours a solver may run before it is stopped, when the user set nothing.
+#: 24: longer than any solve measured here (the longest, 4.3 h), so nothing a
+#: user is waiting for is cut, and a run that hangs silently overnight is
+#: still ended by morning. Cancel stops a run at any time regardless.
+SOLVE_LIMIT_DEFAULT_H = 24.0
+#: The preference (a string of hours; "0" = never stop) and the environment
+#: variable that outranks it (a gate or a batch script sets that one).
+SOLVE_LIMIT_PREF = "SolverTimeLimitHours"
+SOLVE_LIMIT_ENV = "EMSTUDIO_SOLVER_LIMIT_H"
+#: The largest limit accepted: 10,000 h is over a year, i.e. "never" typed
+#: as a number; beyond it a typo (24000000) is more likely than a wish.
+SOLVE_LIMIT_MAX_H = 10000.0
+
+
+def _limit_hours(text):
+    """``text`` as hours, or None when it is not a usable figure."""
+    try:
+        h = float(str(text).strip())
+    except (TypeError, ValueError):
+        return None
+    if h != h or h < 0 or h > SOLVE_LIMIT_MAX_H:
+        return None
+    return h
+
+
+def solve_limit_hours():
+    """The solver limit in hours: the environment, else the saved
+    preference, else 24. ``0.0`` means never stop. ⚠ An unreadable value is
+    the DEFAULT, never "no limit": a typo must not remove the safety."""
+    h = _limit_hours(os.environ.get(SOLVE_LIMIT_ENV, ""))
+    if h is not None:
+        return h
+    try:
+        from emstudio.setup import solvers as _setup
+
+        h = _limit_hours(_setup.params().GetString(SOLVE_LIMIT_PREF, ""))
+    except Exception:                                       # noqa: BLE001
+        h = None
+    return SOLVE_LIMIT_DEFAULT_H if h is None else h
+
+
+def set_solve_limit_hours(hours):
+    """Save the solver limit (Solver Setup's box). Raises ValueError for a
+    figure outside 0..SOLVE_LIMIT_MAX_H."""
+    h = _limit_hours(hours)
+    if h is None:
+        raise ValueError("the solver time limit must be 0 (never) to "
+                         "{0:.0f} hours".format(SOLVE_LIMIT_MAX_H))
+    from emstudio.setup import solvers as _setup
+
+    _setup.params().SetString(SOLVE_LIMIT_PREF, "{0:g}".format(h))
+    return h
+
+
+def solve_timeout_s():
+    """The solver limit in seconds for run_blocking, or None for no limit."""
+    h = solve_limit_hours()
+    return (h * 3600.0) if h > 0 else None
 
 
 #: Variables a FreeCAD host exports for ITS OWN embedded interpreter. A child
@@ -725,6 +803,10 @@ class SolverJob:
         try:
             if scope is not None and not scope._attach(self):
                 self.abort()
+            # A solve's limit is the user's, read NOW (see SOLVE_LIMIT).
+            self._limit_is_users = timeout is SOLVE_LIMIT
+            if self._limit_is_users:
+                timeout = solve_timeout_s()
             deadline = (time.monotonic() + timeout) if timeout else None
             lines = queue.Queue()
             self._reader = threading.Thread(
@@ -984,6 +1066,16 @@ class SolverJob:
 
     def _timeout_message(self, timeout):
         exe = os.path.basename(self.cmd[0])
+        if getattr(self, "_limit_is_users", False):
+            # In the user's own terms, with the way out: until 1.18.0 this
+            # read "python timed out after 14400 s" for an openEMS run, which
+            # named neither the solver's limit nor where it could be changed.
+            return ("{0} was stopped at the solver time limit of {1:g} hours. "
+                    "Nothing was wrong with the run: it needed longer. The "
+                    "limit is in Solver Setup (\"Stop a solver after\"; 0 "
+                    "means never), and Cancel stops a run at any time.{2}"
+                    .format(exe, timeout / 3600.0,
+                            self._tails(self.output_tail[-15:])))
         return "{0} timed out after {1:.0f} s and was stopped{2}".format(
             exe, timeout, self._tails(self.output_tail[-15:]))
 

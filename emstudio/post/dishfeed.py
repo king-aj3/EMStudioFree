@@ -414,6 +414,49 @@ def efficiencies(ff, f_over_d, axis="+z", polarization="auto",
     }
 
 
+def mismatch_efficiency(freq_hz, sweep_freq_hz, sweep_s11):
+    """The fraction of the power offered to the feed that it ACCEPTS at
+    ``freq_hz``: ``1 - |S11|^2``, read off the run's own sweep. None when the
+    sweep does not reach that frequency or holds no finite value there.
+
+    WHY IT IS A SEPARATE FIGURE (2027-01-01). The efficiencies above are
+    referred to RADIATED power on purpose: they describe the pattern, and a
+    pattern does not change when the match does. A forum user read them as
+    including the match ("clearly taking into account the feed matching"),
+    looked at them off the matched frequency, and asked for a third line.
+    He was right that the match belongs on the page: a feed 6 dB matched
+    throws away a quarter of the power before the dish sees any of it. So
+    it is shown BESIDE the pattern's figures, multiplied in only where the
+    result is named as such — never folded into "aperture efficiency",
+    whose textbook meaning has no mismatch in it.
+
+    |S11|^2 is interpolated linearly between the two sweep points either
+    side (power, as everywhere a level is interpolated here). ⚠ No
+    extrapolation: a pattern asked for outside the sweep has no measured
+    match, and a guessed one would be printed as if it were.
+    """
+    f = np.asarray(sweep_freq_hz, dtype=float).ravel()
+    s = np.abs(np.asarray(sweep_s11)).ravel().astype(float) ** 2
+    if f.size == 0 or f.size != s.size:
+        return None
+    order = np.argsort(f)
+    f, s = f[order], s[order]
+    # A pattern's frequency and the sweep point it was computed at are the
+    # same number written by two code paths; a part in a million is far
+    # inside any sweep step and far outside rounding (a one-point sweep 30 Hz
+    # from its own 10 GHz pattern was refused at 1e-9 — review, 2027-01-01).
+    tol = 1e-6 * max(abs(float(freq_hz)), 1.0)
+    if not (f[0] - tol <= float(freq_hz) <= f[-1] + tol):
+        return None
+    refl = float(np.interp(min(max(float(freq_hz), f[0]), f[-1]), f, s))
+    if not math.isfinite(refl):
+        return None
+    # An active or badly de-embedded port can read |S11| > 1; "accepts less
+    # than nothing" is not an efficiency. Clamped, so the product is never
+    # negative — the S11 tab is where such a port shows for what it is.
+    return min(1.0, max(0.0, 1.0 - refl))
+
+
 def sweep(ff, f_over_d_values, axis="+z", polarization="auto",
           phase_centre_m="auto"):
     """:func:`efficiencies` over several f/D, the pattern gridded once."""

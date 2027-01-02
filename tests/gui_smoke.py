@@ -2277,12 +2277,54 @@ def _dishfeed_tab_builds():
     assert "Dish Feed" in titles, "no Dish Feed tab among %r" % (titles,)
     holder = dlg._plot_dishfeed(ff)
     ax = holder._canvas.figure.axes[0]
-    # spillover, illumination, aperture, the f/D marker line and its dot
-    assert len(ax.get_lines()) == 5, "expected 5 lines, got %d" % len(ax.get_lines())
+    # spillover, illumination, aperture, aperture x the feed's match
+    # (v1.18.0), the f/D marker line and its dot
+    assert len(ax.get_lines()) == 6, "expected 6 lines, got %d" % len(ax.get_lines())
     holder._fd.setValue(0.45)
     text = holder._summary.text()
     for want in ("At f/D 0.45", "linear", "Not in these figures"):
         assert want in text, "summary lacks %r: %r" % (want, text)
+    # The feed's match is its OWN figure. This fixture's port is a perfect
+    # 50 ohm, so it accepts everything...
+    assert holder._match == 1.0 and "takes in 100.0 % (0.00 dB)" in text \
+        and "do not include this" in text, "match line missing: %r" % (text,)
+    # ...and a feed matched to -6.02 dB (|S11| = 0.5) accepts three quarters:
+    # the pattern's three figures must NOT move, and the product must.
+    poor = SweepResult(freq, np.full(21, 150.0 + 0j), z0=50.0)
+    poor.farfield, poor.farfields = ff, [ff]
+    pdlg = SweepResultsDialog(poor)
+    ph = pdlg._plot_dishfeed(ff)
+    ph._fd.setValue(0.45)
+    ptext = ph._summary.text()
+    assert abs(ph._match - 0.75) < 1e-12, "match %r, 1 - 0.5^2 = 0.75" % (ph._match,)
+    p_ap = float(ptext.split("Aperture efficiency ")[1].split(" %")[0])
+    p_am = float(ptext.split("aperture × match = ")[1].split(" %")[0])
+    ap0 = float(text.split("Aperture efficiency ")[1].split(" %")[0])
+    assert p_ap == ap0, "the match moved the PATTERN's aperture efficiency: %r vs %r" % (p_ap, ap0)
+    assert abs(p_am - 0.75 * ap0) < 0.06 and "reflects 25.0 %" in ptext \
+        and "takes in 75.0 % (-1.25 dB)" in ptext, ptext
+    # a port that reflects everything: said in words, never "-inf dB"
+    dead = SweepResult(freq, np.full(21, 1e12 + 0j), z0=50.0)
+    dead.farfield, dead.farfields = ff, [ff]
+    dtext = SweepResultsDialog(dead)._plot_dishfeed(ff)._summary.text()
+    assert "total reflection" in dtext and "inf" not in dtext, dtext
+    # a pattern outside the sweep has no measured match: said, not guessed
+    off = FarFieldResult(20.0e9, theta, phi, gain)
+    off.set_polarization(amp * np.cos(P) + 0j, -amp * np.sin(P) + 0j)
+    oh = pdlg._plot_dishfeed(off)
+    assert oh._match is None and "match is not shown" in oh._summary.text() \
+        and len(oh._canvas.figure.axes[0].get_lines()) == 5, oh._summary.text()
+    # several ports driven at once (1.18.0): the S11 is the FIRST port's
+    # alone, so it is not "the feed's match" — not drawn, and said why. The
+    # same sweep with one port driven is the control: it DOES show it.
+    multi = SweepResult(freq, np.full(21, 150.0 + 0j), z0=50.0,
+                        meta={"excited_ports": 3})
+    multi.farfield, multi.farfields = ff, [ff]
+    mh = SweepResultsDialog(multi)._plot_dishfeed(ff)
+    assert mh._match is None and mh._driven == 3 \
+        and "3 ports are driven at once" in mh._summary.text() \
+        and len(mh._canvas.figure.axes[0].get_lines()) == 5 \
+        and ph._driven == 1 and ph._match is not None, mh._summary.text()
     sp = float(text.split("spillover ")[1].split(" %")[0])
     assert abs(sp - 95.9) < 0.3, "spillover %r, closed form 95.9" % (sp,)
     ap = float(text.split("Aperture efficiency ")[1].split(" %")[0])
@@ -2321,7 +2363,7 @@ def _dishfeed_tab_builds():
     said = dlg._plot_dishfeed(half)._summary.text()
     assert "No dish-feed figures" in said and "whole sphere" in said, said
     dlg.close()
-    return ("5 lines, aperture %.1f %% at f/D 0.45 (closed form 80.6), +X %.1f %%; controls kept "
+    return ("6 lines (the match among them), aperture %.1f %% at f/D 0.45 (closed form 80.6), +X %.1f %%; controls kept "
             "across frequencies; focus named at z = 42 (+Z) and 18 (-Z); a half sphere refused" % (ap, ap_x))
 
 
@@ -6260,9 +6302,400 @@ def _pattern_overlay_coloured():
             "overlay must be coloured by its own field, got {0!r}".format(vo.Field)
         assert int(vo.Transparency) == 40, \
             "transparency was not applied ({0!r})".format(vo.Transparency)
+        # v1.18.0: the balloon comes with its FRAME — three rings at the
+        # peak's radius and three axes — and a second balloon at the same
+        # place reuses it instead of stacking another.
+        frames = [o for o in doc.Objects if o.Label.startswith(vtk_out.FRAME_LABEL)]
+        assert len(frames) == 1, "expected one pattern frame, found {0}".format(len(frames))
+        r = vtk_out.auto_radius_mm(400.0)
+        bb = frames[0].Shape.BoundBox
+        assert len(frames[0].Shape.Edges) == 6 and abs(bb.XMin + r) < 1e-6 \
+            and abs(bb.ZMax - vtk_out.FRAME_AXIS_REACH * r) < 1e-6, \
+            "frame is not 3 rings + 3 axes at the balloon's radius: {0} edges, {1}".format(
+                len(frames[0].Shape.Edges), bb)
+        vtk_out.show_pattern(ff, "gate balloon 2", extent_mm=400.0, doc=doc)
+        assert len([o for o in doc.Objects if o.Label.startswith(vtk_out.FRAME_LABEL)]) == 1, \
+            "a second balloon at the same place stacked a second frame"
+        vtk_out.show_pattern(ff, "gate balloon 3", extent_mm=800.0, doc=doc)
+        assert len([o for o in doc.Objects if o.Label.startswith(vtk_out.FRAME_LABEL)]) == 2, \
+            "a balloon of another size did not get its own frame"
+        # ⚠ The frame is a Part object bigger than the balloon: measured as
+        # geometry it grew the next balloon on every press (review,
+        # 2027-01-01: 100 mm to 24,944 mm in eight). With only balloons and
+        # frames in the document there is NO geometry; with a box, the box.
+        assert vtk_out.geometry_extent_mm(doc.Objects) == (None, None), \
+            "balloons and frames were measured as geometry: {0}".format(
+                vtk_out.geometry_extent_mm(doc.Objects))
+        import Part
+        box = doc.addObject("Part::Feature", "Antenna")
+        box.Shape = Part.makeBox(30, 20, 10)
+        doc.recompute()
+        assert vtk_out.geometry_extent_mm(doc.Objects) == ((15.0, 10.0, 5.0), 30.0), \
+            "the model's size is read wrongly beside a frame: {0}".format(
+                vtk_out.geometry_extent_mm(doc.Objects))
+        # ...and the results window still OPENS for a pattern that has no
+        # 3-D picture: one theta row with a full phi sweep (an azimuth cut)
+        # raised inside the new lighting and took the whole window with it.
+        from emstudio.post.sparams import SweepResult
+        from emstudio.ui.results_dialog import SweepResultsDialog
+        try:
+            from PySide import QtWidgets
+        except ImportError:
+            from PySide6 import QtWidgets
+        cut = FarFieldResult(300e6, [90.0], ph, np.zeros((1, ph.size)))
+        res = SweepResult(np.linspace(290e6, 310e6, 5), np.full(5, 50.0 + 0j), z0=50.0)
+        res.farfield, res.farfields = cut, [cut]
+        dlg = SweepResultsDialog(res)
+        tabs = dlg.findChildren(QtWidgets.QTabWidget)[0]
+        titles = [tabs.tabText(i) for i in range(tabs.count())]
+        assert "Pattern 3D" in titles, "tabs: %r" % (titles,)
+        note = dlg._plot_pattern3d(cut)
+        assert isinstance(note, QtWidgets.QLabel) and "single cut" in note.text(), \
+            "a single cut did not get a sentence in place of the picture"
     finally:
         FreeCAD.closeDocument(doc.Name)
-    return "overlay coloured by Gain_dBi, transparency honoured"
+    return "overlay coloured by Gain_dBi, transparency honoured, framed by 3 rings + 3 axes"
+
+
+def _outline_is_the_results_own_model():
+    """The results window's 3-D picture draws the outline of the model the
+    result CAME FROM (1.18.0), not of whichever document is active.
+
+    Until then the outline was looked up by the analysis' LABEL in the
+    active document. Two open models, each with an analysis of the same
+    label (every new document's is "EM Analysis"): the window of one showed
+    the other's outline inside its pattern. Two documents, a 10 mm box and a
+    100 mm-long bar, the second one active; the window is told its analysis
+    is the FIRST. Control: told nothing, it takes the active one, as before.
+    """
+    import numpy as np
+
+    import FreeCAD
+    import Part
+
+    from emstudio.objects import analysis as A
+    from emstudio.objects import material as M
+    from emstudio.post.farfield import FarFieldResult
+    from emstudio.post.sparams import SweepResult
+    from emstudio.ui.results_dialog import SweepResultsDialog
+
+    def model(name, shape):
+        doc = FreeCAD.newDocument(name)
+        ana = A.makeAnalysis(doc)
+        part = doc.addObject("Part::Feature", "Body")
+        part.Shape = shape
+        # ⚠ "" names the whole body; an empty tuple stores NO reference at
+        # all (measured), and a model with none has no outline to compare.
+        mat = M.makeMaterial(doc, ana, references=[(part, "")])
+        doc.recompute()
+        assert len(mat.References) == 1, "fixture: the material references nothing"
+        return doc, ana
+
+    d1, a1 = model("emstudio_outline_one", Part.makeBox(10, 10, 10))
+    d2, a2 = model("emstudio_outline_two", Part.makeBox(100, 2, 2))
+    try:
+        assert a1.Label == a2.Label, "fixture: the two analyses must share a label"
+        FreeCAD.setActiveDocument(d2.Name)
+        freq = np.linspace(1e9, 2e9, 5)
+        th = np.linspace(0.0, 180.0, 19)
+        ph = np.linspace(0.0, 360.0, 37)
+        ff = FarFieldResult(1.5e9, th, ph, np.zeros((th.size, ph.size)))
+
+        def spans(dlg):
+            lines = dlg._model_outline()
+            pts = np.vstack(lines)
+            return len(lines), [round(float(v), 3) for v in pts.max(0) - pts.min(0)]
+
+        import shutil as _sh
+        import tempfile as _tf
+
+        work = _tf.mkdtemp(prefix="emstudio_smoke_outline_")
+
+        def result():
+            r = SweepResult(freq, np.full(5, 50.0 + 0j), z0=50.0,
+                            meta={"analysis": a1.Label, "workdir": work})
+            r.farfield, r.farfields = ff, [ff]
+            return r
+
+        own = spans(SweepResultsDialog(result(), analysis=a1))
+        told_nothing = spans(SweepResultsDialog(result()))
+        # a cube's outline is as wide as it is tall; the bar's is 50 to 1
+        assert own[0] == 12 and own[1][0] == own[1][1] == own[1][2], own
+        assert told_nothing[1][0] > 10 * told_nothing[1][1], told_nothing
+        # Show in 3-D View (the owner's ruling, 1.18.0): the balloon lands on
+        # the result's OWN model, though the other document is the active one
+        shown = SweepResultsDialog(result(), analysis=a1)
+        # ⚠ Show in 3-D View ends in a message box, and a real one waits for
+        # a click that never comes in a test: the first version of this
+        # check hung the whole suite here. Recorded stand-ins, put back after.
+        from PySide import QtWidgets as _QW
+
+        _boxes, _real_boxes = [], {}
+        for _kind in ("information", "warning", "critical"):
+            _real_boxes[_kind] = getattr(_QW.QMessageBox, _kind)
+            setattr(_QW.QMessageBox, _kind, staticmethod(
+                lambda parent, title, text, *a, _k=_kind, **k: _boxes.append((_k, text))))
+        try:
+            shown._show_in_3d()
+        finally:
+            for _kind, _fn in _real_boxes.items():
+                setattr(_QW.QMessageBox, _kind, _fn)
+        assert [k for k, _t in _boxes] == ["information"], \
+            "Show in 3-D View did not end in its one information box: %r" % (_boxes,)
+
+        def balloons(d):
+            return [o.Label for o in d.Objects if o.Label.startswith("Pattern balloon")]
+
+        assert len(balloons(d1)) == 1 and not balloons(d2) \
+            and FreeCAD.ActiveDocument.Name == d1.Name, (
+                balloons(d1), balloons(d2), FreeCAD.ActiveDocument.Name)
+        FreeCAD.setActiveDocument(d2.Name)
+        # its document closed: NO outline, never the active model's
+        gone = SweepResultsDialog(result(), analysis=a1)
+        FreeCAD.closeDocument(d1.Name)
+        d1 = None
+        # (the window drew its picture when it opened and keeps THAT outline,
+        # its own model's; what must not happen is a fresh lookup finding
+        # some other model, so the lookup is made again from nothing)
+        assert gone._origin_analysis() is None, "a closed document still answered"
+        if hasattr(gone, "_outline_cache"):
+            del gone._outline_cache
+        assert gone._model_outline() is None, "a closed model still lent an outline"
+        # ...and a NEW document under the closed one's name (FreeCAD reuses
+        # names) is not that model either: no balloon lands on it
+        again_doc, _again_ana = model("emstudio_outline_one", Part.makeBox(3, 3, 3))
+        d1 = again_doc
+        assert again_doc.Name == gone._origin[0], "fixture: the name was not reused"
+        FreeCAD.setActiveDocument(d2.Name)
+        assert gone._origin_analysis() is None, \
+            "a new document under the old name was taken for the result's model"
+        return ("two models, one label: the window told its analysis drew the "
+                "cube ({0} edges) and put its balloon on that model; told "
+                "nothing it drew the active bar; its document closed = no "
+                "outline".format(own[0]))
+    finally:
+        for d in (d1, d2):
+            if d is not None:
+                FreeCAD.closeDocument(d.Name)
+        try:
+            _sh.rmtree(work, ignore_errors=True)
+        except NameError:
+            pass
+
+
+def _left_out_parts_are_ghosted():
+    """Leave Out of Simulation is VISIBLE in the 3-D view, and undoable.
+
+    Until v1.18.0 the command changed a list and nothing a user could see; a
+    forum user switching lenses in and out of one model could not tell what
+    was in (emstudio.ui.left_out_view). Driven through the real command, so
+    the transaction is the command's own.
+    """
+    import FreeCAD
+    import FreeCADGui
+    import Part
+
+    from emstudio.objects import analysis as A
+    from emstudio.objects import material as M
+    from emstudio.commands import CMD_LEFT_OUT_LOOK as CMD_LOOK
+    from emstudio.ui import left_out_view as LV
+
+    # ⚠ The level is the USER'S preference where this runs in a real home
+    # (0.21.2): read, removed for the check, and put back exactly.
+    from emstudio.setup import solvers as _S
+
+    _lv_grp = FreeCAD.ParamGet(_S.PREF_GROUP)
+    _lv_was = _lv_grp.GetString(LV.LEVEL_PREF, "")
+    _lv_grp.RemString(LV.LEVEL_PREF)
+    doc = FreeCAD.newDocument("emstudio_leftout_gate")
+    doc.UndoMode = 1
+    try:
+        ana = A.makeAnalysis(doc)
+        ana2 = A.makeAnalysis(doc, name="EMAnalysis2")
+        lens = doc.addObject("Part::Feature", "Lens")
+        lens.Shape = Part.makeSphere(10)
+        horn = doc.addObject("Part::Feature", "Horn")
+        horn.Shape = Part.makeBox(10, 10, 10)
+        faced = doc.addObject("Part::Feature", "Faced")
+        faced.Shape = Part.makeBox(5, 5, 5)
+        M.makeMaterial(doc, ana, references=[(lens, ()), (horn, ()), (faced, ())])
+        M.makeMaterial(doc, ana2, name="EMMaterial2", references=[(lens, ())])
+        doc.recompute()
+        lens.ViewObject.ShapeColor = (0.9, 0.1, 0.2)
+        lens.ViewObject.Transparency = 15
+        faced.ViewObject.DiffuseColor = [(1.0, 0.0, 0.0, 0.0)] * 3 + [(0.0, 0.0, 1.0, 0.0)] * 3
+        faces_before = [tuple(round(c, 4) for c in f[:3]) for f in faced.ViewObject.DiffuseColor]
+
+        def look(o):
+            v = o.ViewObject
+            return (tuple(round(c, 4) for c in tuple(v.ShapeColor)[:3]), int(v.Transparency),
+                    str(v.DrawStyle))
+
+        mine, horn0 = look(lens), look(horn)
+
+        def click(*objs):
+            FreeCADGui.Selection.clearSelection()
+            for o in objs:
+                FreeCADGui.Selection.addSelection(o)
+            FreeCADGui.runCommand("EMStudio_LeaveOut")
+
+        # 1. left out: a ghost; the part beside it untouched
+        click(lens)
+        ghost = (tuple(round(c, 4) for c in LV.GHOST_COLOR), LV.GHOST_TRANSPARENCY,
+                 LV.GHOST_DRAWSTYLE)
+        assert look(lens) == ghost, "a left-out part is not drawn as a ghost: {0}".format(look(lens))
+        assert look(horn) == horn0, "a part that is IN changed its look: {0}".format(look(horn))
+        assert LV.LOOK_PROP in lens.PropertiesList and lens.getEditorMode(LV.LOOK_PROP) == ["Hidden"], \
+            "the look to give back is not recorded (hidden) on the part"
+        # a SECOND analysis leaves the same part out too (set directly: which
+        # analyses the command picks is analyses_using's business, gated
+        # elsewhere); the part is a ghost already, so nothing is re-recorded
+        if not ana2.LeftOut:
+            A.toggle_left_out(ana2, [lens])
+        assert LV.sync(doc) == (0, 0) and ana.LeftOut and ana2.LeftOut, \
+            "a part left out twice was ghosted twice: {0} {1}".format(ana.LeftOut, ana2.LeftOut)
+
+        # 2. back in ONE analysis only: still a ghost (the other still leaves it out)
+        A.toggle_left_out(ana, [lens])
+        LV.sync(doc)
+        assert look(lens) == ghost and not ana.LeftOut and ana2.LeftOut, \
+            "a part one analysis still leaves out lost its ghost: {0}".format(look(lens))
+        # ...and back in the other: its OWN look, not grey, and the record gone
+        A.toggle_left_out(ana2, [lens])
+        LV.sync(doc)
+        assert look(lens) == mine and LV.LOOK_PROP not in lens.PropertiesList, \
+            "a part put back did not get its own look back: {0} (was {1})".format(look(lens), mine)
+
+        # 3. one undo takes the list AND the look back together
+        click(horn)
+        assert look(horn) == ghost and ana.LeftOut
+        doc.undo()
+        assert look(horn) == horn0 and not ana.LeftOut and LV.LOOK_PROP not in horn.PropertiesList, \
+            "undo left the list and the look apart: {0} {1}".format(look(horn), ana.LeftOut)
+        doc.redo()
+        assert look(horn) == ghost and len(ana.LeftOut) == 1, "redo did not ghost it again"
+        click(horn)
+        assert look(horn) == horn0, "the second click did not put the part back as it was"
+
+        # 4. a part coloured face by face keeps its colours through the round trip
+        click(faced)
+        v = faced.ViewObject
+        assert int(v.Transparency) == LV.GHOST_TRANSPARENCY and str(v.DrawStyle) == LV.GHOST_DRAWSTYLE, \
+            "a face-coloured part is not ghosted"
+        click(faced)
+        faces_after = [tuple(round(c, 4) for c in f[:3]) for f in faced.ViewObject.DiffuseColor]
+        assert faces_after == faces_before, \
+            "per-face colours were lost: {0} -> {1}".format(faces_before, faces_after)
+
+        # 5. sync is idempotent
+        click(lens)
+        assert LV.sync(doc) == (0, 0), "a second sync changed something"
+
+        def all_back_in():
+            ana.LeftOut, ana2.LeftOut = [], []
+            LV.sync(doc)
+            assert not [o.Name for o in doc.Objects if LV.LOOK_PROP in o.PropertiesList], \
+                "a ghost was left with no list naming it"
+
+        all_back_in()
+        assert look(lens) == mine, "emptying the lists did not give the look back"
+
+        # 6. a CONTAINER has no look of its own: its members are ghosted for
+        # it, and it gets no hidden record (review, 2027-01-01)
+        grp = doc.addObject("App::DocumentObjectGroup", "Feed")
+        inner = doc.addObject("Part::Feature", "Inner")
+        inner.Shape = Part.makeBox(2, 2, 2)
+        grp.addObject(inner)
+        doc.recompute()
+        inner0 = look(inner)
+        A.toggle_left_out(ana, [grp])
+        LV.sync(doc)
+        assert look(inner) == ghost and LV.LOOK_PROP not in grp.PropertiesList, \
+            "a left-out group's member is not ghosted: {0}".format(look(inner))
+        A.toggle_left_out(ana, [grp])
+        LV.sync(doc)
+        assert look(inner) == inner0, "the group's member did not get its look back"
+
+        # 7. the record does not leave a clean part waiting for a recompute,
+        # and a COPY of a ghost (it carries the record) is cleared by the
+        # next sync — it is left out of nothing
+        doc.recompute()
+        click(horn)
+        assert "Touched" not in horn.State, "ghosting left the part touched: %r" % (horn.State,)
+        twin = doc.copyObject(horn)
+        assert LV.LOOK_PROP in twin.PropertiesList, "fixture: the copy did not carry the record"
+        LV.sync(doc)
+        assert LV.LOOK_PROP not in twin.PropertiesList and look(twin) == horn0, \
+            "a copy of a ghosted part stayed a ghost: {0}".format(look(twin))
+        all_back_in()
+
+        # 8. a model saved by v1.17.0 with a part already left out (a list
+        # and no ghost): the NEXT click ghosts it outside that click's undo
+        A.toggle_left_out(ana, [lens])          # the list, and nothing drawn
+        assert look(lens) == mine, "fixture: the part is ghosted before the click"
+        click(horn)
+        assert look(lens) == ghost and look(horn) == ghost, \
+            "the click did not ghost both: {0} {1}".format(look(lens), look(horn))
+        doc.undo()
+        assert look(horn) == horn0 and look(lens) == ghost and len(ana.LeftOut) == 1, \
+            "undoing one click un-ghosted a part left out before it: {0}".format(look(lens))
+
+        # 9. the user's level (1.18.0, "Left-Out Parts' Look…"): the ghost
+        # that is already drawn takes it at once, a part left out afterwards
+        # takes it too, the RECORD of the part's own look is untouched (put
+        # back, it is itself again), and a figure outside 20..90 is refused.
+        rec_before = str(getattr(lens, LV.LOOK_PROP))
+        changed = LV.apply_level(35)
+        assert changed == 1 and look(lens) == (ghost[0], 35, ghost[2]) \
+            and str(getattr(lens, LV.LOOK_PROP)) == rec_before \
+            and LV.ghost_transparency() == 35, (changed, look(lens))
+        click(horn)
+        assert look(horn) == (ghost[0], 35, ghost[2]), look(horn)
+        for bad in (10, 95, "lots"):
+            try:
+                LV.apply_level(bad)
+                raise AssertionError("a level of %r was accepted" % (bad,))
+            except ValueError:
+                pass
+        assert LV.ghost_transparency() == 35 and look(lens)[1] == 35
+        # ...and through the COMMAND itself (its box answered by a stand-in):
+        # 50 typed and OK = applied and saved; Cancel = nothing changes
+        from PySide import QtWidgets as _QW
+
+        _real_get = _QW.QInputDialog.getInt
+        _asked = []
+        try:
+            _QW.QInputDialog.getInt = staticmethod(
+                lambda parent, title, label, value, lo, hi, step:
+                (_asked.append((value, lo, hi, step)), (50, True))[1])
+            FreeCADGui.runCommand(CMD_LOOK)
+            assert _asked == [(35, LV.LEVEL_MIN, LV.LEVEL_MAX, LV.LEVEL_STEP)] \
+                and LV.ghost_transparency() == 50 and look(lens)[1] == 50 \
+                and look(horn)[1] == 50, (_asked, look(lens), look(horn))
+            _QW.QInputDialog.getInt = staticmethod(lambda *a: (80, False))
+            FreeCADGui.runCommand(CMD_LOOK)
+            assert LV.ghost_transparency() == 50 and look(lens)[1] == 50, \
+                "Cancel changed the level: %r" % (look(lens),)
+        finally:
+            _QW.QInputDialog.getInt = _real_get
+        LV.apply_level(35)
+        _lv_grp.SetString(LV.LEVEL_PREF, "7")       # a damaged saved value
+        assert LV.ghost_transparency() == LV.GHOST_TRANSPARENCY, \
+            "an out-of-range saved level was used: %r" % LV.ghost_transparency()
+        _lv_grp.SetString(LV.LEVEL_PREF, "35")
+        all_back_in()
+        assert look(lens) == mine and look(horn) == horn0, (look(lens), look(horn))
+        assert CMD_LOOK in FreeCADGui.listCommands(), "the look command is not registered"
+    finally:
+        if _lv_was:
+            _lv_grp.SetString(LV.LEVEL_PREF, _lv_was)
+        else:
+            _lv_grp.RemString(LV.LEVEL_PREF)
+        FreeCAD.closeDocument(doc.Name)
+    return ("left out = grey, {0} % see-through, dashed; put back = its own look; one undo for "
+            "list and look; per-face colours kept; the user's level (35 %) reaches drawn and "
+            "new ghosts and is refused outside {1}..{2}".format(
+                LV.GHOST_TRANSPARENCY, LV.LEVEL_MIN, LV.LEVEL_MAX))
 
 
 def _rfdf_dialog():
@@ -13869,8 +14302,55 @@ def _solver_setup_dialog():
     # blocked) the dialog CORRECTLY offers Install… and the flat assertion
     # called correct behaviour a failure (2026-08-07). The Windows behaviours
     # themselves are pinned by the simulated-Windows branch below.
-    dlg = SolverInstallerDialog()
-    assert_not_blocking(dlg)
+    # The solver time limit box (1.18.0). ⚠ The preference is the USER'S on
+    # a box where this runs in a real home (0.21.2): read, removed, and put
+    # back exactly, whatever happens in between.
+    import os as _os_l
+
+    import FreeCAD
+
+    from emstudio.solvers import base as _base
+
+    _lgrp = FreeCAD.ParamGet(solvers.PREF_GROUP)
+    _lwas = _lgrp.GetString(_base.SOLVE_LIMIT_PREF, "")
+    _lenv = _os_l.environ.pop(_base.SOLVE_LIMIT_ENV, None)
+    _lgrp.RemString(_base.SOLVE_LIMIT_PREF)
+    try:
+        dlg = SolverInstallerDialog()
+        assert_not_blocking(dlg)
+        assert dlg.limit_spin.value() == 24.0 and "never" not in dlg.limit_spin.text(), \
+            "nothing saved: the box must show the 24 h default, shows %r" % dlg.limit_spin.text()
+        dlg.limit_spin.setValue(36.0)
+        assert _lgrp.GetString(_base.SOLVE_LIMIT_PREF, "") == "36" \
+            and _base.solve_timeout_s() == 36 * 3600.0, \
+            "the box did not save: %r" % _lgrp.GetString(_base.SOLVE_LIMIT_PREF, "")
+        dlg.limit_spin.setValue(0.0)
+        assert dlg.limit_spin.text() == "never" and _base.solve_timeout_s() is None \
+            and "until it ends" in dlg.limit_note.text(), (
+                dlg.limit_spin.text(), dlg.limit_note.text())
+        _os_l.environ[_base.SOLVE_LIMIT_ENV] = "3"
+        dlg._show_limit_note()
+        assert "not in force" in dlg.limit_note.text(), dlg.limit_note.text()
+        _os_l.environ.pop(_base.SOLVE_LIMIT_ENV, None)
+        _again = SolverInstallerDialog()
+        dlg.limit_spin.setValue(12.5)
+        _twelve = SolverInstallerDialog()
+        assert _again.limit_spin.text() == "never" and _twelve.limit_spin.value() == 12.5, (
+            "a reopened Solver Setup does not show the saved limit",
+            _again.limit_spin.text(), _twelve.limit_spin.value())
+        for _d in (_again, _twelve):
+            settle(_d)
+            _d.close()
+    finally:
+        if _lwas:
+            _lgrp.SetString(_base.SOLVE_LIMIT_PREF, _lwas)
+        else:
+            _lgrp.RemString(_base.SOLVE_LIMIT_PREF)
+        # whatever a failed assertion left set above must not reach the
+        # checks after this one (it would cap every later solve at 3 h)
+        _os_l.environ.pop(_base.SOLVE_LIMIT_ENV, None)
+        if _lenv is not None:
+            _os_l.environ[_base.SOLVE_LIMIT_ENV] = _lenv
     settle(dlg)
     assert dlg.table.rowCount() >= len(solvers.BACKENDS), "backend rows missing"
     if _os.name != "nt":
@@ -14590,6 +15070,10 @@ def main():
     check("Assistant settings dialog (prefill / presets / save-back)",
           _assistant_settings_dialog)
     check("shipped examples open with VISIBLE geometry", _examples_are_visible)
+    check("Leave Out of Simulation shows in the 3-D view (ghost) and undoes as one",
+          _left_out_parts_are_ghosted)
+    check("the results picture and Show in 3-D View use the model the result came from",
+          _outline_is_the_results_own_model)
     check("3-D result overlay is coloured by its field, not flat grey",
           _pattern_overlay_coloured)
     check("pattern frequency picker (multi-frequency sweep)",

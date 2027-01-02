@@ -38,6 +38,8 @@ class Analysis:
     def __init__(self, obj):
         obj.Proxy = self
         self._ensure_properties(obj)
+        # A NEW analysis: see the AutoFineMesh note in _ensure_properties.
+        obj.AutoFineMesh = True
 
     # -- property setup -----------------------------------------------------
     def _ensure_properties(self, obj):
@@ -164,6 +166,34 @@ class Analysis:
                 "parts, click it; click again to put them back).",
             )
             obj.LeftOut = []
+        if "AutoFineMesh" not in props:
+            # ⚠ OFF HERE, ON IN __init__ — the owner's ruling (2026-12-30).
+            # This method also runs on every document RESTORED from before
+            # the switch existed, and such a model's saved results were
+            # computed on the grid it had: turning the rules on under it
+            # would move its answers (and lengthen its runs) without the
+            # user touching anything. So the property is born off; only
+            # __init__, which runs for a NEW analysis and never on restore,
+            # turns it on. A saved model whose grid the rules would change
+            # is told so by a note on its next run (writer._auto_fine_note).
+            obj.addProperty(
+                "App::PropertyBool",
+                "AutoFineMesh",
+                _GROUP_MESH,
+                "openEMS: refine the grid automatically where one cell is "
+                "not enough - two cells across the wall of a thin curved or "
+                "slanted metal part (a tube, a cone), a grid line on every "
+                "flat wall inside an irregular metal solid, two across a "
+                "small metal part (a post, a tab), and MeshResolution cells "
+                "per wavelength INSIDE each dielectric, not only in air. On "
+                "for a new analysis. Off on a model saved before v1.18.0, so "
+                "it keeps the grid its results were computed on; turning it "
+                "on there adds cells (and run time) and can move the "
+                "answer - toward the right one. Not applied to a microstrip "
+                "(MSL port) model or one holding a lumped load: both keep "
+                "the earlier mesher.",
+            )
+            obj.AutoFineMesh = False
 
     # -- typed sweep accessors (Hz floats, for writers) ----------------------
     @staticmethod
@@ -334,8 +364,9 @@ def toggle_left_out(analysis, parts):
     analysis.LeftOut = list(listed.values()) + [
         query.left_out_entry(p) for p in parts if str(p.Name) not in listed]
     return ("left out of the simulation: {0}. The drawing and the materials "
-            "are unchanged; select the same part(s) and click Leave Out of "
-            "Simulation again to put them back.".format(
+            "are unchanged (in the 3-D view a left-out part is shown grey "
+            "and see-through); select the same part(s) and click Leave Out "
+            "of Simulation again to put them back.".format(
                 ", ".join(lab(p) for p in parts)))
 
 

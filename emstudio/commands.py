@@ -23,6 +23,7 @@ CMD_MATERIAL = "EMStudio_Material"
 CMD_PORT = "EMStudio_LumpedPort"
 CMD_LOAD = "EMStudio_LumpedLoad"
 CMD_LEAVE_OUT = "EMStudio_LeaveOut"
+CMD_LEFT_OUT_LOOK = "EMStudio_LeftOutLook"
 CMD_WAVE_PORTS = "EMStudio_WavePortsFromSelection"
 CMD_COIL = "EMStudio_Coil"
 CMD_SOLVER_NEC2 = "EMStudio_SolverNEC2"
@@ -80,6 +81,7 @@ ALL_COMMANDS = [
     CMD_WAVE_PORTS,
     CMD_COIL,
     CMD_LEAVE_OUT,
+    CMD_LEFT_OUT_LOOK,
     CMD_SOLVER_NEC2,
     CMD_SOLVER_OPENEMS,
     CMD_SOLVER_ELMER,
@@ -138,7 +140,7 @@ COMMAND_GROUPS = [
     ("Analysis", [
         CMD_ANTENNA_FROM_SEL, "Separator",
         CMD_ANALYSIS, CMD_MATERIAL, CMD_PORT, CMD_LOAD, CMD_WAVE_PORTS, CMD_COIL,
-        CMD_LEAVE_OUT,
+        CMD_LEAVE_OUT, CMD_LEFT_OUT_LOOK,
         "Separator",
         CMD_SOLVER_NEC2, CMD_SOLVER_OPENEMS, CMD_SOLVER_ELMER, CMD_SOLVER_PALACE,
         CMD_SOLVER_OPENFOAM, CMD_CONVECTION, CMD_CONVECTION_FIELD,
@@ -802,6 +804,60 @@ class _WavePortsFromSelection:
                     "\n\nIgnored {0} non-face selection(s).".format(len(skipped))))
 
 
+class _LeftOutLook:
+    """How see-through a left-out part is drawn — the user's choice.
+
+    WHY (2027-01-01, the day the ghost was built). At 80 % a small part all
+    but vanished; 60 % became the default, and the owner asked that the user
+    be able to set it. One number, saved as a preference, shown at once on
+    every part that is left out in every open document. It changes the
+    DRAWING only: no model, no list, no deck.
+    """
+
+    def GetResources(self):
+        return {
+            "Pixmap": icon_path("emstudio_left_out_look.svg"),
+            "MenuText": "Left-Out Parts' Look…",
+            "ToolTip": "Set how see-through a part left out of the "
+                       "simulation is drawn in the 3-D view (20 to 90 per "
+                       "cent; 60 unless you change it). Applies at once to "
+                       "every left-out part, and is remembered.",
+        }
+
+    def IsActive(self):
+        return True
+
+    def Activated(self):
+        from PySide import QtWidgets
+
+        from emstudio.ui import left_out_view
+
+        value, ok = QtWidgets.QInputDialog.getInt(
+            FreeCADGui.getMainWindow(), "Left-out parts' look",
+            "How see-through a left-out part is drawn\n"
+            "(per cent: higher is fainter)",
+            left_out_view.ghost_transparency(), left_out_view.LEVEL_MIN,
+            left_out_view.LEVEL_MAX, left_out_view.LEVEL_STEP)
+        if not ok:
+            return
+        try:
+            left_out_view.set_ghost_transparency(value)
+        except Exception as exc:                             # noqa: BLE001
+            _warn("The level could not be saved: {0}".format(exc))
+            return
+        try:
+            changed = left_out_view.apply_level(value)
+        except Exception as exc:                             # noqa: BLE001
+            # saved, then a part could not be redrawn: say THAT, not "not
+            # saved" (the one review round)
+            _warn("The level is saved ({0} %), but a left-out part could not "
+                  "be redrawn: {1}".format(value, exc))
+            return
+        FreeCAD.Console.PrintMessage(
+            "EMStudio: left-out parts are now drawn {0} % see-through "
+            "({1} part(s) redrawn).\n".format(value, changed))
+
+
 class _LeaveOut:
     """Leave the selected parts out of the simulation, or put them back.
 
@@ -823,8 +879,10 @@ class _LeaveOut:
                        "put them back (click again). The drawing and the "
                        "materials are not changed: every solver simply "
                        "passes over a part that is left out, and the run's "
-                       "notes name it. Select bodies, or a material to "
-                       "switch every part it holds.",
+                       "notes name it. In the 3-D view a left-out part is "
+                       "drawn grey, see-through and with dashed edges. "
+                       "Select bodies, or a material to switch every part "
+                       "it holds.",
         }
 
     def IsActive(self):
@@ -845,6 +903,24 @@ class _LeaveOut:
         if not targets:
             ana = _active_analysis(create=False)
             targets = [ana] if ana is not None else []
+        from emstudio.ui import left_out_view
+
+        def show_state():
+            # The view is an aid: a drawing error must never undo, or stand
+            # in the way of, the change to the simulation itself.
+            try:
+                left_out_view.sync(doc)
+            except Exception as exc:                        # noqa: BLE001
+                FreeCAD.Console.PrintWarning(
+                    "EMStudio: could not mark the left-out parts in the 3-D "
+                    "view ({0}); the simulation's list is correct.\n".format(exc))
+
+        # FIRST, outside the transaction below: bring the view up to date
+        # with lists that were edited without this command — a model saved
+        # by v1.17.0 (which ghosted nothing), an analysis deleted since, a
+        # copy of a ghosted part. Done inside, ONE undo of this click would
+        # have un-ghosted every such part while its list stayed as it was.
+        show_state()
         if not targets:
             _warn("There is no EM Analysis in this document yet, so there is "
                   "no simulation to leave a part out of.")
@@ -861,6 +937,11 @@ class _LeaveOut:
             for ana in targets:
                 t = analysis_mod.toggle_left_out(ana, parts)
                 said.append(("in '{0}': ".format(ana.Label) if several else "") + t)
+            # ...and SHOW it: a left-out part is drawn as a grey, see-through
+            # ghost with dashed edges, and gets its own look back when it
+            # comes back in. INSIDE the transaction, so one undo restores the
+            # list and the look together (emstudio.ui.left_out_view).
+            show_state()
             doc.commitTransaction()
         except Exception:
             doc.abortTransaction()
@@ -1381,14 +1462,15 @@ class _ShowResults:
                   "the document, so a FreeCAD restart clears them."
                   .format(ana.Label))
             return
-        _open_results_for(result)
+        _open_results_for(result, ana)
 
 
-def _open_results_for(result):
+def _open_results_for(result, analysis=None):
     """Open the right results dialog for whatever kind of result this is."""
     from emstudio.ui.results_dialog import show_sweep_results
 
-    show_sweep_results(result, parent=FreeCADGui.getMainWindow())
+    show_sweep_results(result, parent=FreeCADGui.getMainWindow(),
+                       analysis=analysis)
 
 
 #: Preference: pop the Pattern Frequencies dialog up inside Run Solver
@@ -1812,7 +1894,8 @@ class _RunSolver:
                             result.meta.get("duration_s", -1.0),
                             result.meta.get("workdir", "?")))
                     show_sweep_results(result,
-                                       parent=FreeCADGui.getMainWindow())
+                                       parent=FreeCADGui.getMainWindow(),
+                                       analysis=ana)
             else:
                 def on_success(result):
                     from emstudio.ui.eigenmode_dialog import EigenModeResultsDialog
@@ -2580,6 +2663,7 @@ def register():
     FreeCADGui.addCommand(CMD_WAVE_PORTS, _WavePortsFromSelection())
     FreeCADGui.addCommand(CMD_COIL, _CreateCoil())
     FreeCADGui.addCommand(CMD_LEAVE_OUT, _LeaveOut())
+    FreeCADGui.addCommand(CMD_LEFT_OUT_LOOK, _LeftOutLook())
     FreeCADGui.addCommand(CMD_SOLVER_NEC2, _AddSolverNEC2())
     FreeCADGui.addCommand(CMD_SOLVER_OPENEMS, _AddSolverOpenEMS())
     FreeCADGui.addCommand(CMD_SOLVER_ELMER, _AddSolverElmer())

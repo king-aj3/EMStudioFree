@@ -77,6 +77,20 @@ def cylinder(face):
     return Cylinder(surf.Radius, XYZ(c.x, c.y, c.z), XYZ(a.x, a.y, a.z))
 
 
+def curvature_radius(face):
+    # Face.curvatureAt answers the two principal curvatures (1/mm, signed);
+    # the larger magnitude is the tighter bend. A degenerate point (a cone's
+    # apex, a pole) raises in OpenCASCADE: "cannot be read" is inf here, so
+    # the caller's verdict never rests on a point that has no curvature.
+    u1, u2, v1, v2 = face.ParameterRange
+    try:
+        k = max(abs(float(c)) for c in
+                face.curvatureAt(0.5 * (u1 + u2), 0.5 * (v1 + v2)))
+    except Exception:                                        # noqa: BLE001
+        return float("inf")
+    return 1.0 / k if k > 0.0 else float("inf")
+
+
 #: FreeCAD surface TypeId -> (kernel kind, the attribute holding its
 #: direction). This is openems/geometry.py's own pre-move table
 #: (_FRAME_DIR_ATTR + _FRAME_FREE), so the kinds and directions it reads

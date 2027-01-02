@@ -468,6 +468,8 @@ def _analysis(doc, maxts=60000, endc=-80.0, nthreads=8, mr=20):
     from emstudio.objects import analysis as A
     from emstudio.objects import solver_objs as SO
     ana = A.makeAnalysis(doc)
+    # Auto-Fine Mesh (v1.18.0) out: see the note at this gate's frozen decks.
+    ana.removeProperty("AutoFineMesh")
     ana.FrequencyStart = "{0!r} Hz".format(F1)
     ana.FrequencyStop = "{0!r} Hz".format(F2)
     ana.FrequencyPoints = NPTS
@@ -1632,6 +1634,14 @@ def sec_deck(ctx):
                           patch.makePatch(d), None))):
         doc = FreeCAD.newDocument("lloe_frz" + tag)
         ana, sol = make(doc)
+        # These two pins ARE the claim "without Auto-Fine Mesh = the deck
+        # every release since v1.14.0 wrote": a new analysis has it on
+        # (v1.18.0). ⚠ Every model of this gate has the property REMOVED
+        # (a gate stand-in's state: off, and no note): the load machinery
+        # it proves was measured on that grid, and an analysis holding a
+        # load keeps that grid in the product too (writer._auto_fine_on).
+        if "AutoFineMesh" in ana.PropertiesList:
+            ana.removeProperty("AutoFineMesh")
         if sol is None:
             sol = [o for o in ana.Group if getattr(o, "EMStudioType", "")
                    == "EMStudio::SolverOpenEMS"][0]
@@ -1639,7 +1649,15 @@ def sec_deck(ctx):
         os.makedirs(wd, exist_ok=True)
         deck, _z0, _nr = W.write_deck(ana, sol, wd)
         FreeCAD.closeDocument(doc.Name)
-        h = hashlib.sha256(open(deck, "rb").read()).hexdigest()
+        # ...but for the block a switched-off model's deck gains when the
+        # rules WOULD change its grid: the notes header, the printed
+        # Auto-Fine note and a blank line (diffed against v1.17.0's deck,
+        # 2027-01-01: those three lines and nothing else).
+        import re
+        raw = re.sub(rb"# EMStudio model notes[^\n]*\n"
+                     rb"print\(\"EMStudio: NOTE - Auto-Fine Mesh is off[^\n]*\n\n",
+                     b"", open(deck, "rb").read())
+        h = hashlib.sha256(raw).hexdigest()
         check("no load: the {0} deck is v1.14.0's, byte for byte".format(tag),
               h == FROZEN_V1140[tag], h[:16])
     doc = FreeCAD.newDocument("lloe_decktext")
@@ -2292,6 +2310,8 @@ def msl_fixture(doc, load):
         # electrical length, as THIS grid models them).
         pads.append(part)
     ana = A.makeAnalysis(doc)
+    # Auto-Fine Mesh (v1.18.0) out: see the note at this gate's frozen decks.
+    ana.removeProperty("AutoFineMesh")
     ana.FrequencyStart = "{0!r} Hz".format(MSL_F1)
     ana.FrequencyStop = "{0!r} Hz".format(MSL_F2)
     ana.FrequencyPoints = MSL_N
@@ -2736,6 +2756,8 @@ def sec_placement(ctx):
     pfeed = _line(doc, "PFeed", (-5.0, 0, 0.0), (-5.0, 0, 1.524))
     shunt = _line(doc, "PShunt", (15.0, 0, 0.0), (15.0, 0, 1.524))
     ana = A.makeAnalysis(doc)
+    # Auto-Fine Mesh (v1.18.0) out: see the note at this gate's frozen decks.
+    ana.removeProperty("AutoFineMesh")
     ana.FrequencyStart = "2 GHz"
     ana.FrequencyStop = "3 GHz"
     ana.FrequencyPoints = 21
@@ -2773,6 +2795,8 @@ def sec_placement(ctx):
     gap = doc.addObject("Part::Feature", "CapGap")
     gap.Shape = Part.makeLine(V(-1.0, 0, a_ - t_ / 2), V(1.0, 0, a_ - t_ / 2))
     ana = A.makeAnalysis(doc)
+    # Auto-Fine Mesh (v1.18.0) out: see the note at this gate's frozen decks.
+    ana.removeProperty("AutoFineMesh")
     ana.FrequencyStart = "200 MHz"
     ana.FrequencyStop = "400 MHz"
     ana.FrequencyPoints = 21
@@ -2813,6 +2837,8 @@ def sec_placement(ctx):
         pb1 = _box(doc_, "Port1Box", (-MSL_LEN, -w, 0), (-g, w, MSL_H))
         pb2 = _box(doc_, "Port2Box", (g, -w, 0), (MSL_LEN, w, MSL_H))
         ana_ = A.makeAnalysis(doc_)
+        # Auto-Fine Mesh (v1.18.0) out: see the note at this gate's frozen decks.
+        ana_.removeProperty("AutoFineMesh")
         ana_.FrequencyStart = "{0!r} Hz".format(MSL_F1)
         ana_.FrequencyStop = "{0!r} Hz".format(MSL_F2)
         ana_.FrequencyPoints = MSL_N

@@ -15,6 +15,230 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 > next entry was written straight under the heading). It is the release safety
 > net; put it back rather than letting it go.
 
+## [1.18.0] — 2027-01-02
+
+> ⛳ Renamed from `[Unreleased]` on release.
+>
+> **Proof before the tag (2027-01-01 to 01-02, the home Linux box).** Two full
+> `--all` batteries. After the Auto-Fine Mesh batch: 135 of 135 gates passed,
+> none skipped (5,582 checks). On the final tree (Auto-Fine Mesh, the display
+> changes, the solver time limit and the long-open fixes): 135 of 135, none
+> skipped (5,629 checks), the eleven Elmer gates among them. One blemish, for
+> the record: an idle FreeCAD screen check left over from earlier in the day
+> sat beside the whole second run at about 5 % of one core; no gate timed
+> out. Logs: `build-logs/emstudio-v1.17.0/battery-all-20270101-083110.log`
+> and `battery-all-20270101-182117.log`.
+
+### Changed — the solver time limit is yours: 24 hours, and a box in Solver Setup
+
+Every solver run used to be stopped at a fixed figure nobody could see or
+change: 4 hours for openEMS and NEC-2, 1 hour for Palace, Elmer and
+FastHenry. A run stopped there was lost, and a legitimate 4.3-hour openEMS
+run was (2026-12-29).
+
+- **One limit for every solver, 24 hours unless you change it.** Setup ▸
+  Solver Setup has a new box, "Stop a solver after … hours"; 0 shows as
+  "never" and means no limit at all. It is saved as you change it and applies
+  to the next run. Cancel stops a run at any time, whatever the box says.
+- **The message is in your terms.** "python timed out after 14400 s" is now
+  "… was stopped at the solver time limit of 24 hours. Nothing was wrong with
+  the run: it needed longer", with where the limit is.
+- The environment variable `EMSTUDIO_SOLVER_LIMIT_H` outranks the box (for a
+  batch script); the box says so when it is set. A figure that cannot be read
+  is treated as the default, never as "no limit".
+- The CFD chains (OpenFOAM) keep their own per-stage limits.
+- Gate `solver_timeout`: the default, the saved figure, 0, the environment,
+  a damaged value, a real run stopped at a one-second limit, and a source
+  check that no solver keeps a fixed figure.
+
+### Changed — openEMS: "time left" is projected from the energy decay
+
+A user reported (2027-01-01): "sometimes the solver is very pessimistic, says
+it will be an hour at 5 minutes in and then finishes a few minutes later".
+That was by design, not by accident: the figure counted down to the timestep
+CAP, and openEMS stops when the field energy has decayed to its end
+criterion, usually long before the cap.
+
+- Once the energy is falling, the stop is **projected from the measured
+  decay rate** (the figure openEMS prints on every progress line), using the
+  slower of the rate since the decay began and the rate over the last
+  readings, so a model that rings down slowly reads long, not short.
+- Until there is a decay to project from (the pulse is still going in), the
+  figure is the cap and **says "at most"** instead of "about", and the label
+  ends "stops earlier once the energy has decayed".
+- The label shows the decay itself: "energy -23 dB of -40 dB".
+- **The bar can step back.** When a run turns out longer than projected (the
+  decay slows), the bar moves back to match, because the time-left figure is
+  worked out from it: a bar held in place read "about 4 min left" with 24
+  minutes truly left in the one review round's experiment.
+- Replayed on a real run (the inverted-F example, cap 30,000 steps, ended at
+  15,050): the old bar read 50 % at the moment the run finished; the new one
+  read 69 % at the true 65 %, 89 % at 85 %, 99 % at 93 %.
+- Gate `solver_progress`: 44 checks, driven through the runner's own reader
+  with openEMS's real lines (the projection, the slower-rate rule, a plateau,
+  rising energy, a restarted counter, the cap, and the wording).
+
+### Added — Left-Out Parts' Look…: how see-through a left-out part is drawn
+
+The ghost (below) was first drawn 80 % see-through, and a small part all but
+vanished. It is 60 % now, and the level is yours: **Analysis ▸ Left-Out
+Parts' Look…** (20 to 90 per cent). It applies at once to every left-out
+part in every open document and is remembered. The drawing only: no model,
+no list and no input file changes. 53 commands.
+
+### Fixed — seven long-open items
+
+- **Palace below a waveguide port's cut-off.** Palace's |S11| there reads
+  tens of dB ABOVE 0 dB (a 20.2 mm pipe: +46 to +59 dB below its 8.70 GHz
+  cut-off) because there is no travelling mode to normalise by, and Best
+  match, VSWR and the Smith chart took it as a match. The samples are kept
+  (|S21| there is a true figure) and the run now WARNS, naming the port and
+  the band. Gate `circwaveguide_palace`.
+- **The PDF report's first page printed "nan".** One unusable sample was
+  enough ("Best match nan dB", "Min VSWR nan"). The best match is now taken
+  over the usable samples, and a sweep with none says so in words. Gate
+  `report_pdf`.
+- **The Element Designer's Verify skipped the pre-run port check** that
+  every other openEMS run makes. It makes it now (our own designs read "no
+  findings", so nothing changes today).
+- **The results window drew another model's outline** when two models were
+  open and each had an analysis of the same name (every new document's is
+  "EM Analysis"): it looked the analysis up by name in whichever document
+  was active. It is told which analysis its result came from now, and a
+  result whose document has been closed gets no outline, never the wrong
+  one.
+- **Show in 3-D View put the balloon on the active document**, which with
+  two models open was not always the model the result belonged to. It goes
+  on the result's own model, which is also brought to the front.
+- **Dish Feed: the match line on a model with several feeds driven at once**
+  was the FIRST port's S11 under the name "the feed's match". It is not
+  shown for such a run, and the words say why.
+- **A material's saved numbers cannot be replaced by its preset while a
+  file is opened.** The guard was there; nothing tested it (the test that
+  would have passed without it). It is pinned now, and proven by removing
+  the guard once.
+
+### Added — a left-out part is visible, and the 3-D pattern is drawn properly
+
+Both from one forum user's mail (2027-01-01).
+
+- **Leave Out of Simulation now shows in the 3-D view.** It used to change a
+  list and nothing you could see; switching lenses in and out of one model,
+  he could not tell what was in. A left-out part is now drawn as a ghost:
+  grey, 60 % see-through, edges dashed. Put back, it has exactly the look it
+  had, and one Undo takes back the list and the look together. A part
+  coloured face by face keeps its colours (it is ghosted by transparency and
+  dashes only). A part two analyses leave out stays a ghost until both let it
+  back in. The model is not touched; the look to give back is kept in one
+  hidden property on the part while it is out. A model saved with parts
+  already left out shows them as ghosts from the next time the command is
+  used. Headless runs are unchanged.
+- **The 3-D pattern no longer shows its sampling.** On the same data our
+  balloon looked cruder than a commercial tool's: one flat colour per
+  5-degree patch, no light, no frame, and a slit where the pattern's last
+  column did not meet its first. It is now drawn on a 2.5-degree grid, lit,
+  with the three principal planes as rings, the axes, and the peak named on
+  the colour bar; the balloon in the 3-D view (and in the System designers'
+  views) is drawn on the same fine grid. ⚠ Drawing only: points between the
+  solver's samples are interpolated in POWER (halfway between 0 dBi and a
+  -40 dBi null is -3 dBi, not -20), every solver sample is on the surface
+  unchanged, nothing drawn exceeds the solver's peak, and every number a
+  window prints is still read from the solver's own samples.
+- **The balloon has a frame, and the model is drawn inside it.** In the
+  3-D view a pattern balloon now comes with one "Pattern frame" object: the
+  three principal rings at the peak's radius and the three axes (an
+  ordinary Part object: hide or delete it like any other; a second balloon
+  at the same place reuses it). In the results window's 3-D tab the
+  analysed model's edges are drawn over the balloon like an X-ray, scaled
+  exactly as they sit inside it in the 3-D view, so the pattern is seen
+  over the antenna that made it. A model of more than 600 edges is left out
+  of that picture rather than drawn in part. A pattern that is a single cut
+  gets a sentence in place of the 3-D picture.
+- **The Dish Feed tab shows the feed's match as a figure of its own.** Its
+  three efficiencies describe the pattern, referred to radiated power, and
+  never included the match; the same user read them as if they did and asked
+  for a third line. There is now a fourth curve, aperture × the feed's
+  match, and a sentence: the share of the offered power the feed accepts at
+  this frequency (1 − |S11|², interpolated in power between the run's own
+  sweep points, never extrapolated). The pattern's three figures are
+  unchanged by it, and the closing line no longer lists mismatch among what
+  is left out.
+- Gates: `pattern_vtu` 61 checks (the fine grid, the frame, the picture); `dishfeed` four
+  new checks (the match); gui_smoke 67 (the ghost, its restore, the undo,
+  per-face colours; the match line on a perfect and a -6 dB feed).
+
+### Added — Auto-Fine Mesh (openEMS): the grid is refined where one cell is not enough
+
+- **What went wrong.** A forum user's lens feed, a 22 mm pipe with a 0.9 mm
+  wall, gave a null on its own axis at the default MeshResolution of 20 and
+  the right pattern at 30. The cause was the pipe wall: a metal wall got one
+  cell across, and a CURVED wall one cell thick is a staircase with holes in
+  it. The wall leaked. The same user's waveguide probe had its best match 4 %
+  low, and no MeshResolution cured it: the guide was one solid, and the walls
+  inside a solid got no grid lines. And the cell was sized for the wavelength
+  in air everywhere, dielectrics included.
+- **What it does now.** A new analysis has `AutoFineMesh` on. It gives two
+  cells across a thin curved or slanted metal wall, a grid line on every
+  flat wall inside an irregular metal solid, two cells across a small metal
+  part, and MeshResolution cells per wavelength inside each dielectric, with
+  a grid line on each face of a box-shaped part it refines. Flat plates in a
+  grid plane and solid rods along a grid axis are left as they were, and so
+  is thin metal that is not a wall off the axes: a tilted rod, a wire helix,
+  a bracket or guide body whose flat faces lie in grid planes. The mesher
+  reads the part's faces to tell (wide and gently curved or tilted is a
+  wall; curled round its own thickness is a wire).
+- **Two kinds of model keep the earlier mesher**, switch on or not: a model
+  in microstrip mode, which has its own trace-aware grid, and a model
+  holding a lumped load, whose stability guard and read-out were measured
+  on the earlier grid. On both the new rules made calibrated results worse.
+- **Measured.** The lens feed at MeshResolution 20: -10.6 dBi on axis before,
+  8.28 dBi after (8.30 dBi at MeshResolution 40), in 164 s against 333 s. The
+  probe in a guide cut from one block: best match 10.88 GHz before (10.98 GHz
+  even at MeshResolution 80), 11.40 GHz after, and 11.26 / 11.44 / 11.30 GHz
+  at 30 / 40 / 60 with the walls on the grid. A ceramic slab (permittivity 9.8) drawn as a box in waveguide,
+  against theory: resonances +0.61, -0.24 and -1.33 % off before, within
+  0.15-0.34 % after.
+- **Saved models are not changed.** A model saved before this release starts
+  with the switch off and keeps its grid. If the rules would change it, the
+  run prints one note naming the parts and how to turn the switch on.
+- **Cost.** More cells where a rule applies; runs with dielectrics or thin
+  curved metal take longer (the 2.4 GHz patch template: 44,733 cells to
+  54,653). The grid is printed before the run as always.
+- **Open air is no longer filled twice (switch on).** Local refinement used
+  to lay a line every global cell through the air on its axis, stretched a
+  little over the cell, and the smoother then cut each in two. With the
+  switch on only the graded lines round a part are kept, and the refinement
+  grades away from lines that are already fine. A saved model's deck keeps
+  every line it had.
+- A rectangular waveguide port's two planes are put on the grid when the
+  switch is on, as the round port's already were. A face drawn away from
+  the geometry's own planes used to run only when a grid line happened to
+  fall on it.
+- A conductor that a lumped port or load sits on keeps its grid: the
+  element's read-out was measured there.
+- **The five openEMS example files are saved with the switch on**, so an
+  example and the template it came from give the same answer. Solved as
+  shipped before and after: the 2.4 GHz patch 2.3328 to 2.3424 GHz (-10.5 to
+  -10.7 dB, 46,371 to 72,850 cells); the n78 patch 3.3950 to 3.4020 GHz
+  (-10.7 to -10.6 dB, 52,245 to 79,866 cells); the inverted-F 2.4229 to
+  2.4377 GHz, -28.7 to -31.3 dB, 53.5 + 1.5j to 52.7 + 0.5j ohm (0.66 M to
+  1.47 M cells, 26 s to 62 s; the new figure sits in the middle of the mesh
+  spread the template's own study recorded, 2.423-2.457 GHz). The PIFA and the
+  microstrip notch filter are unchanged to the last digit (no rule touches
+  the PIFA; microstrip keeps its own mesher). Tutorials 34 and the
+  inverted-F table, the examples' README and the capability table quote the
+  new figures beside the old.
+- The geometry kernel answers one new question, `curvature_radius` (a
+  face's tightest radius of curvature), on both backends; it is how a wire
+  is told from a wall.
+- Gates: `auto_fine_mesh` (FAST, 40 checks: the plan each rule adds, what
+  it leaves alone, the note, the air no longer filled twice) and
+  `auto_fine_openems` (SOLVER: the leaking wall and the low probe
+  reproduced with the switch off and cured with it on, live, and the cell
+  estimate held against openEMS's own grid).
+  With the switch off the patch template's deck is the v1.17.0 deck byte
+  for byte but for the note.
+
 ## [1.17.0] — 2026-12-31
 
 > ⛳ Renamed from `[Unreleased]` on release.

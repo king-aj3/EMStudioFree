@@ -22,14 +22,14 @@ import time
 
 from emstudio.meshing import gmsh_3d
 from emstudio.solvers import progress
-from emstudio.solvers.base import SolverError, SolverJob, make_workdir
+from emstudio.solvers.base import SOLVE_LIMIT, SolverError, SolverJob, make_workdir
 
 from . import writer3d
 from .parser import parse_mesh_names
 from .runner import _resolve_elmersolver, elmer_env, find_elmergrid
 
 _MESH_TIMEOUT_S = 900
-_SOLVE_TIMEOUT_S = 3600
+_SOLVE_TIMEOUT_S = SOLVE_LIMIT   # the user's limit (was a fixed 1 h)
 
 _NORM_RE = re.compile(
     r"ComputeChange:\s+\S+\s+\(ITER=\d+\)\s+\(NRM,RELC\):\s+\(\s*([0-9.Ee+-]+)"

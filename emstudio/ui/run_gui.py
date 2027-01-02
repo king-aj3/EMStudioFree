@@ -153,7 +153,7 @@ def _clock(seconds):
     return "{0:.0f} h {1:02.0f} m".format(seconds // 3600, (seconds % 3600) // 60)
 
 
-def _eta_text(state, done, total):
+def _eta_text(state, done, total, upper=False):
     """The four numbers AJ asked for: done, to go, elapsed, and the ETA.
 
     ``42% done  ·  58% to go  ·  elapsed 1 min 20 s  ·  about 2 min left``
@@ -169,6 +169,12 @@ def _eta_text(state, done, total):
     The ETA is also deliberately COARSE — rounded to 5 s, then whole minutes.
     A countdown re-rendered every 200 ms that ticks 97, 94, 96, 91 reads as
     broken even when it is perfectly accurate.
+
+    ``upper``: the fraction is of the WORST case (an openEMS run before its
+    energy has started to fall is measured against its timestep cap, which
+    it will almost never reach), so the figure is "at most", never "about".
+    Saying "about an hour" there and finishing in minutes is what a user
+    reported on 2027-01-01.
     """
     pct = 0.0 if total <= 0 else max(0.0, min(1.0, done / total))
     elapsed = time.time() - state.t_start
@@ -178,14 +184,15 @@ def _eta_text(state, done, total):
     if elapsed < 3.0 or pct < 0.05 or pct >= 1.0:
         return "  ·  ".join(parts)
     remain = elapsed * (1.0 - pct) / pct
+    word = "at most" if upper else "about"
     if remain < 10:
         eta = "a few seconds left"
     elif remain < 90:
-        eta = "about {0:.0f} s left".format(round(remain / 5.0) * 5.0)
+        eta = "{0} {1:.0f} s left".format(word, round(remain / 5.0) * 5.0)
     elif remain < 3600:
-        eta = "about {0:.0f} min left".format(remain / 60.0)
+        eta = "{0} {1:.0f} min left".format(word, remain / 60.0)
     else:
-        eta = "about " + _clock(remain) + " left"
+        eta = word + " " + _clock(remain) + " left"
     parts.append(eta)
     return "  ·  ".join(parts)
 
@@ -202,13 +209,16 @@ def _apply_progress(dlg, state, label):
         dlg.setRange(0, 1000)
     dlg.setValue(int(max(0.0, min(1.0, done / total)) * 1000))
     head = note or label
-    dlg.setLabelText("{0}\n{1}".format(head, _eta_text(state, done, total)))
+    from emstudio.solvers import progress as _progress
+    dlg.setLabelText("{0}\n{1}".format(
+        head, _eta_text(state, done, total,
+                        upper=_progress.is_upper_limit(note))))
 
 
 def _remember_and_finish(state, parent, analysis):
     if state.error is None and state.result is not None:
         remember_result(analysis, state.result)
-    _finish(state, parent)
+    _finish(state, parent, analysis)
 
 
 #: Preference that mutes the pre-solve estimate dialog, like the Pattern
@@ -741,7 +751,7 @@ def run_generic_gui(label, run_fn, on_success, parent=None,
     return state
 
 
-def _finish(state, parent):
+def _finish(state, parent, analysis=None):
     if state.error is not None:
         QtWidgets.QMessageBox.critical(
             parent, "EMStudio — solver failed", str(state.error)
@@ -762,4 +772,4 @@ def _finish(state, parent):
 
     # Non-modal on purpose: the results feed the 3-D viewport (balloon +
     # floating scrubber), and a modal dialog would input-block both.
-    show_sweep_results(result, parent=parent)
+    show_sweep_results(result, parent=parent, analysis=analysis)

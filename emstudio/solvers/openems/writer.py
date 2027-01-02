@@ -255,7 +255,426 @@ def _axis_zones(src, step):
     return zones
 
 
-def _refinement_plan(mats, mesh_res_mm, lumped_spans=(), small_mm=0.0):
+#: AUTO-FINE MESH (v1.18.0; the analysis's ``AutoFineMesh`` switch, ON for a
+#: new analysis, OFF on a document saved before it so that model keeps the
+#: grid its results were computed on).
+#: Cells across the wall of a metal part whose thinness does NOT lie along a
+#: grid axis -- a tube, a cone, a slanted sheet. One cell
+#: (:data:`MIN_CELLS_ACROSS_METAL`) is enough for a FLAT plate in a grid
+#: plane: one line inside it and it is a closed sheet. A curved wall at one
+#: cell is a staircase one point thick, and a staircase one point thick has
+#: HOLES at its steps -- the wall leaks. ⛳ MEASURED 2026-12-31 on a forum
+#: user's lens feed (a 22 mm pipe, 0.9 mm wall, eps_r 2.7 lens, 10.5 GHz;
+#: on-axis gain / dish efficiency at f/D 0.40):
+#:     MeshResolution 20, one cell   -10.6 dBi / 14.3 %   (a null ON AXIS)
+#:     MeshResolution 25, one cell   -10.3 dBi / 14.2 %
+#:     MeshResolution 30, one cell     8.33 dBi / 74.6 %  (cell < wall)
+#:     MeshResolution 40, one cell     8.30 dBi / 74.5 %
+#:     MeshResolution 20, 1.5 cells    8.32 dBi / 74.5 %
+#:     MeshResolution 20, two cells    8.26 dBi / 74.5 %
+#: Two is the owner's choice (2026-12-31): the sampling-theorem floor for a
+#: feature, taken over the cheaper 1.5 for a better answer the first time.
+AUTO_FINE_CELLS_ACROSS_WALL = 2.0
+
+#: Cells across the smallest dimension of a SMALL metal part (a post, a tab,
+#: a stub), whatever its shape: the sampling floor for a feature, the
+#: owner's rule (2026-12-31: "at MINIMUM ... honor Nyquist"). One cell
+#: across a part leaves its width to where the grid lines happen to fall.
+#: ⚠ NOT separately measured. The WR-90 probe this was first credited with
+#: (best match 10.88 GHz at MeshResolution 20, 11.22 with the rule) was a
+#: confounded measurement: that grid was also twice as dense through the
+#: air (see _SLIM_SRC). Redone 2027-01-01 with the air at its true cell:
+#:     this rule alone                      10.82 GHz
+#:     the guide's inner walls on the grid   11.40 GHz   (_auto_fine_metal_faces)
+#:     both                                  11.24 GHz
+#:     walls on the grid, MeshResolution 30 / 40 / 60:  11.26 / 11.44 / 11.30
+#: The walls are what the probe needed; with them every grid is within 1 %
+#: of 11.3 GHz and this rule's share is inside that scatter.
+AUTO_FINE_CELLS_ACROSS_SMALL = 2.0
+
+#: A metal part is "small" when its LARGEST bounding-box side is under this
+#: many global cells (8 cells = 0.4 wavelength at MeshResolution 20). The
+#: bound is what keeps the rule off plates, ground planes and long tubes,
+#: whose faces the thirds rule and the wall rule already place: without it
+#: every sheet in a model would be refined over its whole face.
+AUTO_FINE_SMALL_MAX_CELLS = 8.0
+
+#: Below this refractive index a dielectric is not worth a zone: its cells
+#: would shrink by under 2 %, inside what grading moves them anyway.
+AUTO_FINE_MIN_INDEX = 1.02
+
+
+def _auto_fine_on(analysis, msl_mesh=False):
+    """Whether Auto-Fine Mesh shapes THIS run's grid.
+
+    The analysis's switch; a document saved before it (no property until it
+    is restored in the workbench) and a gate's stand-in read as OFF. Two
+    kinds of model keep the pre-v1.18.0 mesher whatever the switch says,
+    because their own meshing was measured on it and a finer or regraded
+    grid was measured to BREAK it (lumped_load_openems, 2027-01-01):
+
+    * microstrip mode (``msl_mesh``): its trace-aware grid — the cell sized
+      in the substrate, the strip's thirds — is its own rule set; with these
+      rules on top a calibrated cut-line fixture was 0.41 off in S21 where
+      0.03 is the tolerance;
+    * an analysis holding a lumped LOAD: the load's stability guard and its
+      V/I/P read-out were measured on that grid; regraded, a parallel R-L-C's
+      read-out refused itself (NaN) across its band.
+    """
+    if msl_mesh or not bool(getattr(analysis, "AutoFineMesh", False)):
+        return False
+    try:
+        return not query.get_loads(analysis)
+    except Exception:                                      # noqa: BLE001
+        return True         # a stand-in the query cannot read: no loads
+
+
+def _auto_fine_note(analysis, mats, mesh_res_mm, lumped_spans, small_mm,
+                    in_material=False):
+    """The note a model with the switch OFF gets when ON would change its
+    grid — or None. Names the parts, so the user can judge whether the part
+    matters (a pipe that carries the field does; a bracket does not).
+
+    ⚠ Only when the property EXISTS and is off: a gate's stand-in analysis
+    has no such property, and a note there would break every control that
+    asserts a clean run for a reason that is not the product's.
+    """
+    if getattr(analysis, "AutoFineMesh", None) is not False:
+        return None
+    try:
+        held = in_material or bool(query.get_loads(analysis))
+    except Exception:                                      # noqa: BLE001
+        held = in_material
+    if held:
+        return None     # the switch would change nothing there: _auto_fine_on
+    on = [e for e in _refinement_plan(mats, mesh_res_mm, lumped_spans,
+                                      small_mm, auto_fine=True,
+                                      in_material=in_material)
+          if e.get("auto_fine")]
+    if not on:
+        return None
+
+    def names(kind):
+        seen = []
+        for e in on:
+            lab = str(e["src"].get("label") or e["prim"].get("label") or "?")
+            if e["auto_fine"] == kind and lab not in seen:
+                seen.append(lab)
+        if not seen:
+            return ""
+        return ", ".join("'{0}'".format(n) for n in seen[:4]) + (
+            " and {0} more".format(len(seen) - 4) if len(seen) > 4 else "")
+
+    parts = []
+    if names("wall"):
+        parts.append(
+            "{0} is thin metal lying off the grid axes and is one cell "
+            "thick; if it is a hollow WALL (a tube, a cone) it is drawn as "
+            "a staircase that can LEAK (measured: a 0.9 mm pipe wall at one "
+            "cell put a false null on a feed's axis)".format(
+                names("wall")))
+    if names("small"):
+        parts.append(
+            "the small metal part {0} has under two cells across it, so its "
+            "width follows the grid lines".format(names("small")))
+    if names("faces"):
+        parts.append(
+            "the flat walls inside {0} are not on grid lines, so they are "
+            "drawn up to half a cell off (measured: a waveguide probe's "
+            "best match 4 % low at every MeshResolution)".format(
+                names("faces")))
+    if names("dielectric"):
+        parts.append(
+            "inside {0} the cells are sized for the wavelength in AIR, and "
+            "the wavelength in the material is shorter".format(
+                names("dielectric")))
+    # ⚠ "off", not "saved before": the switch is also off where a user
+    # turned it off, and a note that gave the wrong reason would be argued
+    # with instead of read (found by the measurement run, 2026-12-31).
+    return ("EMStudio: NOTE - Auto-Fine Mesh is off on this analysis (a "
+            "model saved before v1.18.0 starts with it off, so that it "
+            "keeps the grid its results were computed on): "
+            + "; ".join(parts) + ". Set AutoFineMesh to "
+            "true on the analysis to refine these automatically; the run "
+            "takes longer and the answer can move, toward the right one.")
+
+
+def _src_extents(src):
+    return [abs(float(src["stop"][i]) - float(src["start"][i]))
+            for i in range(3)]
+
+
+#: A part is a thin WALL off the grid axes when its bounding box is, on
+#: every axis, more than this many times its 2V/A. ⚠ Not 1: 2V/A under-reads
+#: a SOLID part's thickness — a round or square rod's is half its width (box
+#: = 2 x 2V/A), a ball's a third (3 x) — and a solid rod is not a wall: two
+#: cells across ITS 2V/A would be four or more across the rod, on every
+#: tube of a wire-like antenna, for nothing (a solid part cannot leak). A
+#: tube's box is its DIAMETER against its wall (24 x for a 22 mm pipe with a
+#: 0.9 mm wall). Four sits clear of every solid shape and of a plate tilted
+#: by under about 1.7 degrees (a 100 mm plate 1 mm thick).
+AUTO_FINE_WALL_BOX_RATIO = 4.0
+
+
+def _thin_off_axis(src, feature):
+    """True when a part is a thin wall whose thinness lies along NO grid axis
+    (a tube, a cone, a slanted sheet) — see :data:`AUTO_FINE_WALL_BOX_RATIO`.
+    A plate in a grid plane has a bounding box as thin as the plate.
+    ⚠ The box test runs FIRST and the faces only narrow it: no part that the
+    box test refused can gain the rule.
+    """
+    pos = [e for e in _src_extents(src) if e > 0.0]
+    if not (pos and min(pos) > AUTO_FINE_WALL_BOX_RATIO * feature):
+        return False
+    # The box alone also catches a rod off the axes, a wire helix and a
+    # bracket bent square to the grid — thin by 2V/A, but nothing a grid can
+    # leak through. The part's own faces settle it (geometry.off_axis_wall);
+    # a part with none to read (an imported mesh) keeps the box's verdict,
+    # which errs toward cells.
+    verdict = geometry.off_axis_wall(src.get("solid"), feature)
+    return True if verdict is None else verdict
+
+
+def _prim_sources(p):
+    return p.get("sources") or [
+        {"label": p.get("label"), "start": p["start"], "stop": p["stop"]}]
+
+
+def _box_zones(src, step):
+    """One zone per axis over the part's whole bounding box, at ``step``."""
+    zones = {}
+    for i in range(3):
+        lo = min(float(src["start"][i]), float(src["stop"][i]))
+        hi = max(float(src["start"][i]), float(src["stop"][i]))
+        zones[i] = [(lo, hi, step)] if hi > lo else []
+    return zones
+
+
+def _other_planes(mats, p):
+    """({axis: metal box planes}, {axis: every other part's planes}) — what a
+    face line of ``p`` must not land on, or a hair from."""
+    metal = {0: set(), 1: set(), 2: set()}
+    other = {0: set(), 1: set(), 2: set()}
+    for m in mats:
+        is_metal = m["kind"] in ("metal", "conducting_sheet")
+        for q in m["prims"]:
+            if q is p:
+                continue
+            for src in ([q] + list(q.get("sources") or ())):
+                for i in range(3):
+                    for c in (float(src["start"][i]), float(src["stop"][i])):
+                        other[i].add(c)
+                        if is_metal and q["kind"] == "box":
+                            metal[i].add(c)
+    return metal, other
+
+
+def _face_lines(p, src, mats=(), mesh_res_mm=0.0):
+    """``{axis: (lines...)}`` — the faces of a BOX part as grid lines.
+
+    ⛳ MEASURED 2026-12-31 (a 25 mm eps_r 9.8 slab in WR-90, S11 nulls
+    against transmission-line theory): no line is put on the faces of a
+    box-shaped DIELECTRIC (openEMS's edge rule is for metal; only an STL
+    part's bounding box is anchored), so a slab's faces fall up to a third
+    of a cell from a line, the slab is solved a fraction of a cell too long
+    or short, and the error does NOT shrink with MeshResolution in the usual
+    way (+0.5 % at MeshResolution 40 and still at 60). With the faces on
+    lines the same runs converge as 1/N^2 (0.56 % then 0.25 %). An STL
+    part has these lines already, so it gets none here.
+    ⚠ Two faces get NO line (review, 2027-01-01):
+      * one in the plane of a metal BOX's face (a substrate as wide as its
+        ground plane): that edge belongs to openEMS's thirds rule — a line a
+        third of a cell inside the metal and one two thirds outside — and a
+        line ON it would undo the rule (the patch template got -31.67, -30,
+        -29.17);
+      * one within a tenth of a cell of another part's plane, without being
+        on it: the two lines would make a sliver cell, and the smallest cell
+        sets the time step for the whole run (a face at 30 beside an STL
+        part at 30.02 cut it tenfold). The other part's plane is the line.
+    """
+    if p["kind"] != "box":
+        return {}
+    metal, other = _other_planes(mats, p)
+    out = {}
+    for i in range(3):
+        lo = min(float(src["start"][i]), float(src["stop"][i]))
+        hi = max(float(src["start"][i]), float(src["stop"][i]))
+        if hi <= lo:
+            continue
+        keep = []
+        for c in (lo, hi):
+            if any(abs(c - m) <= 1e-9 for m in metal[i]):
+                continue
+            if any(1e-9 < abs(c - o) <= mesh_res_mm / 10.0 for o in other[i]):
+                continue
+            keep.append(c)
+        if keep:
+            out[i] = tuple(keep)
+    return out
+
+
+def _auto_fine_metal_faces(mats, mesh_res_mm):
+    """Plan entries that put a grid line ON every flat, axis-aligned face
+    read from an IRREGULAR metal solid (a waveguide body, a cavity, a
+    bracket): the inside walls of anything cut from one block.
+
+    openEMS lays lines round a BOX's edges by itself; a part written as a
+    polyhedron gets only its bounding box, so the walls INSIDE that box —
+    a waveguide's four inner walls and its back short — fall wherever the
+    global grid happens to put lines, up to half a cell off, and the metal
+    is drawn to the nearest line. ⛳ MEASURED 2027-01-01 on a coax probe in
+    WR-90 (a 6.4 mm pin 6 mm ahead of the back short), frequency of best
+    match at MeshResolution 20: 10.88 GHz without these lines, 11.40 GHz
+    with them; with them at MeshResolution 30 / 40 / 60: 11.26 / 11.44 /
+    11.30 GHz. ⚠ The earlier "converged 11.12-11.22 GHz" was taken on grids
+    WITHOUT these lines and is not a reference.
+    Lines only — no cell is made finer by this rule. A face within a tenth
+    of a cell of another plane gets none (the sliver rule of _face_lines).
+    """
+    out = []
+    known = {0: set(), 1: set(), 2: set()}
+    for m in mats:
+        for p in m["prims"]:
+            for box in [p] + list(p.get("sources") or ()):
+                for i in range(3):
+                    known[i].add(float(box["start"][i]))
+                    known[i].add(float(box["stop"][i]))
+    by_prim = {}
+    for ax, _sg, pos, lo, hi, _lab, p, m, read in _metal_faces(mats):
+        if not read:
+            continue
+        # a face at least a cell wide both ways: a facet is not a wall
+        if any(hi[j] - lo[j] < mesh_res_mm for j in range(3) if j != ax):
+            continue
+        if any(abs(pos - c) <= mesh_res_mm / 10.0 for c in known[ax]):
+            continue            # on, or a hair from, a line that exists
+        known[ax].add(pos)
+        by_prim.setdefault(id(p), (p, m, {0: [], 1: [], 2: []}))[2][ax].append(pos)
+    for p, m, lines in by_prim.values():
+        out.append({"src": p, "prim": p, "mat": m, "step": mesh_res_mm,
+                    "blanket": None, "zones": {0: [], 1: [], 2: []},
+                    "face_lines": {i: tuple(sorted(v))
+                                   for i, v in lines.items() if v},
+                    "auto_fine": "faces"})
+    return out
+
+
+#: A small part's thinnest side is a SHEET's thickness, not a width, when
+#: the next side is more than this many times longer — a strip, a tab cut
+#: from sheet. Its thickness is left at one cell (a flat conductor in a grid
+#: plane is there with one line in it, the v1.14.0 rule, and two would
+#: halve the time step of every board with a strip on it for nothing).
+AUTO_FINE_SHEET_RATIO = 4.0
+
+
+#: Along a small part more than twice this many widths long, only this many
+#: widths at each END are refined (see _auto_fine_small_metal). The WR-90
+#: probe the rule was measured on is 4.25 widths long: refined whole.
+AUTO_FINE_END_LENGTHS = 3.0
+
+
+def _auto_fine_small_metal(mats, mesh_res_mm, lumped_spans=()):
+    """Plan entries for :data:`AUTO_FINE_CELLS_ACROSS_SMALL` (see there).
+
+    The step is half the part's smallest WIDTH and it is applied on every
+    axis of its box but a sheet's thickness. ⛳ MEASURED 2026-12-31 on the
+    WR-90 probe (converged 11.12-11.22 GHz): refining only the two axes
+    across the pin gave 11.04 GHz, all three 11.18 — the field at a pin's
+    TIP is as fine as the pin, so its length axis needs the same cell.
+    ⚠ No face lines here: a metal BOX's edges belong to openEMS's thirds
+    rule (a line a third inside, two thirds outside), and a line ON the
+    face would undo it — the lumped-load gate's strip models caught that.
+    """
+    def at_a_load(src):
+        # ⚠ A conductor a lumped PORT or LOAD sits on keeps its grid — the
+        # rule the gap entries already follow for the element's own gap. A
+        # load's stability guard and its V/I/P read-out were measured on the
+        # grid where the element's cell and the conductor beside it are of
+        # a size: refining the conductor all round put a parallel R-L-C's
+        # share of the power 0.07 from network theory, against 0.03
+        # (lumped_load_openems pRLC_d40, 2027-01-01). And a port in the same
+        # gap must get the same grid as a load there, which is what lets
+        # the two be compared at all (that gate's Anchor 1).
+        lo = [min(float(src["start"][i]), float(src["stop"][i])) for i in range(3)]
+        hi = [max(float(src["start"][i]), float(src["stop"][i])) for i in range(3)]
+        tol = 1e-6
+        return any(all(lo[i] <= s_hi[i] + tol and hi[i] >= s_lo[i] - tol
+                       for i in range(3)) for s_lo, s_hi in lumped_spans)
+
+    out = []
+    for m in mats:
+        if m["kind"] not in ("metal", "conducting_sheet"):
+            continue
+        for p in m["prims"]:
+            for src in _prim_sources(p):
+                ext = _src_extents(src)
+                pos = sorted(e for e in ext if e > 0.0)
+                if not pos or max(pos) >= AUTO_FINE_SMALL_MAX_CELLS * mesh_res_mm:
+                    continue
+                if at_a_load(src):
+                    continue
+                # A part drawn with NO thickness (a strip as a face) is a
+                # sheet already: both its sides are widths. Only a SOLID
+                # whose thinnest side is far under the next is read as sheet
+                # stock (the zero side used to be mistaken for "no side",
+                # and the strip's width then for its thickness).
+                flat = len(pos) < 3
+                sheet = (not flat
+                         and pos[1] > AUTO_FINE_SHEET_RATIO * pos[0])
+                width = pos[1] if sheet else pos[0]
+                step = width / AUTO_FINE_CELLS_ACROSS_SMALL
+                if step >= mesh_res_mm:
+                    continue        # the global grid already gives it two
+                zones, skipped = {}, False
+                for i in range(3):
+                    e = ext[i]
+                    if e <= 0.0 or (sheet and not skipped and e == pos[0]):
+                        zones[i] = []
+                        skipped = skipped or e == pos[0]
+                        continue
+                    lo = min(float(src["start"][i]), float(src["stop"][i]))
+                    if e > AUTO_FINE_END_LENGTHS * 2.0 * width:
+                        # A LONG thin part (a rod, a whip): the fine cell
+                        # is for its two ends, where the field is as fine
+                        # as the rod. All along it the cell cost 7x the
+                        # cells of a 480 mm rod model for nothing (review,
+                        # 2027-01-01).
+                        z = AUTO_FINE_END_LENGTHS * width
+                        zones[i] = [(lo, lo + z, step), (lo + e - z, lo + e, step)]
+                    else:
+                        zones[i] = [(lo, lo + e, step)]
+                out.append({"src": src, "prim": p, "mat": m, "step": step,
+                            "blanket": None, "zones": zones,
+                            "auto_fine": "small"})
+    return out
+
+
+def _auto_fine_dielectric(mats, mesh_res_mm):
+    """Plan entries that keep MeshResolution cells per wavelength INSIDE a
+    dielectric: the global cell is a fraction of the VACUUM wavelength, and
+    in a material of index n the wavelength is n times shorter.
+    """
+    out = []
+    for m in mats:
+        if m["kind"] != "dielectric" or m.get("idle_air"):
+            continue
+        n = math.sqrt(max(1.0, float(m.get("epsR") or 1.0)
+                          * float(m.get("mu") or 1.0)))
+        if n < AUTO_FINE_MIN_INDEX:
+            continue
+        step = mesh_res_mm / n
+        for p in m["prims"]:
+            for src in _prim_sources(p):
+                out.append({"src": src, "prim": p, "mat": m, "step": step,
+                            "blanket": None, "zones": _box_zones(src, step),
+                            "face_lines": _face_lines(p, src, mats,
+                                                      mesh_res_mm),
+                            "auto_fine": "dielectric"})
+    return out
+
+
+def _refinement_plan(mats, mesh_res_mm, lumped_spans=(), small_mm=0.0,
+                     auto_fine=False, in_material=False):
     """One entry per STL source part that the global grid does not resolve.
 
     ``{"src", "prim", "mat", "step", "blanket": (nx, ny, nz) | None,
@@ -298,13 +717,28 @@ def _refinement_plan(mats, mesh_res_mm, lumped_spans=(), small_mm=0.0):
                 # anyway, so the blanket's only reason — byte-stability —
                 # is gone, and zones put lines only where the part needs
                 # them (a plate's thickness, not its whole face), graded.
-                step = f / (MIN_CELLS_ACROSS_METAL if metal
-                            else MIN_CELLS_ACROSS_FEATURE)
+                cells = MIN_CELLS_ACROSS_METAL
+                if metal and auto_fine and _thin_off_axis(src, f):
+                    cells = AUTO_FINE_CELLS_ACROSS_WALL
+                step = f / (cells if metal else MIN_CELLS_ACROSS_FEATURE)
                 if step >= mesh_res_mm:
                     continue            # the global grid already holds it
-                plan.append({"src": src, "prim": p, "mat": m, "step": step,
-                             "blanket": None,
-                             "zones": _axis_zones(src, step)})
+                entry = {"src": src, "prim": p, "mat": m, "step": step,
+                         "blanket": None, "zones": _axis_zones(src, step)}
+                if cells != MIN_CELLS_ACROSS_METAL:
+                    entry["auto_fine"] = "wall"     # for _auto_fine_note
+                plan.append(entry)
+    if auto_fine:
+        # After the per-part entries and before the gaps, so a model the
+        # switch does not touch keeps its plan entry for entry.
+        plan.extend(_auto_fine_small_metal(mats, mesh_res_mm, lumped_spans))
+        plan.extend(_auto_fine_metal_faces(mats, mesh_res_mm))
+        # ⚠ Not in microstrip mode (``in_material``): there the global cell
+        # is ALREADY a fraction of the wavelength in the substrate
+        # (MicrostripMeshMode Auto), and dividing it by the index again
+        # would refine a board twice for one reason.
+        if not in_material:
+            plan.extend(_auto_fine_dielectric(mats, mesh_res_mm))
     # ...and the air gaps between facing metal faces, AFTER the parts so a
     # model with no such gap has the plan it always had, entry for entry.
     plan.extend(_gap_entries(mats, mesh_res_mm, lumped_spans, small_mm))
@@ -836,7 +1270,51 @@ def _linspace(a, b, n):
 _FLOOR_SLACK = 0.01
 
 
-def _refined_floor(mats, plan, dom_lo, dom_hi, mesh_res_mm, ratio):
+#: The deck-side twin of :func:`_slim_lines`, pasted into a deck whose
+#: analysis has Auto-Fine Mesh on.
+_SLIM_SRC = r"""
+def _slim_lines(old, new, res):
+    # Of the lines _refine_lines wants to ADD, keep only those that sit in a
+    # GRADED stretch (a cell under the global one beside them). In open air
+    # the march lays lines a whole global cell apart and then stretches them
+    # to end on the next existing line — up to 5 % OVER the global cell — and
+    # SmoothMeshLines then cuts every one of those cells in two: twice the
+    # lines through all the air on that axis, for nothing. Dropped here, the
+    # air is filled by SmoothMeshLines alone, at the global cell.
+    allp = sorted(set(float(x) for x in old) | set(float(x) for x in new))
+    fresh = set(float(x) for x in new) - set(float(x) for x in old)
+    keep = []
+    for i, x in enumerate(allp):
+        if x not in fresh:
+            continue
+        left = x - allp[i - 1] if i > 0 else res
+        right = allp[i + 1] - x if i + 1 < len(allp) else res
+        if min(left, right) < res * 0.98:
+            keep.append(x)
+    return keep
+
+
+def _fine_cells(old, res):
+    # Every EXISTING cell finer than the global one, as a zone of its own
+    # size. An Auto-Fine zone can be COARSER than the lines already beside
+    # it (a dielectric's in-material cell next to the 0.5 mm cells of a thin
+    # substrate), and the march, which only knew its zones, then stepped
+    # straight from 0.5 mm to 2.7 mm — a jump of five where MeshSmoothRatio
+    # allows 1.4, and FEWER lines than the smoother alone would have laid
+    # (the patch template's z axis: 23 lines against 31). With these the
+    # march grades away from existing fine cells as well.
+    pts = sorted(set(float(x) for x in old))
+    return [(a, b, b - a) for a, b in zip(pts[:-1], pts[1:])
+            if 0.0 < b - a < res * 0.98]
+"""
+
+exec(_SLIM_SRC, _refine_ns)                                  # noqa: S102
+_slim_lines = _refine_ns["_slim_lines"]
+_fine_cells = _refine_ns["_fine_cells"]
+
+
+def _refined_floor(mats, plan, dom_lo, dom_hi, mesh_res_mm, ratio,
+                   slim=False):
     """Lower bound on the grid lines (nx, ny, nz) with ``plan`` refined."""
     anchors = {0: set(), 1: set(), 2: set()}
     zones = {0: [], 1: [], 2: []}
@@ -855,6 +1333,9 @@ def _refined_floor(mats, plan, dom_lo, dom_hi, mesh_res_mm, ratio):
             # ...and the lines round its plates' rims (see _rim_lines)
             for i, v in (e.get("rim_lines") or {}).items():
                 anchors[i].update(v)
+        # an Auto-Fine Mesh box part's faces are lines too (see _face_lines)
+        for i, v in (e.get("face_lines") or {}).items():
+            anchors[i].update(v)
         for i in range(3):
             if e["blanket"] is not None and e["blanket"][i] > 2:
                 anchors[i].update(_linspace(
@@ -866,6 +1347,46 @@ def _refined_floor(mats, plan, dom_lo, dom_hi, mesh_res_mm, ratio):
     for i in range(3):
         lo, hi = float(dom_lo[i]), float(dom_hi[i])
         pts = sorted({lo, hi} | {a for a in anchors[i] if lo <= a <= hi})
+        if slim:
+            # Auto-Fine Mesh: a LOWER bound counted without marching — the
+            # integral of dx / s(x), where s(x) is the largest cell the
+            # zones allow at x: the zone's own inside it, growing by
+            # (ratio - 1) per unit distance outside, capped at the global
+            # cell (the rule _refine_lines marches by). No grid that obeys
+            # s(x) has fewer cells. ⚠ Not the march itself: the deck
+            # marches from lines this function cannot know (openEMS's own
+            # edge lines) and keeps only the graded ones (_SLIM_SRC); a
+            # count made that way came out ABOVE the deck's (61 against 54
+            # on one axis) — a "floor" over the truth refuses models that
+            # fit — and on an axis with NO zone it was twice the deck's,
+            # which refused a new patch model on an 8 GB machine that
+            # v1.17.0 ran (review, 2027-01-01). And not the zones alone:
+            # most of a refined part's lines are the GRADING round it (28
+            # counted against the deck's 85 on one axis).
+            g = max(float(ratio) - 1.0, 0.05)
+            zs = [(float(a_), float(b_), float(h)) for a_, b_, h in zones[i]
+                  if float(h) > 0.0]
+
+            def cell(x):
+                c = mesh_res_mm
+                for a_, b_, h in zs:
+                    d = a_ - x if x < a_ else (x - b_ if x > b_ else 0.0)
+                    c = min(c, h + g * d)
+                return c
+
+            cuts = sorted(set(pts) | {c for a_, b_, _h in zs
+                                      for c in (a_, b_) if lo <= c <= hi})
+            total = 0.0
+            for x0, x1 in zip(cuts[:-1], cuts[1:]):
+                k = max(8, min(400, int((x1 - x0) / (mesh_res_mm / 8.0)) + 1))
+                dx = (x1 - x0) / k
+                # ...and never under one cell between two lines that exist
+                # (a thin part's own lines, a blanket's, a face line)
+                total += max(1.0, sum(dx / cell(x0 + (j + 0.5) * dx)
+                                      for j in range(k)))
+            n = 1 + int(math.ceil(total - 1e-9))
+            out.append(max(2, int(n * (1.0 - _FLOOR_SLACK))))
+            continue
         allp = sorted(set(pts) | set(_refine_lines(pts, zones[i],
                                                     mesh_res_mm, ratio)))
         n = len(allp)
@@ -883,7 +1404,8 @@ def _refined_floor(mats, plan, dom_lo, dom_hi, mesh_res_mm, ratio):
 _DROP_BATCHES = 16
 
 
-def _budget_refinement(mats, plan, dom_lo, dom_hi, mesh_res_mm, ratio):
+def _budget_refinement(mats, plan, dom_lo, dom_hi, mesh_res_mm, ratio,
+                       slim=False):
     """(kept, dropped, floor_all, floor_kept) — the refinement that fits.
 
     ⚠⚠ THE WHOLE GRID IS WHAT COSTS, NOT ANY ONE BODY. Lines are global on a
@@ -907,7 +1429,8 @@ def _budget_refinement(mats, plan, dom_lo, dom_hi, mesh_res_mm, ratio):
     def cells(fl):
         return fl[0] * fl[1] * fl[2]
 
-    floor_all = _refined_floor(mats, plan, dom_lo, dom_hi, mesh_res_mm, ratio)
+    floor_all = _refined_floor(mats, plan, dom_lo, dom_hi, mesh_res_mm, ratio,
+                               slim=slim)
     if cells(floor_all) < preflight.OPENEMS_MAX_CELLS:
         return list(plan), [], floor_all, floor_all
     kept = list(plan)
@@ -924,14 +1447,15 @@ def _budget_refinement(mats, plan, dom_lo, dom_hi, mesh_res_mm, ratio):
         kept = [k for k in kept if not any(k is g for g in gone)]
         dropped.extend(gone)
         order = order[batch:]
-        floor = _refined_floor(mats, kept, dom_lo, dom_hi, mesh_res_mm, ratio)
+        floor = _refined_floor(mats, kept, dom_lo, dom_hi, mesh_res_mm, ratio,
+                               slim=slim)
     if len(dropped) <= _DROP_BATCHES:
         # Give refinement back to whatever still fits, coarsest first: the
         # batch that tipped the grid under the limit may hold parts it never
         # needed to give up.
         for e in sorted(dropped, key=lambda e: -e["step"]):
             fl = _refined_floor(mats, kept + [e], dom_lo, dom_hi,
-                                mesh_res_mm, ratio)
+                                mesh_res_mm, ratio, slim=slim)
             if cells(fl) < preflight.OPENEMS_MAX_CELLS:
                 kept.append(e)
                 dropped = [k for k in dropped if k is not e]
@@ -4005,16 +4529,19 @@ def grid_estimate(analysis, solver=None):
     # _lumped_spans and _gap_entries' "a lumped element's OWN gap"
     plan = _refinement_plan(
         mats, mesh_res_mm, _lumped_spans(analysis, mats),
-        _LOAD_GAP_MAX_LAMBDA * C0 / f2 * 1000.0)
+        _LOAD_GAP_MAX_LAMBDA * C0 / f2 * 1000.0,
+        auto_fine=_auto_fine_on(analysis, msl_mesh))
     kept, _dropped, _all, floor = _budget_refinement(
-        mats, plan, dom_lo, dom_hi, mesh_res_mm, ratio)
+        mats, plan, dom_lo, dom_hi, mesh_res_mm, ratio,
+        slim=_auto_fine_on(analysis, msl_mesh))
     ram, allow = preflight.physical_ram_bytes(), preflight.allow_large()
     shed = [e for e in kept
             if e["zones"] is not None and e["mat"]["kind"] == "dielectric"]
     if shed and preflight.refusal(floor, mesh_res_mm, ram, allow=allow,
                                   at_least=True):
         kept2 = [e for e in kept if not any(e is d for d in shed)]
-        fl2 = _refined_floor(mats, kept2, dom_lo, dom_hi, mesh_res_mm, ratio)
+        fl2 = _refined_floor(mats, kept2, dom_lo, dom_hi, mesh_res_mm, ratio,
+                             slim=_auto_fine_on(analysis, msl_mesh))
         if not preflight.refusal(fl2, mesh_res_mm, ram, allow=allow,
                                  at_least=True):
             kept, floor = kept2, fl2
@@ -4283,9 +4810,18 @@ def write_deck(analysis, solver, workdir, excite_port=None):
     # _lumped_spans and _gap_entries' "a lumped element's OWN gap"
     plan = _refinement_plan(
         mats, mesh_res_mm, _lumped_spans(analysis, mats),
-        _LOAD_GAP_MAX_LAMBDA * C0 / f2 * 1000.0)
+        _LOAD_GAP_MAX_LAMBDA * C0 / f2 * 1000.0,
+        auto_fine=_auto_fine_on(analysis, msl_mesh))
     kept, dropped, floor_all, floor_kept = _budget_refinement(
-        mats, plan, dom_lo, dom_hi, mesh_res_mm, smooth_ratio)
+        mats, plan, dom_lo, dom_hi, mesh_res_mm, smooth_ratio,
+        slim=_auto_fine_on(analysis, msl_mesh))
+    _af = _auto_fine_note(analysis, mats, mesh_res_mm,
+                          _lumped_spans(analysis, mats),
+                          _LOAD_GAP_MAX_LAMBDA * C0 / f2 * 1000.0,
+                          in_material=msl_mesh)
+    if _af:
+        model_notes.append(_af)
+        _say([_af])
     drop_text = ""
     if dropped:
         drop_text = (
@@ -4312,7 +4848,8 @@ def write_deck(analysis, solver, workdir, excite_port=None):
     if _why and shed:
         _kept2 = [e for e in kept if not any(e is d for d in shed)]
         _fl2 = _refined_floor(mats, _kept2, dom_lo, dom_hi, mesh_res_mm,
-                              smooth_ratio)
+                              smooth_ratio,
+                              slim=_auto_fine_on(analysis, msl_mesh))
         if not preflight.refusal(_fl2, mesh_res_mm, _ram, allow=_allow,
                                  at_least=True):
             _n = ("EMStudio: NOTE - local refinement of the dielectric "
@@ -4343,7 +4880,20 @@ def write_deck(analysis, solver, workdir, excite_port=None):
             # thirds (the trial decks snapped them the same way)
             for i, v in (e.get("rim_lines") or {}).items():
                 criticals[i].update(v)
-    refined = {id(e["src"]): e["step"] for e in kept}
+    # The FINEST step any kept entry gives a part: with Auto-Fine Mesh one
+    # part can carry two entries (its own 2V/A entry and the small-part
+    # one), and judging it by whichever came last refused a probe pin that
+    # its own entry resolves.
+    # ⚠ The entries every release had keep the map they always built (the
+    # LAST entry per part wins, as a dict comprehension gave it): a model
+    # without the switch must get the very same deck. Only an Auto-Fine
+    # entry is folded in by the minimum.
+    refined = {id(e["src"]): e["step"] for e in kept
+               if not e.get("auto_fine")}
+    for e in kept:
+        if e.get("auto_fine"):
+            refined[id(e["src"])] = min(
+                e["step"], refined.get(id(e["src"]), e["step"]))
     try:
         _refuse_unresolvable(mats, mesh_res_mm, cost=refusal_cost,
                              refined=refined)
@@ -4497,7 +5047,14 @@ def write_deck(analysis, solver, workdir, excite_port=None):
     w("mesh.AddLine('z', [{0:.9g}, {1:.9g}])".format(dom_lo[2], dom_hi[2]))
     w("")
 
-    by_src = {id(e["src"]): e for e in kept}
+    # A part's FIRST entry is its own (blanket or zones); an Auto-Fine Mesh
+    # entry for the same part comes later and must not hide a blanket.
+    # (Same care as ``refined`` above: the old entries map as they always
+    # did, last one winning; an Auto-Fine entry never replaces one.)
+    by_src = {id(e["src"]): e for e in kept if not e.get("auto_fine")}
+    for e in kept:
+        if e.get("auto_fine"):
+            by_src.setdefault(id(e["src"]), e)
     for m in mats:
         w("# --- material: {0} ({1}) ---".format(m["name"], m["kind"]))
         if m["kind"] == "metal":
@@ -4784,6 +5341,20 @@ def write_deck(analysis, solver, workdir, excite_port=None):
                     mode=p["wg_mode"], excite=p["excite"],
                 )
             )
+            if _auto_fine_on(analysis, msl_mesh):
+                # AUTO-FINE MESH (v1.18.0): the source and probe planes go on
+                # the grid, as the round port's always have (see its note
+                # below for the failure: openEMS DROPS a zero-thickness port
+                # box that falls between two lines). Until now a face drawn
+                # off the geometry's own planes ran only when the grid's
+                # lines happened to fall on it — and the first finer grid
+                # moved them (the WR-28 case of preflight_live_openems, whose
+                # face is 2 mm in: refused as a dropped port). Only with the
+                # switch on, so a saved model's deck does not gain a line.
+                _pi = AXES.index(p["prop_axis"])
+                w("mesh.AddLine('{0}', [{1:.9g}, {2:.9g}])  # port {3}: source "
+                  "and probe planes on the grid".format(
+                      p["prop_axis"], p["start"][_pi], p["stop"][_pi], p["nr"]))
         elif p["type"] == "CircWaveguide":
             # AddCircWaveGuidePort: the round guide's TE11 from Bessel
             # functions (Pozar), masked to rho < radius and centred on the
@@ -4886,9 +5457,20 @@ def write_deck(analysis, solver, workdir, excite_port=None):
         for _ln in _REFINE_SRC.strip("\n").splitlines():
             w(_ln)
         w("")
+        _slim = _auto_fine_on(analysis, msl_mesh)
+        if _slim:
+            # Auto-Fine Mesh only, so a saved model's deck keeps every line
+            # it had: see _SLIM_SRC.
+            for _ln in _SLIM_SRC.strip("\n").splitlines():
+                w(_ln)
+            w("")
         w("def _refine(ax, zones):")
+        if _slim:
+            w("    zones = list(zones) + _fine_cells(mesh.GetLines(ax), mesh_res)")
         w("    _new = _refine_lines(mesh.GetLines(ax), zones, mesh_res, {0:.9g})"
           .format(smooth_ratio))
+        if _slim:
+            w("    _new = _slim_lines(mesh.GetLines(ax), _new, mesh_res)")
         w("    if _new:")
         w("        mesh.AddLine(ax, _new)")
         w("")
@@ -4903,6 +5485,11 @@ def write_deck(analysis, solver, workdir, excite_port=None):
                 w("mesh.AddLine('{0}', [{1}])".format(
                     AXES[e["gap"][0]], ", ".join(
                         "{0:.9g}".format(c) for c in e["gap"][1])))
+            for i, v in sorted((e.get("face_lines") or {}).items()):
+                # Auto-Fine Mesh: a box part's own faces, before its zone is
+                # subdivided (see _face_lines). Only such a deck has them.
+                w("mesh.AddLine('{0}', [{1}])  # the part's faces".format(
+                    AXES[i], ", ".join("{0:.9g}".format(c) for c in v)))
             for i, v in sorted((e.get("rim_lines") or {}).items()):
                 if v:
                     # The thirds rule at the rims of the gap's plates: a
@@ -4958,7 +5545,13 @@ def write_deck(analysis, solver, workdir, excite_port=None):
     # run a thousand times longer is not an answer anyone waits for. Round
     # ports only, so no other deck gains a line.
     for p in ports or ():
-        if p.get("type") != "CircWaveguide":
+        # ...and a rectangular port's, when Auto-Fine Mesh has put its two
+        # planes on the grid (v1.18.0): the same lines, the same exposure
+        # (a post 0.005 mm past the probe plane made a 0.005 mm cell —
+        # review, 2027-01-01).
+        if not (p.get("type") == "CircWaveguide"
+                or (p.get("type") == "RectWaveguide"
+                    and _auto_fine_on(analysis, msl_mesh))):
             continue
         _pi = AXES.index(p["prop_axis"])
         w("_pl = np.asarray(mesh.GetLines('{0}'), dtype=float)".format(p["prop_axis"]))

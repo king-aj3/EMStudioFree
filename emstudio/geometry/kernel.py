@@ -61,6 +61,7 @@ Cylinder = namedtuple("Cylinder", "radius center axis")
 
 API = ("bbox", "solids", "faces", "edges", "vertex_points", "volume",
        "area", "length", "center_of_mass", "normal_at", "cylinder",
+       "curvature_radius",
        "surface_axis", "line_direction", "is_plane", "is_line", "is_closed",
        "is_null", "is_valid", "is_inside", "point_distance", "distance",
        "parameter_range", "value_at", "discretize", "vector", "vertex",
@@ -171,6 +172,19 @@ def normal_at(face, u, v):
 def cylinder(face):
     """A ``Cylinder`` if the face lies on a cylindrical surface, else None."""
     return _backend().cylinder(face)
+
+
+def curvature_radius(face):
+    """The face's TIGHTEST radius of curvature at the middle of its parameter
+    range, mm; ``inf`` on a flat face or where the curvature cannot be read.
+
+    Asked by the openEMS mesher to tell a WIRE from a WALL (v1.18.0,
+    geometry.off_axis_wall): both are thin by 2V/A, but a wire's surface
+    curls round its own thickness (radius about 2V/A) and a tube's, a
+    cone's or a dish's does not. ⚠ The middle of the parameter range can lie
+    in a hole of the face; the SURFACE's curvature there is still the right
+    answer, which is why no point-on-face test is made."""
+    return _backend().curvature_radius(face)
 
 
 def surface_axis(face):

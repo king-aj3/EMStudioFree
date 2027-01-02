@@ -106,6 +106,38 @@ def gate_a_pure():
           above and min(above) > -0.1,
           "min |S21| above = {0:.4f} dB, {1:.0f}s".format(
               min(above) if above else float("nan"), rc.meta["duration_s"]))
+    # 3. (1.18.0) below cut-off the port has no travelling mode, and Palace's
+    # |S11| there is tens of dB ABOVE 0 dB. The run must say so: until then
+    # Best match, VSWR and the Smith chart took those samples as real.
+    s11c = 20 * np.log10(np.maximum(np.abs(np.asarray(rc.s11)), 1e-12))
+    warned = [w for w in (rc.meta.get("warnings") or []) if "does not travel" in w]
+    n_below = int(sum(1 for fi in f if fi < fc))
+    check("below cut-off |S11| reads above 0 dB, and the run WARNS that it is "
+          "not a match (naming the port and the band)",
+          n_below >= 1 and max(s for fi, s in zip(f, s11c) if fi < fc) > 0.5
+          and len(warned) == 1 and "port 1 " in warned[0]
+          and "{0} of {1} frequencies".format(n_below, len(f)) in warned[0]
+          and "({0:.4g} to ".format(min(f)) in warned[0],
+          "|S11| below = {0}, warnings = {1}".format(
+              [round(float(s), 1) for fi, s in zip(f, s11c) if fi < fc], warned))
+    check("control: the WR-90 run above its cut-off carries no such warning",
+          not [w for w in (rb.meta.get("warnings") or []) if "does not travel" in w],
+          str(rb.meta.get("warnings")))
+    # ...and the rule itself, without a solve: +0.5 dB is the line, a
+    # transmission term never counts, and the samples are kept.
+    from emstudio.post.sparams import SweepResult
+    from emstudio.solvers.palace import runner as _pr
+
+    ftest = np.array([1e9, 2e9, 3e9])
+    fake = SweepResult(ftest, np.full(3, 50.0 + 0j), z0=50.0, meta={})
+    quiet = _pr._no_mode_warning(fake, ftest, {
+        (1, 1): [1.05, 0.5, 0.1], (2, 1): [30.0, 30.0, 30.0]})
+    loud = _pr._no_mode_warning(fake, ftest, {
+        (1, 1): [1.07, 200.0, 0.1], (2, 1): [0.1, 0.1, 0.1]})
+    check("the rule: |Snn| 1.05 (+0.42 dB) is a coarse mesh, 1.07 (+0.59 dB) is "
+          "no mode; a transmission term above 0 dB is not this warning",
+          quiet == [] and len(loud) == 1 and "2 of 3 frequencies (1 to 2 GHz)" in loud[0]
+          and fake.meta.get("warnings") == loud, str((quiet, loud)))
     print("  (workdir: {0})".format(rc.meta["workdir"]))
 
 

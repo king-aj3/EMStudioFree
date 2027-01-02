@@ -359,6 +359,13 @@ def _analysis(doc, f1, f2, mr=20, port_line=None):
     from emstudio.objects import solver_objs
 
     ana = analysis_mod.makeAnalysis(doc)
+    # Auto-Fine Mesh (v1.18.0) OUT throughout this gate: it is the proof of
+    # the refinement, budget and gap machinery a model without the switch
+    # still runs on, and its counts, floors and controls were measured on
+    # that grid. The switch-on grid is auto_fine_mesh's and
+    # auto_fine_openems's to hold. ⚠ The property is REMOVED, not set False:
+    # a switch turned off draws the Auto-Fine note, and 6g asserts no notes.
+    ana.removeProperty("AutoFineMesh")
     ana.FrequencyStart = "{0} Hz".format(f1)
     ana.FrequencyStop = "{0} Hz".format(f2)
     ana.FrequencyPoints = 41
@@ -741,6 +748,13 @@ def _reference_section(wr, work):
 
     doc = FreeCAD.newDocument("stlgate_refs")
     ana = analysis_mod.makeAnalysis(doc)
+    # Auto-Fine Mesh (v1.18.0) OUT throughout this gate: it is the proof of
+    # the refinement, budget and gap machinery a model without the switch
+    # still runs on, and its counts, floors and controls were measured on
+    # that grid. The switch-on grid is auto_fine_mesh's and
+    # auto_fine_openems's to hold. ⚠ The property is REMOVED, not set False:
+    # a switch turned off draws the Auto-Fine note, and 6g asserts no notes.
+    ana.removeProperty("AutoFineMesh")
     grp = doc.addObject("App::DocumentObjectGroup", "Grp")
     grp.Label = "Feed"
     child = doc.addObject("Part::Feature", "Child")
@@ -1110,6 +1124,13 @@ def _box_jpole(doc, mr):
     feed.Shape = Part.makeLine(V(h, 0, _FEED_Z), V(xs - h, 0, _FEED_Z))
     doc.recompute()
     ana = analysis_mod.makeAnalysis(doc)
+    # Auto-Fine Mesh (v1.18.0) OUT throughout this gate: it is the proof of
+    # the refinement, budget and gap machinery a model without the switch
+    # still runs on, and its counts, floors and controls were measured on
+    # that grid. The switch-on grid is auto_fine_mesh's and
+    # auto_fine_openems's to hold. ⚠ The property is REMOVED, not set False:
+    # a switch turned off draws the Auto-Fine note, and 6g asserts no notes.
+    ana.removeProperty("AutoFineMesh")
     ana.FrequencyStart = "80 MHz"
     ana.FrequencyStop = "120 MHz"
     ana.FrequencyPoints = 201
@@ -2225,6 +2246,13 @@ def _wr28(doc, f1, f2):
     face = doc.addObject("Part::Feature", "PortFace")
     face.Shape = Part.Face(rect(a, b, 2.0))
     ana = analysis_mod.makeAnalysis(doc)
+    # Auto-Fine Mesh (v1.18.0) OUT throughout this gate: it is the proof of
+    # the refinement, budget and gap machinery a model without the switch
+    # still runs on, and its counts, floors and controls were measured on
+    # that grid. The switch-on grid is auto_fine_mesh's and
+    # auto_fine_openems's to hold. ⚠ The property is REMOVED, not set False:
+    # a switch turned off draws the Auto-Fine note, and 6g asserts no notes.
+    ana.removeProperty("AutoFineMesh")
     ana.FrequencyStart = f1
     ana.FrequencyStop = f2
     ana.FrequencyPoints = 25

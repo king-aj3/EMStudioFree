@@ -28,6 +28,7 @@ from matplotlib.patches import Circle  # noqa: E402  (Smith-chart grid)
 
 import numpy as np  # noqa: E402
 
+from emstudio.post.farfield import DRAW_STEP_DEG  # noqa: E402
 from emstudio.ui import enter_keys
 from emstudio.post.farfield import (  # noqa: E402
     AXIAL_RATIO_CAP_DB, pattern_quantity, polar_spokes)
@@ -233,7 +234,7 @@ def _in_freecad():
     return True
 
 
-def show_sweep_results(result, parent=None):
+def show_sweep_results(result, parent=None, analysis=None):
     """Show the sweep-results dialog NON-MODAL, deleted for real on close.
 
     Every caller used ``.exec()`` (application-modal) — which an adversarial
@@ -246,7 +247,7 @@ def show_sweep_results(result, parent=None):
     the user rotate the 3-D view while the plots are up, which is the whole
     point of putting results in the viewport.
     """
-    dlg = SweepResultsDialog(result, parent=parent)
+    dlg = SweepResultsDialog(result, parent=parent, analysis=analysis)
     dlg.setAttribute(QtCore.Qt.WA_DeleteOnClose, True)
     _open_results.append(dlg)
 
@@ -285,7 +286,8 @@ def _retarget_balloon(balloon, ctx, ff):
         p = vtk_out.write_pattern_vtu(
             ff, path,
             radius_mm=(vtk_out.auto_radius_mm(extent) if extent else 100.0),
-            center_mm=centre)
+            center_mm=centre,
+                    step_deg=DRAW_STEP_DEG)
         balloon.read(p)
         balloon.Label = "Pattern balloon @ {0:.3f} GHz".format(ff.freq / 1e9)
         doc.recompute()
@@ -311,7 +313,8 @@ def _viewer_balloon(handle, ctx, ff):
         p = vtk_out.write_pattern_vtu(
             ff, path,
             radius_mm=(vtk_out.auto_radius_mm(extent) if extent else 100.0),
-            center_mm=centre)
+            center_mm=centre,
+                    step_deg=DRAW_STEP_DEG)
     except Exception as exc:                   # noqa: BLE001 — non-fatal
         from emstudio.ui import run_gui
         run_gui.Console.PrintWarning(
@@ -586,10 +589,28 @@ class BalloonScrubber(QtWidgets.QWidget):
 class SweepResultsDialog(QtWidgets.QDialog):
     """Tabbed plots for a one-port SweepResult."""
 
-    def __init__(self, result, parent=None):
+    def __init__(self, result, parent=None, analysis=None):
         super().__init__(parent)
         enter_keys.guard(self)      # Enter never presses a merely focused button
         self.result = result
+        # WHERE the result came from, as two NAMES (never the object: this
+        # window outlives documents). A result records only its analysis'
+        # LABEL, and runners work from a copy, so without this the model
+        # outline was looked up by label in whichever document was ACTIVE
+        # when the 3-D tab was first drawn: a second open model with an
+        # analysis of the same label lent its outline to the wrong pattern.
+        self._origin = None
+        try:
+            if analysis is not None:
+                # ...and the document's own id where FreeCAD has one: a NAME
+                # is reused ("Unnamed" closed, a new "Unnamed" made from the
+                # same template has an analysis of the same name too), and
+                # the old window's balloon then landed on the new model (the
+                # one review round).
+                self._origin = (str(analysis.Document.Name), str(analysis.Name),
+                                str(getattr(analysis.Document, "Uid", "") or ""))
+        except Exception:                                    # noqa: BLE001
+            self._origin = None
         backend = result.meta.get("backend", "solver")
         self.setWindowTitle("EMStudio Results — {0}".format(backend))
         self.resize(820, 600)
@@ -1037,41 +1058,120 @@ class SweepResultsDialog(QtWidgets.QDialog):
 
     def _plot_pattern3d(self, ff):
         """Rotatable 3-D gain balloon (drag to rotate, right-drag/scroll to zoom)."""
+        # Drawn by emstudio.post.pattern_plot since v1.18.0: a fine grid, lit,
+        # with the principal rings and axes (a forum user set our balloon
+        # beside a commercial tool's, 2027-01-01; the reasons are there).
+        from emstudio.post import pattern_plot
+
+        # ⚠ Never let this picture cost the user the WINDOW. It is built
+        # while the dialog is being constructed; a pattern it cannot draw (a
+        # single theta row with a full phi sweep raised in the lighting, and
+        # the results window did not open at all — review, 2027-01-01) gets
+        # a sentence in its place.
+        if np.asarray(ff.theta).size < 2 or np.asarray(ff.phi).size < 2:
+            return self._no_balloon(ff, "it is a single cut, not a theta × phi grid")
         fig, holder = self._canvas()
-        ax = fig.add_subplot(111, projection="3d")
-        floor = -30.0
-        g = ff.gain
-        g_max = g.max()
-        r = np.clip((g - (g_max + floor)) / (-floor), 0.0, 1.0)
-        th = np.deg2rad(ff.theta)[:, None]
-        ph = np.deg2rad(ff.phi)[None, :]
-        x = r * np.sin(th) * np.cos(ph)
-        y = r * np.sin(th) * np.sin(ph)
-        z = r * np.cos(th) * np.ones_like(ph)
-        norm = matplotlib.colors.Normalize(vmin=g_max + floor, vmax=g_max)
-        # ⚠ matplotlib 3.11 REMOVED cm.get_cmap (measured 2026-11-03: 3.11.2
-        # raises AttributeError and the whole dialog fails to open); FreeCAD's
-        # 3.6.3 and 3.10.8 still have it. colormaps[] (>= 3.5) is the same
-        # registered map — the same colours — on every version (cable_dialog's
-        # shim, for the same reason).
         try:
-            from matplotlib import colormaps
-            cmap = colormaps["jet"]
-        except ImportError:                    # matplotlib < 3.5
-            cmap = matplotlib.cm.get_cmap("jet")
-        colors = cmap(norm(g))
-        ax.plot_surface(x, y, z, facecolors=colors, rstride=1, cstride=1,
-                        linewidth=0, antialiased=True, shade=False)
-        m = matplotlib.cm.ScalarMappable(cmap="jet", norm=norm)
-        # What the values ARE (an openEMS band edge can be directivity).
-        fig.colorbar(m, ax=ax, shrink=0.7,
-                     label="{0} (dBi)".format(pattern_quantity(ff)))
-        ax.set_title("3-D pattern @ {0:.3f} GHz — drag to rotate".format(ff.freq / 1e9),
-                     fontsize=9)
-        ax.set_box_aspect((1, 1, 1))
-        for a in (ax.xaxis, ax.yaxis, ax.zaxis):
-            a.set_ticklabels([])
+            pattern_plot.draw_balloon(fig, ff, outline=self._model_outline())
+        except Exception as exc:                            # noqa: BLE001
+            return self._no_balloon(ff, str(exc))
         return holder
+
+    def _no_balloon(self, ff, why):
+        note = QtWidgets.QLabel(
+            "No 3-D pattern at {0:.4g} MHz: {1}. The Pattern tab has the "
+            "2-D cut.".format(ff.freq / 1e6, why))
+        note.setWordWrap(True)
+        note.setAlignment(QtCore.Qt.AlignCenter)
+        return note
+
+    #: The most model edges the 3-D tab will draw inside the balloon. A
+    #: tessellated import can hold tens of thousands; past this the outline
+    #: is left out (the picture is the pattern's, and a redraw per slider
+    #: step must stay quick) rather than drawn in part, which would show a
+    #: model with pieces missing.
+    def _origin_analysis(self):
+        """The analysis this window was told its result came from, if it is
+        still there — else None (nothing was told, or its document has been
+        closed, or the object is no longer an analysis). Resolved by NAME
+        each time: documents close while a results window stays open."""
+        if self._origin is None or not _in_freecad():
+            return None
+        try:
+            import FreeCAD
+
+            from emstudio.objects import query
+
+            doc = FreeCAD.getDocument(self._origin[0])
+            if self._origin[2] and str(getattr(doc, "Uid", "") or "") != self._origin[2]:
+                return None             # another document under the old name
+            cand = doc.getObject(self._origin[1])
+            if cand is not None and cand in query.find_analyses(cand.Document):
+                return cand
+        except Exception:                                    # noqa: BLE001
+            pass
+        return None
+
+    _OUTLINE_MAX_EDGES = 600
+
+    def _model_outline(self):
+        """The analysed model's edges, scaled to sit inside the 3-D tab's
+        balloon exactly as they sit inside the 3-D view's: centred on the
+        geometry's box, the balloon's radius the box's largest side
+        (``vtk_out.auto_radius_mm``). ``None`` when there is no FreeCAD
+        document behind this window, no analysis to find, or too much to
+        draw — the balloon is then drawn alone, as it always was.
+        Read once per window: the model does not change while it is open.
+        """
+        if hasattr(self, "_outline_cache"):
+            return self._outline_cache
+        self._outline_cache = None
+        if not _in_freecad():
+            return None
+        try:
+            import FreeCAD
+
+            from emstudio.objects import query
+            from emstudio.post import vtk_out
+
+            ana = None
+            if self._origin is not None:
+                # The caller said which analysis this is. If its document has
+                # been closed since, there is NO outline: the active document
+                # is some other model, and a wrong outline is worse than none.
+                ana = self._origin_analysis()
+            else:
+                # No caller told us (a window opened from a script or an
+                # older path): the active document, by label, as before.
+                doc = FreeCAD.ActiveDocument
+                label = (self.result.meta or {}).get("analysis")
+                if doc is not None and label:
+                    for cand in query.find_analyses(doc):
+                        if cand.Label == label:
+                            ana = cand
+                            break
+            if ana is None:
+                return None
+            geo = vtk_out.analysis_geometry(ana)
+            centre, extent = vtk_out.geometry_extent_mm(geo)
+            if not geo or centre is None or not extent:
+                return None
+            radius = vtk_out.auto_radius_mm(extent)
+            edges = [e for o in geo for e in getattr(o.Shape, "Edges", ())]
+            if not edges or len(edges) > self._OUTLINE_MAX_EDGES:
+                return None
+            c = np.asarray(centre, dtype=float)
+            lines = []
+            for e in edges:
+                straight = type(getattr(e, "Curve", None)).__name__ == "Line"
+                pts = e.discretize(Number=2 if straight else 24)
+                lines.append((np.array([[p.x, p.y, p.z] for p in pts]) - c) / radius)
+            self._outline_cache = lines
+        except Exception:                                    # noqa: BLE001
+            # Context only: a model that cannot be read must never cost the
+            # user the pattern.
+            self._outline_cache = None
+        return self._outline_cache
 
     def _pattern_tab(self, plot_fn):
         """One pattern plot, with a frequency picker when there is a choice.
@@ -2251,6 +2351,32 @@ class SweepResultsDialog(QtWidgets.QDialog):
             ax.plot(x, [100 * r["aperture"] for r in rows], "-", color="k",
                     marker="s", markersize=5, linewidth=2,
                     label="aperture = spillover × illumination")
+            # The feed's own match at this pattern's frequency, from the
+            # run's sweep — shown beside the pattern's figures, never folded
+            # into them (dishfeed.mismatch_efficiency says why).
+            res = getattr(self, "result", None)
+            match = None
+            # ⚠ Several ports driven at once (a NEC-2 array): the result's
+            # S11 is the FIRST port's alone, with every other port driving
+            # too. Called "the feed's match" it was a wrong figure under a
+            # right-looking name, so it is not shown, and the words say why.
+            try:
+                driven = int(((getattr(res, "meta", None) or {})
+                              .get("excited_ports", 1)) or 1)
+            except (TypeError, ValueError):
+                driven = 1
+            holder._driven = driven              # for gui_smoke
+            if (driven <= 1 and res is not None
+                    and getattr(res, "s11", None) is not None):
+                try:
+                    match = dishfeed.mismatch_efficiency(ff.freq, res.freq, res.s11)
+                except Exception:                               # noqa: BLE001
+                    match = None
+            holder._match = match                # for gui_smoke
+            if match is not None:
+                ax.plot(x, [100 * match * r["aperture"] for r in rows], "-.",
+                        color="C1", marker="o", markersize=4, linewidth=1.5,
+                        label="aperture × the feed's match")
             ax.axvline(one["f_over_d"], color="#888888", linewidth=1.0,
                        linestyle=":")
             ax.plot([one["f_over_d"]], [100 * one["aperture"]], "o",
@@ -2262,7 +2388,8 @@ class SweepResultsDialog(QtWidgets.QDialog):
             ax.set_title("{0:.4g} GHz — this pattern as the feed of a "
                          "prime-focus dish".format(ff.freq / 1e9), fontsize=10)
             ax.grid(True, alpha=0.3)
-            ax.legend(loc="lower center", ncol=3, fontsize=8)
+            ax.legend(loc="lower center", ncol=2 if match is not None else 3,
+                      fontsize=8)
             canvas._canvas.draw_idle()
             best = max(rows, key=lambda r: r["aperture"])
             pol = {"linear": "linear", "rhcp": "right-hand circular",
@@ -2285,9 +2412,37 @@ class SweepResultsDialog(QtWidgets.QDialog):
                 "the rim ({pol}).\n"
                 "Put the dish's focus {where}.  This feed suits f/D "
                 "{bfd:.2f} best ({bap:.1f} %).\n"
+                "{matchline}"
                 "Not in these figures: blockage by the feed and its struts, "
-                "surface error, and the feed's own loss and mismatch."
-                .format(fd=one["f_over_d"], rim=one["rim_deg"],
+                "surface error, and the feed's own {notin}."
+                .format(matchline=(
+                    "The feed's match at this frequency: it reflects {rf:.1f} % "
+                    "of the power offered and takes in {m:.1f} % ({mdb}), so "
+                    "aperture × match = {am:.1f} %. The three figures above "
+                    "describe the PATTERN and do not include this.{others}\n"
+                    .format(
+                        rf=100 * (1.0 - match), m=100 * match,
+                        # no "-inf dB", no "-0.00 dB"
+                        # under a millionth taken in is a port that is not
+                        # connected, not a match worth a decibel figure
+                        mdb=("total reflection" if match <= 1e-6 else
+                             "{0:.2f} dB".format(min(0.0, 10 * np.log10(match)) + 0.0)),
+                        am=100 * match * one["aperture"],
+                        # with other ports in the model, what is not reflected
+                        # is not all radiated by THIS feed
+                        others=(" With other ports in the model, some of "
+                                "what it takes in leaves by them: see the S "
+                                "parameters."
+                                if getattr(res, "s_others", None) else ""))
+                    if match is not None else
+                    "The feed's match is not shown: {0} ports are driven at "
+                    "once in this run, and its S11 is the first port's "
+                    "alone.\n".format(driven) if driven > 1 else
+                    "The feed's match is not shown: the run's sweep has no "
+                    "usable S11 at this pattern's frequency.\n"),
+                        notin=("ohmic loss" if match is not None
+                               else "loss and mismatch"),
+                        fd=one["f_over_d"], rim=one["rim_deg"],
                         ap=100 * one["aperture"], sp=100 * one["spillover"],
                         il=100 * one["illumination"], tp=one["taper_db"],
                         pol=pol, where=where, bfd=best["f_over_d"],
@@ -2409,7 +2564,22 @@ class SweepResultsDialog(QtWidgets.QDialog):
             import tempfile
 
             workdir = tempfile.mkdtemp(prefix="emstudio_vis_")
-        doc = FreeCAD.ActiveDocument or FreeCAD.newDocument()
+        # ⚠ The balloon goes on the model the result CAME FROM (1.18.0, the
+        # owner's ruling), which is not always the active document: with two
+        # models open, a balloon pressed from the first one's results landed
+        # on the second, sized and centred on the wrong geometry. That
+        # document is also made the active one, so the press shows what it
+        # drew. Its document closed (or a window that was never told): the
+        # active document, as before.
+        origin = self._origin_analysis()
+        doc = None
+        if origin is not None:
+            doc = origin.Document
+            try:
+                FreeCAD.setActiveDocument(doc.Name)
+            except Exception:                                # noqa: BLE001
+                pass
+        doc = doc or FreeCAD.ActiveDocument or FreeCAD.newDocument()
         created = []
         ff = None          # the post-try check reads this; keep it bound
         want_scrubber = False
@@ -2439,8 +2609,8 @@ class SweepResultsDialog(QtWidgets.QDialog):
                 # and looks like it worked.
                 geo = []
                 label = self.result.meta.get("analysis")
-                ana = None
-                if label:
+                ana = origin
+                if ana is None and label:
                     from emstudio.objects import query
                     for cand in query.find_analyses(doc):
                         if cand.Label == label:
@@ -2455,13 +2625,21 @@ class SweepResultsDialog(QtWidgets.QDialog):
                 p = vtk_out.write_pattern_vtu(
                     ff, os.path.join(workdir, "pattern3d.vtu"),
                     radius_mm=(vtk_out.auto_radius_mm(extent) if extent else 100.0),
-                    center_mm=(centre or (0.0, 0.0, 0.0)))
+                    center_mm=(centre or (0.0, 0.0, 0.0)),
+                    step_deg=DRAW_STEP_DEG)
                 # Semi-transparent: the balloon now ENCLOSES the antenna, so
                 # an opaque one would hide the very geometry it describes.
                 balloon = vtk_out.show_in_freecad(
                     p, "Pattern balloon @ {0:.3f} GHz".format(ff.freq / 1e9),
                     doc, transparency=55)
                 created.append(balloon.Label)
+                # ...with its frame: the theta / phi rings and the axes, at
+                # the peak's radius (one per place, reused on a second press).
+                frame = vtk_out.show_pattern_frame(
+                    doc, centre or (0.0, 0.0, 0.0),
+                    vtk_out.auto_radius_mm(extent) if extent else 100.0)
+                if frame is not None and frame.Label not in created:
+                    created.append(frame.Label)
                 # Remember it: from here on the balloon FOLLOWS the picker
                 # live (AJ, 2026-08-06 — scrolling the solved frequencies
                 # should update the 3-D view, not need another button press).
@@ -2567,10 +2745,15 @@ class SweepResultsDialog(QtWidgets.QDialog):
                 p = vtk_out.write_pattern_vtu(
                     ff, os.path.join(workdir, "pattern3d.vtu"),
                     radius_mm=(vtk_out.auto_radius_mm(extent) if extent else 100.0),
-                    center_mm=(centre or (0.0, 0.0, 0.0)))
+                    center_mm=(centre or (0.0, 0.0, 0.0)),
+                    step_deg=DRAW_STEP_DEG)
                 label = "Pattern balloon @ {0:.3f} GHz".format(ff.freq / 1e9)
                 self._balloon = v.show(p, label, transparency=55)
                 created.append(label)
+                # its frame (rings + axes), where the view can draw one
+                if hasattr(v, "frame"):
+                    v.frame(centre or (0.0, 0.0, 0.0),
+                            vtk_out.auto_radius_mm(extent) if extent else 100.0)
                 self._balloon_ctx = (p, centre or (0.0, 0.0, 0.0), extent)
                 want_scrubber = len(getattr(self, "_farfields", [])) >= 2
             cur = self._selected_currents() or getattr(self.result, "currents", None)

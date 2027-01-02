@@ -202,6 +202,36 @@ class SolverInstallerDialog(QtWidgets.QDialog):
         apt_row.addWidget(self.copy_btn)
         layout.addWidget(self.apt_row_widget)
 
+        # The solver time limit (1.18.0). Every solver used to be stopped at
+        # a fixed figure nobody could see or change — 4 h for openEMS and
+        # NEC-2, 1 h for Palace, Elmer and FastHenry — and a run stopped
+        # there was lost (a legitimate 4.3 h openEMS run was, 2026-12-29).
+        # One limit now, 24 h unless changed here; 0 = never. Saved as it is
+        # changed: this window has no OK to wait for.
+        from emstudio.solvers import base as _base
+
+        limit_row = QtWidgets.QHBoxLayout()
+        limit_row.addWidget(QtWidgets.QLabel("Stop a solver after", self))
+        self.limit_spin = QtWidgets.QDoubleSpinBox(self)
+        self.limit_spin.setDecimals(1)
+        self.limit_spin.setRange(0.0, _base.SOLVE_LIMIT_MAX_H)
+        self.limit_spin.setSingleStep(1.0)
+        self.limit_spin.setSuffix(" hours")
+        self.limit_spin.setSpecialValueText("never")       # shown at 0
+        self.limit_spin.setToolTip(
+            "How long one solver run may take before EMStudio stops it. "
+            "A run stopped here is lost, so set it longer than your longest "
+            "run: 24 hours unless you change it, 0 for no limit at all. "
+            "Cancel stops a run at any time, whatever this says.")
+        self.limit_spin.setValue(_base.solve_limit_hours())
+        self.limit_spin.setKeyboardTracking(False)          # not per keystroke
+        self.limit_spin.valueChanged.connect(self._save_limit)
+        limit_row.addWidget(self.limit_spin)
+        self.limit_note = QtWidgets.QLabel("", self)
+        limit_row.addWidget(self.limit_note, 1)
+        layout.addLayout(limit_row)
+        self._show_limit_note()
+
         self.log = QtWidgets.QPlainTextEdit(self)
         self.log.setReadOnly(True)
         self.log.setFont(QtGui.QFont("Monospace"))
@@ -747,6 +777,35 @@ class SolverInstallerDialog(QtWidgets.QDialog):
             "Cleared the saved path for {0} ({1}); searching again.".format(
                 self._field_label(key), old or "none was saved"))
         self.refresh()
+
+    def _save_limit(self, hours):
+        """Save the solver time limit as the box is changed."""
+        from emstudio.solvers import base as _base
+
+        try:
+            _base.set_solve_limit_hours(hours)
+        except Exception as exc:                             # noqa: BLE001
+            self.limit_note.setText("not saved: {0}".format(exc))
+            return
+        self._show_limit_note()
+
+    def _show_limit_note(self):
+        """Beside the box: what it means now, and when it is not in force."""
+        import os
+
+        from emstudio.solvers import base as _base
+
+        env = os.environ.get(_base.SOLVE_LIMIT_ENV, "").strip()
+        if env:
+            # the environment outranks the box: say so, or the box would
+            # show one figure while runs obey another
+            self.limit_note.setText(
+                "(not in force: {0}={1} is set in the environment and "
+                "outranks this)".format(_base.SOLVE_LIMIT_ENV, env))
+        elif self.limit_spin.value() <= 0:
+            self.limit_note.setText("(a run goes on until it ends or you cancel it)")
+        else:
+            self.limit_note.setText("(0 = never; Cancel always stops a run)")
 
     def _copy_apt(self):
         QtWidgets.QApplication.clipboard().setText(self.apt_edit.text())

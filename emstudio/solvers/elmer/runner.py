@@ -28,7 +28,7 @@ import threading
 from emstudio.meshing import gmsh_axi
 from emstudio.setup import solvers as solver_setup
 from emstudio.solvers import progress
-from emstudio.solvers.base import (SolverError, SolverJob,
+from emstudio.solvers.base import (SOLVE_LIMIT, SolverError, SolverJob,
                                    carry_cancel_scope, make_workdir)
 
 from . import parser, writer
@@ -39,7 +39,7 @@ from . import parser, writer
 #: solution by tests/validation/induction_elmer.py (2026-07-05).
 AXI_SCALAR_FACTOR = 2.0 * math.pi
 
-_SOLVE_TIMEOUT_S = 3600
+_SOLVE_TIMEOUT_S = SOLVE_LIMIT   # the user's limit (was a fixed 1 h)
 _MESH_TIMEOUT_S = 600
 
 

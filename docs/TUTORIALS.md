@@ -2560,10 +2560,15 @@ caused by frequency and nothing else.
 
 | quantity | gate window | reference run |
 |---|---|---|
-| resonance | **3.325–3.675 GHz** (the TL model's ±5 %), and inside n78 | **3.3950 GHz** |
-| best match | **< −10 dB** | **−10.7 dB** |
-| peak gain | **4.5–9.5 dBi**, boresight | **6.85 dBi at θ = 0°** |
-| −10 dB bandwidth | **narrower than n78's 500 MHz** | **21.0 MHz** (0.62 %), 3.381–3.402 GHz |
+| resonance | **3.325–3.675 GHz** (the TL model's ±5 %), and inside n78 | **3.4020 GHz** |
+| best match | **< −10 dB** | **−10.6 dB** |
+| peak gain | **4.5–9.5 dBi**, boresight | **6.84 dBi at θ = 0°** |
+| −10 dB bandwidth | **narrower than n78's 500 MHz** | **14.0 MHz** (0.41 %), 3.395–3.409 GHz |
+
+(The reference run is v1.18.0's, with Auto-Fine Mesh on as the shipped example
+has it: 79,866 cells. On the v1.17.0 grid, 52,245 cells, the same model read
+3.3950 GHz, −10.7 dB, 6.86 dBi and 21.0 MHz — the sweep steps 7 MHz, so the
+bandwidth moves a whole step at a time.)
 
 ⛳ **The first row is the useful one, and it is a statement about the
 *designer*, not the solver.** The synthesiser states its resonance accuracy as
@@ -2580,9 +2585,9 @@ containment holds for design frequencies between **3.4737 and 3.6190 GHz**
 gone. Design at 3.4 GHz and the model's worst case is 3.23 GHz, below the band.
 The gate prints this interval so you can re-derive it instead of believing it.
 
-⚠⚠ **It matches to −10.7 dB, not −29 dB, and the reason is worth the
+⚠⚠ **It matches to −10.6 dB, not −29 dB, and the reason is worth the
 tutorial.** Tutorial 3's patch reaches **−29.95 dB**. This one reaches
-**−10.7 dB** — same solver, same board, same mesh rules. The difference is the
+**−10.6 dB** — same solver, same board, same mesh rules. The difference is the
 **feed**. Tutorial 3 solves openEMS's *hand-dimensioned* tutorial geometry;
 this one is placed by our transmission-line synthesiser, whose own warning list
 says the two-slot edge resistance behind it is *"only order-of-magnitude
@@ -2590,8 +2595,9 @@ accurate — seed for openEMS/measurement, not fabrication-ready"*.
 
 ⛳ **And the error is a constant, not a frequency problem — which is the part
 you can act on.** Run the identical synthesis at 2.4 GHz
-(`patch_auto_openems`): it matches to **−10.71 dB**, the same depth to two
-decimals, with the same ≈ −3 % resonance offset. That is not coincidence: the
+(`patch_auto_openems`): it matches to **−10.70 dB** against **−10.57 dB**
+here, the same depth to about a tenth of a dB, with the same ≈ −3 % resonance
+offset (−2.4 % there, −2.8 % here). That is not coincidence: the
 edge resistance the feed placement is derived from barely moves between the two
 designs — **282.25 Ω at 2.4 GHz against 280.79 Ω at 3.5 GHz**, 0.5 % apart — so
 the synthesiser commits the *same proportional* feed error at both. Read it as
@@ -2719,6 +2725,7 @@ that gap, and the default mesh now feeds it. The example still ships
 | 30, `MaxTimesteps` 200000 | 49.1 − 0.8j | −38.6 dB | 2.4524 GHz (−0.2 %) | the same mesh, run to the end (74 s) |
 | 40 | 49.3 + 0.4j | −41.4 dB | 2.4573 GHz (0.0 %) | converged |
 | **60** | **53.5 + 1.5j** | **−28.7 dB** | **2.4229 GHz (−1.4 %)** | **shipped** |
+| **60, Auto-Fine Mesh on (v1.18.0)** | **52.7 + 0.5j** | **−31.3 dB** | **2.4377 GHz (−0.8 %)** | **what the shipped example and the template give since v1.18.0** (62 s against 26 s; 1.47 M cells against 0.66 M) |
 | 100 | 53.4 + 2.1j | −28.3 dB | 2.4278 GHz (−1.2 %) | 156 s, no better |
 
 ⚠ **The trap moved; it did not go away.** At mesh 30 the dip sits **+4.0 %**

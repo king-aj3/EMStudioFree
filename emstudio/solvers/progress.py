@@ -196,6 +196,162 @@ class StreamProgress(object):
         _emit(self._cb, self._base + self._span * frac, note or self._note)
 
 
+#: The words a note ENDS with while its fraction is only an upper limit (see
+#: DecayProgress). ⚠ The run dialog reads this to say "at most" instead of
+#: "about" (ui/run_gui._apply_progress), so it is a contract, not decoration:
+#: change it here and nowhere else.
+UPPER_LIMIT = "stops earlier once the energy has decayed"
+
+
+def is_upper_limit(note):
+    """True when ``note`` marks its fraction as an upper limit on the work."""
+    return bool(note) and str(note).endswith(UPPER_LIMIT)
+
+
+class DecayProgress(StreamProgress):
+    """StreamProgress for a run that ENDS ON ENERGY DECAY, not on its step cap.
+
+    WHY (2027-01-01, a user's report: "says it will be an hour at 5 minutes
+    in and then finishes a few minutes later"). openEMS stops when the field
+    energy has fallen to EndCriteria; NrTS is only the cap for a run that
+    never gets there. ``step / NrTS`` is therefore the fraction of the WORST
+    case, and "time left" worked out from it was the time to the cap: wrong
+    by design on every well-behaved model, and worst on the best-matched one.
+
+    What this does instead, from numbers openEMS prints on every progress
+    line ("Energy: ~7.62e-16 (-30.23dB)" = decay below the peak, measured):
+
+    * Until the decay is under way there is nothing to project from, so the
+      fraction stays ``step / cap`` and the note ends with UPPER_LIMIT — the
+      dialog then says "at most", which is what that number is.
+    * Once the energy is ``MIN_DECAY_DB`` below its peak and ``MIN_POINTS``
+      readings have been taken since, the decay rate in dB per step gives the
+      step at which the target will be met, and the fraction is
+      ``step / that step`` (never beyond the cap).
+
+    ⚠ THE SLOWER OF TWO RATES. A resonant model sheds its broadband energy
+    fast and then rings down slowly: the rate since the decay began says
+    "nearly done" for a long time after it stopped being true. The rate over
+    the last ``WINDOW`` readings follows the ring-down but swings on a
+    beating decay. Whichever is SLOWER is used, so the figure errs long.
+    A run whose energy stops falling (rate <= 0) has no projection at all
+    and goes back to the cap and "at most".
+
+    ⚠ THIS BAR MAY STEP BACK, unlike StreamProgress's. The dialog works
+    "time left" out of the fraction it is sent, so a fraction held at its
+    old, higher value while the projection lengthened made the figure badly
+    SHORT: the one review round measured "about 4 min left" with 24 minutes
+    truly left on a model that sheds fast and then rings down, and "at most
+    4 min" with 80 left on a plateau. A bar that steps back when the run
+    turns out longer is telling the truth; one that waits is not. The
+    fraction sent is always the one the note describes: projected, or —
+    whenever there is no projection — step / cap with UPPER_LIMIT.
+    """
+
+    #: dB below the peak before a rate is believed. Under 3 dB the excitation
+    #: pulse may still be feeding the model and the "decay" is its envelope.
+    MIN_DECAY_DB = 3.0
+    #: Readings (openEMS prints one about every 4 s) needed for a rate: three
+    #: give a line with one spare, and a wait of under 15 s.
+    MIN_POINTS = 3
+    #: Readings in the recent-rate window: about half a minute, long enough
+    #: to average a beat, short enough to notice a ring-down.
+    WINDOW = 8
+
+    def __init__(self, cb, step_pattern, decay_pattern, target_pattern,
+                 total_pattern=None, total=0, note="", base=0.0, span=1.0):
+        StreamProgress.__init__(self, cb, step_pattern, total_pattern,
+                                total=total, note=note, base=base, span=span)
+        self._decay = re.compile(decay_pattern)
+        self._target_re = re.compile(target_pattern)
+        self._label = note
+        self._target_db = None
+        self._pts = []          # (step, dB below peak) since MIN_DECAY_DB
+        self._prev_step = -1
+
+    @staticmethod
+    def _rate(pts):
+        """Least-squares dB per step through ``pts``, or None."""
+        n = len(pts)
+        if n < 2:
+            return None
+        mx = sum(p[0] for p in pts) / float(n)
+        my = sum(p[1] for p in pts) / float(n)
+        den = sum((p[0] - mx) ** 2 for p in pts)
+        if den <= 0:
+            return None
+        return sum((p[0] - mx) * (p[1] - my) for p in pts) / den
+
+    @staticmethod
+    def _db_text(db):
+        """``db`` below the peak as a signed whole number: "-13", and "0"
+        (never "-0") while the energy is still at its peak."""
+        return "-{0:.0f}".format(db) if round(db) else "0"
+
+    def projected_stop(self, step, db):
+        """The step at which the target decay will be met, or None."""
+        if self._target_db is None or len(self._pts) < self.MIN_POINTS:
+            return None
+        rates = [r for r in (self._rate(self._pts),
+                             self._rate(self._pts[-self.WINDOW:]))
+                 if r is not None]
+        if not rates or min(rates) <= 0:
+            return None
+        stop = step + max(0.0, self._target_db - db) / min(rates)
+        return min(float(self._total), stop) if self._total > 0 else stop
+
+    def __call__(self, line):
+        if self._cb is not None:
+            self._cb(line)
+        try:
+            if self._tot_re is not None and self._total <= 0:
+                m = self._tot_re.search(line)
+                if m:
+                    self._total = int(float(m.group(1)))
+            if self._target_db is None:
+                m = self._target_re.search(line)
+                if m:
+                    crit = float(m.group(1))
+                    if 0.0 < crit < 1.0:
+                        # EndCriteria is an energy RATIO: 1e-4 is -40 dB.
+                        import math
+                        self._target_db = -10.0 * math.log10(crit)
+            if self._total <= 0:
+                return
+            m = self._step.search(line)
+            if not m:
+                return
+            step = int(float(m.group(1)))
+            if step < self._prev_step:
+                # A second port, or a run set up again: its decay is its own.
+                self._pts = []
+            self._prev_step = step
+            d = self._decay.search(line)
+            db = float(d.group(1)) if d else None
+            if db is not None and db >= self.MIN_DECAY_DB:
+                self._pts.append((step, db))
+            elif db is not None:
+                self._pts = []      # back above the mark: still being driven
+            stop = self.projected_stop(step, db) if db is not None else None
+            if stop:
+                frac = step / stop
+                note = "{0} · energy {1} dB of -{2:.0f} dB".format(
+                    self._label, self._db_text(db), self._target_db)
+            else:
+                frac = step / float(self._total)
+                note = self._label
+                if db is not None and self._target_db is not None:
+                    note += " · energy {0} dB of -{1:.0f} dB".format(
+                        self._db_text(db), self._target_db)
+                note += " · " + UPPER_LIMIT
+            frac = min(1.0, max(0.0, frac))
+            self._note = note
+            self._last = frac               # no clamp: see the class comment
+            _emit(self._cb, self._base + self._span * frac, note)
+        except (TypeError, ValueError, IndexError, ZeroDivisionError):
+            pass
+
+
 class FileWatcher(object):
     """Progress from a backend that writes a FILE instead of streaming.
 

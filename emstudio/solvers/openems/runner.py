@@ -17,7 +17,7 @@ from emstudio.post.sparams import (NonFiniteResultError, SweepResult,
                                    require_finite)
 from emstudio.setup import solvers as solver_setup
 from emstudio.solvers import console, progress
-from emstudio.solvers.base import (GRID_PREFIX, SolverError, SolverJob,
+from emstudio.solvers.base import (SOLVE_LIMIT, GRID_PREFIX, SolverError, SolverJob,
                                    foreign_python_env, make_workdir)
 
 from . import lumped, writer
@@ -89,6 +89,25 @@ _SETUP_FAILED = "Run: Setup failed, error code"
 #: where a faulted run is stopped: every fault has been heard, and not one
 #: timestep has been spent on a model without its port.
 _ENGINE_START = "Running FDTD engine"
+
+
+def fdtd_progress(line_callback):
+    """The progress reader for one FDTD run: openEMS's own lines in, a
+    fraction and a note out (progress.DecayProgress says how).
+
+    A function of its own so that the gate drives THESE patterns with real
+    openEMS lines. The first version's gate built its own copy of them, and
+    a pattern broken here (one that never matches) passed it: the run then
+    quietly fell back to counting to the cap, which is the fault this
+    exists to end.
+    """
+    return progress.DecayProgress(
+        line_callback,
+        step_pattern=r"Timestep:?\s+(\d+)",
+        decay_pattern=_ENERGY_RE.pattern,
+        target_pattern=r"EndCriteria\s*=\s*([0-9.eE+-]+)",
+        total_pattern=r"NrTS\s*=\s*(\d+)",
+        note="Running FDTD", base=0.0, span=0.90)
 
 
 class _DeckWatch(object):
@@ -572,7 +591,7 @@ def _run_watched(job, watch, label=""):
     watch.job = job
     for attempt in (0, 1):
         try:
-            job.run_blocking(timeout=4 * 3600)
+            job.run_blocking(timeout=SOLVE_LIMIT)
         except SolverError as exc:
             if watch.dt_violations and attempt == 0 and \
                     not (job.aborted and watch.nan_energy) and \
@@ -1106,11 +1125,13 @@ def run(analysis, solver, workdir=None, line_callback=None, full_smatrix=False):
     #
     # FDTD gets 0..90 %; the far-field / near-field post-processing the deck
     # does afterwards is the last 10 %.
-    cb = progress.StreamProgress(
-        line_callback,
-        step_pattern=r"Timestep:?\s+(\d+)",
-        total_pattern=r"NrTS\s*=\s*(\d+)",
-        note="Running FDTD", base=0.0, span=0.90)
+    # ⚠ DecayProgress, not the plain progress.StreamProgress it extends:
+    # openEMS stops when the energy has decayed to EndCriteria, usually long
+    # before NrTS, so "timestep / NrTS" made the dialog count down to the CAP
+    # ("an hour left", then done in minutes: a user's report, 2027-01-01).
+    # The stop is projected from the measured decay instead; until there is
+    # a decay to project from, the figure is labelled as the upper limit.
+    cb = fdtd_progress(line_callback)
     watch = _DeckWatch(cb if line_callback is not None else None)
     # ⚠ foreign_python_env: the deck runs under the openEMS VENV python, not
     # FreeCAD's. Inherited unfiltered, the 1.1.4 AppImage's PYTHONHOME killed

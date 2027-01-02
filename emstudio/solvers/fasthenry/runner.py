@@ -15,7 +15,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 
 from emstudio.setup import solvers as solver_setup
-from emstudio.solvers.base import (SolverError, SolverJob,
+from emstudio.solvers.base import (SOLVE_LIMIT, SolverError, SolverJob,
                                    carry_cancel_scope, make_workdir)
 
 from . import parser, writer
@@ -40,7 +40,7 @@ def _run_single(info_path, workdir, tag, deck_writer, line_callback):
     deck = os.path.join(subdir, "case.inp")
     deck_writer(deck)
     SolverJob([info_path, "case.inp"], cwd=subdir,
-              line_callback=line_callback).run_blocking(timeout=3600)
+              line_callback=line_callback).run_blocking(timeout=SOLVE_LIMIT)
     zc = os.path.join(subdir, "Zc.mat")
     if not os.path.isfile(zc):
         raise SolverError("FastHenry produced no Zc.mat in " + subdir)
@@ -117,7 +117,7 @@ def run_wire_paths(
     deck = os.path.join(workdir, "case.inp")
     writer.write_inp(deck, wire_paths, radius_m, sigma_s_per_m, fmin, fmax, ndec, nhinc=nhinc)
     job = SolverJob([info.path, "case.inp"], cwd=workdir, line_callback=line_callback)
-    job.run_blocking(timeout=3600)
+    job.run_blocking(timeout=SOLVE_LIMIT)
     zc = os.path.join(workdir, "Zc.mat")
     if not os.path.isfile(zc):
         raise SolverError("FastHenry produced no Zc.mat in " + workdir)

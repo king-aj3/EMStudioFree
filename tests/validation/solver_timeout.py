@@ -1335,8 +1335,119 @@ def main():
               len(runner_sites) == 2, repr(runner_sites))
         check("every NEC-2 run hands report_file and waits NEC2_TIMEOUT_S",
               sites and not problems, "; ".join(problems))
-        check("NEC2_TIMEOUT_S is the approved 4 h",
-              base.NEC2_TIMEOUT_S == 4 * 3600, repr(base.NEC2_TIMEOUT_S))
+        # 10b. (1.18.0) ONE limit for every solver, the user's: 24 h unless
+        # changed in Solver Setup, 0 = never. Until then openEMS and NEC-2
+        # stopped at a fixed 4 h and Palace / Elmer / FastHenry at 1 h, and a
+        # legitimate 4.3 h run was lost to it.
+        from emstudio.setup import solvers as _setup
+
+        class _Prefs(object):
+            def __init__(self, value):
+                self.value = value
+
+            def GetString(self, key, default=""):             # noqa: N802
+                return self.value if key == base.SOLVE_LIMIT_PREF else default
+
+            def SetString(self, key, value):                  # noqa: N802
+                assert key == base.SOLVE_LIMIT_PREF, key
+                self.value = value
+
+        real_params, real_env = _setup.params, os.environ.pop(base.SOLVE_LIMIT_ENV, None)
+        try:
+            def limit(pref, env=None):
+                prefs = _Prefs(pref)
+                _setup.params = lambda: prefs
+                if env is None:
+                    os.environ.pop(base.SOLVE_LIMIT_ENV, None)
+                else:
+                    os.environ[base.SOLVE_LIMIT_ENV] = env
+                return base.solve_limit_hours(), base.solve_timeout_s()
+
+            check("NEC2_TIMEOUT_S is the user's solver limit, and so is every "
+                  "NEC-2 run",
+                  base.NEC2_TIMEOUT_S is base.SOLVE_LIMIT, repr(base.NEC2_TIMEOUT_S))
+            got = [limit(""), limit("6"), limit("0"), limit("6", env="2.5"),
+                   limit("6", env="0")]
+            check("the limit: 24 h when nothing is set, the saved figure when "
+                  "one is, 0 = no limit at all, and the environment outranks "
+                  "the saved figure",
+                  got == [(24.0, 86400.0), (6.0, 21600.0), (0.0, None),
+                          (2.5, 9000.0), (0.0, None)], repr(got))
+            bad = [limit(v)[0] for v in ("abc", "-1", "nan", "1e9")] \
+                + [limit("6", env="oops")[0]]
+            check("an unreadable figure is the DEFAULT (or the next source "
+                  "down), never 'no limit': a typo must not remove the safety",
+                  bad == [24.0, 24.0, 24.0, 24.0, 6.0], repr(bad))
+            prefs = _Prefs("")
+            _setup.params = lambda: prefs
+            os.environ.pop(base.SOLVE_LIMIT_ENV, None)
+            saved = base.set_solve_limit_hours(36)
+            try:
+                base.set_solve_limit_hours(-3)
+                refused = False
+            except ValueError:
+                refused = True
+            check("Solver Setup's box saves the figure and refuses a negative one",
+                  saved == 36.0 and prefs.value == "36" and refused
+                  and base.solve_limit_hours() == 36.0, repr((saved, prefs.value, refused)))
+            # a real run, stopped by the user's limit: the message is in the
+            # user's terms and says where the limit is
+            limit("", env="{0:.6f}".format(1.0 / 3600.0))      # one second
+            t0 = time.monotonic()
+            try:
+                base.SolverJob([sys.executable, "-c", "import time; time.sleep(60)"],
+                               cwd=tempfile.gettempdir()).run_blocking(
+                                   timeout=base.SOLVE_LIMIT)
+                msg = ""
+            except base.SolverError as exc:
+                msg = str(exc)
+            took = time.monotonic() - t0
+            check("a run that outlasts the user's limit is stopped at it, and "
+                  "told so in hours with where to change it",
+                  0.8 < took < 20.0
+                  and "solver time limit of 0.000278 hours" in msg    # HOURS, as set
+                  and "Solver Setup" in msg and "timed out after" not in msg,
+                  "{0:.1f} s: {1}".format(took, msg[:160]))
+            limit("", env="0")
+            t0 = time.monotonic()
+            base.SolverJob([sys.executable, "-c", "import time; time.sleep(2.5)"],
+                           cwd=tempfile.gettempdir()).run_blocking(
+                               timeout=base.SOLVE_LIMIT)
+            check("with the limit at 0 a run is never stopped by it",
+                  time.monotonic() - t0 >= 2.4, "{0:.1f} s".format(time.monotonic() - t0))
+        finally:
+            _setup.params = real_params
+            os.environ.pop(base.SOLVE_LIMIT_ENV, None)
+            if real_env is not None:
+                os.environ[base.SOLVE_LIMIT_ENV] = real_env
+        # every solver's own run waits THAT limit, not a figure of its own
+        # ⚠ COUNTED, and every other timeout in the file must be a NAME: the
+        # first version asked only "is the needle in the text", which one of
+        # Palace's two solve sites (or FastHenry's) satisfied for both, and
+        # it looked for two spellings of a fixed figure where any number
+        # would do (the one review round: timeout=1800 and 7200 passed).
+        import re as _re
+
+        wants = {"openems/runner.py": [("job.run_blocking(timeout=SOLVE_LIMIT)", 1)],
+                 "palace/runner.py": [("_SOLVE_TIMEOUT_S = SOLVE_LIMIT", 1),
+                                      ("job.run_blocking(timeout=_SOLVE_TIMEOUT_S)", 2)],
+                 "elmer/runner.py": [("_SOLVE_TIMEOUT_S = SOLVE_LIMIT", 1),
+                                     ("job.run_blocking(timeout=_SOLVE_TIMEOUT_S)", 1)],
+                 "elmer/runner3d.py": [("_SOLVE_TIMEOUT_S = SOLVE_LIMIT", 1),
+                                       ("job.run_blocking(timeout=_SOLVE_TIMEOUT_S)", 1)],
+                 "fasthenry/runner.py": [("run_blocking(timeout=SOLVE_LIMIT)", 2)]}
+        missing = []
+        for rel, needles in sorted(wants.items()):
+            text = open(os.path.join(_ROOT, "emstudio", "solvers", rel),
+                        encoding="utf-8").read()
+            missing += ["{0}: {1} x{2}, wanted x{3}".format(rel, n, text.count(n), k)
+                        for n, k in needles if text.count(n) != k]
+            literal = _re.findall(r"run_blocking\(\s*timeout\s*=\s*[0-9(][^)]*\)", text)
+            if literal:
+                missing.append("{0}: a run waits a figure of its own: {1}".format(
+                    rel, literal))
+        check("openEMS, Palace, Elmer (both) and FastHenry wait the user's "
+              "limit, with no fixed figure left", not missing, "; ".join(missing))
 
         # 11. Every thread pool in the product carries the scope. Read from
         # the source, every module (see _pool_scan for what it can and
